@@ -46,6 +46,7 @@ type hdr struct {
 	kind    Kind
 	frozen  bool // collections: reachable from more than one place, so copy before mutating
 	builtin bool // functions: a *Builtin rather than a *Closure
+	someOf  Kind // someScalar headers: 1 + the kind of the Unit, Bool, Int or Float inside the Some
 }
 
 var (
@@ -56,13 +57,39 @@ var (
 
 var Unit = Value{}
 
+// Option values need no object of their own, like Rust's niche-packed Option<char>:
+//   - None is one shared object.
+//   - Some(x) for a Unit, Bool, Int or Float x points at someScalar[x's kind] and keeps x's bits in N.
+//   - Some(x) for any x that points at an object (Text, a collection, a record, None, Some(Text)...)
+//     keeps x's pointer and adds someStep to its N, which objects use only for Text's code-point count.
+//     The top byte of N is then the number of Somes around the object.
+//   - Some(x) for an x that is itself a Some of a scalar, or 255 Somes deep, is an ordinary object.
+//
+// The representation is a function of the value, so equal values look alike, but nothing relies on
+// that: code outside this file reads data values only through tag, field, nfields and ctor.
+const someStep = 1 << 56
+
+var someScalar = [KFloat + 1]hdr{{kind: KData, someOf: 1 + KUnit}, {kind: KData, someOf: 1 + KBool},
+	{kind: KData, someOf: 1 + KInt}, {kind: KData, someOf: 1 + KFloat}}
+
+// scalarHdr is the header pointer of each scalar kind (Unit has none).
+var scalarHdr = [KFloat + 1]unsafe.Pointer{nil, unsafe.Pointer(&boolHdr), unsafe.Pointer(&intHdr),
+	unsafe.Pointer(&floatHdr)}
+
 // K is the value's kind.
 func (v Value) K() Kind {
 	if v.p == nil {
 		return KUnit
 	}
-	return (*hdr)(v.p).kind
+	k := (*hdr)(v.p).kind
+	if k >= KText && uint64(v.N) >= someStep {
+		return KData
+	}
+	return k
 }
+
+// wrapped reports whether v is a Some packed into another value's object.
+func (v Value) wrapped() bool { return uint64(v.N) >= someStep && (*hdr)(v.p).kind >= KText }
 
 func (v Value) IsInt() bool   { return v.p == unsafe.Pointer(&intHdr) }
 func (v Value) IsFloat() bool { return v.p == unsafe.Pointer(&floatHdr) }
@@ -197,13 +224,79 @@ func iterVal(it *iterState) Value { it.kind = kIter; return Value{p: unsafe.Poin
 func closureVal(c *Closure) Value { c.kind = KFunc; return Value{p: unsafe.Pointer(c)} }
 func builtinVal(b *Builtin) Value { return Value{p: unsafe.Pointer(b)} }
 
-// Data values: tag is the constructor id, field(i) the i-th field.
-func (v Value) data() *DataObj     { return (*DataObj)(v.p) }
-func (v Value) ctor() *CtorInfo    { return v.data().ctor }
-func (v Value) tag() int           { return v.data().ctor.ID }
-func (v Value) nfields() int       { return len(v.data().fields) }
-func (v Value) field(i int) Value  { return v.data().fields[i] }
-func (v Value) hasTag(id int) bool { return v.K() == KData && v.data().ctor.ID == id }
+// Data values: tag is the constructor id, field(i) the i-th field. Only call them on a KData value.
+func (v Value) data() *DataObj { return (*DataObj)(v.p) }
+
+// inlineSome reports whether v is a Some without an object of its own.
+func (v Value) inlineSome() bool { return (*hdr)(v.p).someOf != 0 || uint64(v.N) >= someStep }
+
+func (v Value) ctor() *CtorInfo {
+	if v.inlineSome() {
+		return someCtor
+	}
+	return v.data().ctor
+}
+
+func (v Value) tag() int {
+	if v.inlineSome() {
+		return someID
+	}
+	return v.data().ctor.ID
+}
+
+func (v Value) nfields() int {
+	if v.inlineSome() {
+		return 1
+	}
+	return len(v.data().fields)
+}
+
+func (v Value) field(i int) Value {
+	if h := (*hdr)(v.p); h.someOf != 0 {
+		return Value{p: scalarHdr[h.someOf-1], N: v.N}
+	}
+	if uint64(v.N) >= someStep {
+		return Value{p: v.p, N: v.N - someStep}
+	}
+	return v.data().fields[i]
+}
+
+// hasTag reports whether v is a data value built by the constructor with this id.
+func (v Value) hasTag(id int) bool {
+	if v.p == nil {
+		return false
+	}
+	h := (*hdr)(v.p)
+	if h.kind < KText {
+		return false
+	}
+	if h.someOf != 0 || uint64(v.N) >= someStep {
+		return id == someID
+	}
+	return h.kind == KData && (*DataObj)(v.p).ctor.ID == id
+}
+
+var (
+	someCtor  *CtorInfo // set by the builtins' init, with the other built-in constructors
+	noneValue Value
+)
+
+// Some wraps x without allocating, unless x is itself a Some of a scalar (see someStep).
+func Some(x Value) Value {
+	if x.p == nil {
+		return Value{p: unsafe.Pointer(&someScalar[KUnit]), N: x.N}
+	}
+	h := (*hdr)(x.p)
+	if h.kind < KText {
+		return Value{p: unsafe.Pointer(&someScalar[h.kind]), N: x.N}
+	}
+	if h.someOf == 0 && uint64(x.N) < 255*someStep {
+		return Value{p: x.p, N: x.N + someStep}
+	}
+	d := newData(someCtor, 1)
+	d.fields[0] = x
+	return dataVal(d)
+}
 
 // share marks v as reachable from more than one place. Call it on every value copied out of a
 // container or a var.

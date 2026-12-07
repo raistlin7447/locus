@@ -1,0 +1,88 @@
+// Some and None behave the same whatever they hold and however they are stored.
+
+type Box = record
+  label: Text
+  inner: Option[Int]
+end Box
+
+def first_even(xs: List[Int]) -> Option[Int]
+  ensures result == None or result.unwrap() % 2 == 0
+body
+  xs.find(_ % 2 == 0)
+end first_even
+
+def plus_one(o: Option[Int]) -> Option[Int]
+  requires o != None
+body
+  Some(o? + 1)
+end plus_one
+
+def depth(o: Option[Option[Option[Int]]]) -> Int
+body
+  match o
+    None -> 0
+    Some(None) -> 1
+    Some(Some(None)) -> 2
+    Some(Some(Some(n))) -> 3 + n
+    _ -> -1
+  end match
+end depth
+
+test some_of_every_kind
+  var xs = [1, 2]
+  let opts = [Some(0), Some(-7), Some(9_223_372_036_854_775_807), Some(1.5), Some(true), Some(assert(true)),
+    Some("a"), Some("é"), Some("long text"), Some(xs), Some(set_of([1])), Some(map_of([pair(1, 2)])),
+    Some(0..2), Some(Box { label: "b", inner: Some(3) }), Some(None), Some(Some(4)), Some(Some(Some([5]))), None]
+  xs.push(3)
+  opts.map(show) == ["Some(0)", "Some(-7)", "Some(9223372036854775807)", "Some(1.5)", "Some(true)", "Some(unit)",
+    "Some(\"a\")", "Some(\"é\")", "Some(\"long text\")", "Some([1, 2])", "Some(set_of([1]))",
+    "Some(map_of([Pair { first: 1, second: 2 }]))", "Some(0..2)", "Some(Box { label: \"b\", inner: Some(3) })",
+    "Some(None)", "Some(Some(4))", "Some(Some(Some([5])))", "None"]
+    and opts.map(unwrap_or(_, 0)).map(str)[9] == "[1, 2]" and str(Some("a")) == "Some(\"a\")"
+end some_of_every_kind
+
+test equality_looks_inside
+  Some(1) == Some(1) and Some(1) != Some(2) and Some(1) != Some(1.0) and Some(1) != Some(true)
+    and Some("a") == chars("ab").map(fn(c) => Some(c))[0] and Some("a") != Some("b") and Some(None) != None
+    and Some(Some(1)) == Some(Some(1)) and Some(Some(1)) != Some(1) and Some(Some(None)) != Some(None)
+    and Some([1, 2]) == Some([1, 2]) and Some([1]) != Some([2]) and None == None and Some(0) != None
+    and Some(Some(Some([5]))) == Some(Some(Some([5]))) and Some(Some(Some([5]))) != Some(Some(Some([6])))
+end equality_looks_inside
+
+test options_as_keys_and_in_order
+  let keys = [Some(1), None, Some(1), Some("x"), Some(Some(1)), Some(Some(1)), Some([1]), Some([1]), None]
+  set_of(keys).length() == 5 and map_of(keys.map(fn(k) => pair(k, 1)))[Some(Some(1))] == 1
+    and counts(keys)[None] == 2 and keys.unique() == [Some(1), None, Some("x"), Some(Some(1)), Some([1])]
+    and sort([None, Some(3), Some(1), None, Some(2)]) == [Some(1), Some(2), Some(3), None, None]
+    and Some(1) < Some(2) and Some(5) < None and max([Some(Some(2)), Some(Some(1))]) == Some(Some(2))
+end options_as_keys_and_in_order
+
+test builtins_return_options
+  [1, 3].get(1) == Some(3) and [1].get(5) == None and parse_int("42") == Some(42) and parse_int("x") == None
+    and "abc".index_of("c") == Some(2) and [4, 5].index_of(9) == None and [1, 4].find(_ > 1) == Some(4)
+    and map_of([pair("k", "v")]).get("k") == Some("v") and get_or([7], 3, 0) == 0 and get_or([7], 0, 0) == 7
+    and first_even([1, 3, 6]) == Some(6) and first_even([1]) == None and is_some(Some(None))
+    and is_none(None) and not is_none(Some(None)) and unwrap(Some(Some(2))) == Some(2)
+end builtins_return_options
+
+test try_and_patterns_unwrap
+  plus_one(Some(1)) == Some(2) and depth(None) == 0 and depth(Some(None)) == 1 and depth(Some(Some(None))) == 2
+    and depth(Some(Some(Some(4)))) == 7 and Box { label: "q", inner: None } != Box { label: "q", inner: Some(0) }
+    and (Box { label: "q", inner: None } with { inner: Some(1) }).inner == Some(1)
+end try_and_patterns_unwrap
+
+test options_in_loops_and_vars
+  var slots = repeat(None, 3)
+  var total = 0
+  for i, c in chars("aba") do
+    match slots[i % 3]
+      None -> do slots[i % 3] = Some(c) end do
+      Some(k) -> if k == c then total += 1 end if
+    end match
+  end for
+  for Some(v) in [Some(10), Some(20)] do
+    total += v
+  end for
+  let words = [Some("x"), None, Some("y")]
+  slots == [Some("a"), Some("b"), Some("a")] and total == 30 and words.filter(_ != None).map(unwrap) == ["x", "y"]
+end options_in_loops_and_vars

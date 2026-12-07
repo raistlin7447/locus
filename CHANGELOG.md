@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Go VM: `None` and `Some(x)` no longer allocate. `None` is one shared value, and `Some(x)` is packed into
+  `x`'s own representation (day 4 part 2: 45 ms to 33 ms; day 2: 0.20 ms to 0.16 ms). Behaviour is
+  unchanged; `pass/option_values.loc`, `fail/rt_unwrap_none.loc` and `fail/rt_option_type.loc` pin it down.
 - Go VM: a value is 16 bytes instead of 32, a pointer and a payload word, with its kind in a header the
   pointer leads to (day 4 part 2: 50 ms to 45 ms; part 1: 8.0 ms to 6.5 ms). Behaviour is unchanged;
   `pass/value_kinds.loc` pins down every kind's display, equality, ordering and hashing.

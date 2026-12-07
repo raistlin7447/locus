@@ -1196,6 +1196,9 @@ func (c *compiler) nullaryValue(ci *CtorInfo) Value {
 	v, ok := c.nullary[ci.ID]
 	if !ok {
 		v = dataVal(newData(ci, 0))
+		if ci.ID == noneID {
+			v = noneValue
+		}
 		c.nullary[ci.ID] = v
 	}
 	return v

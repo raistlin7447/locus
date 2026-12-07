@@ -1,0 +1,9 @@
+// expect: E-RT-TYPE
+def size(n: Int) -> Int
+body
+  n
+end size
+
+test some_is_not_an_int
+  size(unwrap(Some(Some(3)))) == 3
+end some_is_not_an_int

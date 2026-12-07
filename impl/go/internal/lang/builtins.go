@@ -124,8 +124,8 @@ func sharedCopy(xs []Value) []Value {
 	return out
 }
 
-func some(v Value) Value { return mkData("Some", v) }
-func none() Value        { return mkData("None") }
+func some(v Value) Value { return Some(v) }
+func none() Value        { return noneValue }
 
 var stdCtors = map[string]*CtorInfo{}
 
@@ -151,6 +151,8 @@ func init() {
 		fields := [][]string{{"value"}, nil, {"value"}, {"error"}, {"first", "second"}}
 		stdCtors[n] = &CtorInfo{ID: i, Type: types[i], Name: n, Fields: fields[i], IsRecord: n == "Pair"}
 	}
+	someCtor = stdCtors["Some"]
+	noneValue = dataVal(newData(stdCtors["None"], 0))
 	registerCore()
 	registerText()
 	registerList()

@@ -1,0 +1,5 @@
+// expect: E-RT-UNWRAP
+test unwrap_none
+  let slots = repeat(None, 2)
+  unwrap(slots[1]) == 0
+end unwrap_none

@@ -163,3 +163,20 @@ The `unsafe` use is limited to converting `p` to the object type its header name
 rule 1); no pointer arithmetic, so the GC sees every reference. Code outside `value.go` reads data
 values only through `tag()`, `field(i)`, `nfields()` and `ctor()`, which leaves room to store some of
 them without an object (see Option below).
+
+**Option without objects.** Day 4 stored `Some(color)` in a slot per residue class, one allocation
+each, and builtins such as `get` and `find` returned a fresh `Some` or `None` object per call. Like
+Rust's niche-packed `Option<char>`, an Option now borrows spare room in the value it holds:
+- `None` is one shared object.
+- `Some(x)` for a Unit, Bool, Int or Float points at a shared "Some of that kind" header and keeps
+  `x`'s bits in `N`.
+- `Some(x)` for any `x` that points at an object keeps that pointer and adds `1 << 56` to `N`. Objects
+  use `N` only for Text's code-point count, so the top byte counts the `Some`s around the object, and
+  `Some(Some(xs))` is free too.
+- Only a `Some` around a `Some` of a scalar (or 255 deep) is an ordinary object.
+`K()`, `tag()`, `field(i)`, `nfields()` and `ctor()` decode these, so pattern matching, `==`, hashing,
+ordering, `show`, `?`, `unwrap` and the runtime type checks see one `Some` constructor as before. The
+order (scalar sentinels, then packing) was chosen after the 16-byte layout because that layout's spare
+`N` word on objects is what makes the packing possible. A tagged-pointer or extra-word design was not
+needed. `share` may freeze a collection inside a packed `Some`; that only costs a copy if it is later
+mutated through a var, which it cannot be without first being read out (and shared) anyway.

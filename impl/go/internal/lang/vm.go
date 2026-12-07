@@ -382,6 +382,10 @@ func (vm *VM) run(stopAt int) Value {
 			vm.sp -= n
 			vm.push(NewList(items))
 		case OpData:
+			if in.A == someID {
+				vm.stack[vm.sp-1] = Some(vm.stack[vm.sp-1])
+				break
+			}
 			n := int(in.B)
 			d := newData(vm.prog.CtorList[in.A], n)
 			copy(d.fields, vm.stack[vm.sp-n:vm.sp])
