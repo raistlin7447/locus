@@ -524,30 +524,30 @@ impl<'p> Vm<'p> {
             let op = unsafe { *code.get_unchecked(ip) };
             ip += 1;
             match op {
-                Op::Const { dst, k } => *r!(dst) = unsafe { proto.consts.get_unchecked(k as usize) }.clone(),
-                Op::IntK { dst, v } => *r!(dst) = Value::Int(v as i64),
-                Op::Unit { dst } => *r!(dst) = Value::Unit,
-                Op::Bool { dst, v } => *r!(dst) = Value::Bool(v),
+                Op::Const { dst, k } => r!(dst).set(unsafe { proto.consts.get_unchecked(k as usize) }.clone()),
+                Op::IntK { dst, v } => r!(dst).set(Value::Int(v as i64)),
+                Op::Unit { dst } => r!(dst).set(Value::Unit),
+                Op::Bool { dst, v } => r!(dst).set(Value::Bool(v)),
                 Op::Move { dst, src } => {
                     let v = get!(src);
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
-                Op::Clear { r } => *r!(r) = Value::Unit,
+                Op::Clear { r } => r!(r).set(Value::Unit),
                 Op::Global { dst, g } => {
                     save_ip!();
                     let v = self.global(g as usize);
                     reload!();
                     let v = tri!(v);
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Cap { dst, i } => {
                     let v = self.frames[fi].caps.as_ref().unwrap().caps[i as usize].clone();
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Func { dst, proto: p } => {
-                    *r!(dst) = Value::Func(Rc::new(Closure { proto: p, caps: vec![] }));
+                    r!(dst).set(Value::Func(Rc::new(Closure { proto: p, caps: vec![] })));
                 }
-                Op::BuiltinV { dst, b } => *r!(dst) = Value::Builtin(b),
+                Op::BuiltinV { dst, b } => r!(dst).set(Value::Builtin(b)),
                 Op::Closure {
                     dst,
                     proto: p,
@@ -555,76 +555,76 @@ impl<'p> Vm<'p> {
                     n,
                 } => {
                     let caps: Vec<Value> = (start..start + n).map(|i| std::mem::take(r!(i))).collect();
-                    *r!(dst) = Value::Func(Rc::new(Closure { proto: p, caps }));
+                    r!(dst).set(Value::Func(Rc::new(Closure { proto: p, caps })));
                 }
                 Op::Some { dst, x } => {
                     let v = get!(x);
-                    *r!(dst) = Value::some(v);
+                    r!(dst).set(Value::some(v));
                 }
 
                 Op::AddI { dst, a, b } => {
                     let v = tri!(add_int(int!(a), int!(b)));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::SubI { dst, a, b } => {
                     let v = tri!(sub_int(int!(a), int!(b)));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::MulI { dst, a, b } => {
                     let v = tri!(mul_int(int!(a), int!(b)));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::DivI { dst, a, b } => {
                     let v = tri!(div_int(int!(a), int!(b)));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::ModI { dst, a, b } => {
                     let v = tri!(mod_int(int!(a), int!(b)));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::AddIK { dst, a, k } => {
                     let v = tri!(add_int(int!(a), k as i64));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::SubIK { dst, a, k } => {
                     let v = tri!(sub_int(int!(a), k as i64));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::MulIK { dst, a, k } => {
                     let v = tri!(mul_int(int!(a), k as i64));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::DivIK { dst, a, k } => {
                     let v = tri!(div_int(int!(a), k as i64));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::ModIK { dst, a, k } => {
                     let v = tri!(mod_int(int!(a), k as i64));
-                    *r!(dst) = Value::Int(v);
+                    r!(dst).set(Value::Int(v));
                 }
                 Op::ArithF { op, dst, a, b } => {
                     let v = arith_f(op, float!(a), float!(b));
-                    *r!(dst) = Value::Float(v);
+                    r!(dst).set(Value::Float(v));
                 }
                 Op::CmpI { op, dst, a, b } => {
                     let v = holds_i(op, int!(a), int!(b));
-                    *r!(dst) = Value::Bool(v);
+                    r!(dst).set(Value::Bool(v));
                 }
                 Op::CmpF { op, dst, a, b } => {
                     let v = holds_f(op, float!(a), float!(b));
-                    *r!(dst) = Value::Bool(v);
+                    r!(dst).set(Value::Bool(v));
                 }
                 Op::EqT { neg, dst, a, b } => {
                     let v = equal(r!(a), r!(b)) != neg;
-                    *r!(dst) = Value::Bool(v);
+                    r!(dst).set(Value::Bool(v));
                 }
                 Op::ConcatT { dst, a, b } => {
                     let v = concat_text(r!(a), r!(b));
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Bin { op, dst, a, b } => {
                     let v = tri!(self.binop(op, r!(a), r!(b)));
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Neg { dst, a } => {
                     let v = match *r!(a) {
@@ -640,7 +640,7 @@ impl<'p> Vm<'p> {
                             fail!("E-RT-TYPE", "cannot negate {}", s)
                         }
                     };
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Not { dst, a } => {
                     let v = match *r!(a) {
@@ -650,7 +650,7 @@ impl<'p> Vm<'p> {
                             fail!("E-RT-TYPE", "`not` needs a Bool, got {}", s)
                         }
                     };
-                    *r!(dst) = Value::Bool(v);
+                    r!(dst).set(Value::Bool(v));
                 }
 
                 Op::Jmp { t } => ip = t as usize,
@@ -725,7 +725,7 @@ impl<'p> Vm<'p> {
                 }
                 Op::TestTag { dst, r, tag } => {
                     let v = r!(r).tag() == Some(tag);
-                    *r!(dst) = Value::Bool(v);
+                    r!(dst).set(Value::Bool(v));
                 }
                 Op::TextPat { r, pat, t } => {
                     let tp = &proto.text_pats[pat as usize];
@@ -737,7 +737,7 @@ impl<'p> Vm<'p> {
                         Some(cs) => {
                             for (i, c) in cs.into_iter().enumerate() {
                                 if tp.slots[i] != NO_REG {
-                                    *r!(tp.slots[i]) = c;
+                                    r!(tp.slots[i]).set(c);
                                 }
                             }
                         }
@@ -751,7 +751,7 @@ impl<'p> Vm<'p> {
 
                 Op::List { dst, start, n } => {
                     let items: Vec<Value> = (start..start + n).map(|i| std::mem::take(r!(i))).collect();
-                    *r!(dst) = Value::list(items);
+                    r!(dst).set(Value::list(items));
                 }
                 Op::Data { dst, ctor, start, n } => {
                     let v = match n {
@@ -767,7 +767,7 @@ impl<'p> Vm<'p> {
                             Value::data(ctor, fs)
                         }
                     };
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Range { dst, lo, hi, incl } => {
                     let (Value::Int(l), Value::Int(h)) = (&*r!(lo), &*r!(hi)) else {
@@ -777,7 +777,7 @@ impl<'p> Vm<'p> {
                     if incl {
                         h = h.saturating_add(1);
                     }
-                    *r!(dst) = Value::range(l, h);
+                    r!(dst).set(Value::range(l, h));
                 }
                 Op::FieldAt { dst, x, i } => {
                     let v = match &*r!(x) {
@@ -787,11 +787,11 @@ impl<'p> Vm<'p> {
                             fail!("E-RT-FIELD", "{} has no field {}", s, i)
                         }
                     };
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Field { dst, x, field } => {
                     let v = tri!(self.get_field(r!(x), field));
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::IndexL { dst, x, i } => {
                     let v = match (&*r!(x), &*r!(i)) {
@@ -801,11 +801,11 @@ impl<'p> Vm<'p> {
                         },
                         (c, i) => tri!(self.index(c, i)),
                     };
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Index { dst, x, i } => {
                     let v = tri!(self.index(r!(x), r!(i)));
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::With { dst, x, spec } => {
                     let w = &proto.withs[spec as usize];
@@ -823,18 +823,18 @@ impl<'p> Vm<'p> {
                         };
                         rec.fields_mut()[fi2] = std::mem::take(r!(w.start + k as u32));
                     }
-                    *r!(dst) = Value::Data(Rc::new(rec));
+                    r!(dst).set(Value::Data(Rc::new(rec)));
                 }
                 Op::Try { dst, x, ret, t } => {
                     let xv = &*r!(x);
                     match xv.tag() {
                         Some(SOME_ID) | Some(OK_ID) => {
                             let v = xv.field(0).clone();
-                            *r!(dst) = v;
+                            r!(dst).set(v);
                         }
                         Some(NONE_ID) | Some(ERR_ID) => {
                             let v = xv.clone();
-                            *r!(ret) = v;
+                            r!(ret).set(v);
                             ip = t as usize;
                         }
                         _ => {
@@ -870,7 +870,7 @@ impl<'p> Vm<'p> {
                             let v = self.call_builtin(b, &mut args);
                             reload!();
                             let v = tri!(v);
-                            *r!(dst) = v;
+                            r!(dst).set(v);
                         }
                         v => {
                             let s = self.show(v);
@@ -893,7 +893,7 @@ impl<'p> Vm<'p> {
                     };
                     reload!();
                     let v = tri!(v);
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::Mut { dst, spec } => {
                     let s = &proto.muts[spec as usize];
@@ -913,7 +913,7 @@ impl<'p> Vm<'p> {
                     let root = r!(s.root);
                     let res = navigate(prog, root, &path).and_then(|t| f(prog, t, &mut args[..n]));
                     let v = tri!(res);
-                    *r!(dst) = v;
+                    r!(dst).set(v);
                 }
                 Op::SetIndex { root, i, v } => {
                     let val = get!(v);
@@ -932,7 +932,7 @@ impl<'p> Vm<'p> {
                 Op::Ret { r } => {
                     let v = std::mem::take(r!(r));
                     for i in 0..proto.nregs {
-                        *r!(i) = Value::Unit;
+                        r!(i).set(Value::Unit);
                     }
                     let f = self.frames.pop().unwrap();
                     if self.frames.len() == stop {
@@ -972,7 +972,7 @@ impl<'p> Vm<'p> {
                     if !ok {
                         self.last_test_eq = format!("left:  {}\nright: {}", self.show(r!(a)), self.show(r!(b)));
                     }
-                    *r!(dst) = Value::Bool(ok);
+                    r!(dst).set(Value::Bool(ok));
                 }
                 Op::CheckInts { a, b } => {
                     if !matches!(*r!(a), Value::Int(_)) || !matches!(*r!(b), Value::Int(_)) {
@@ -987,7 +987,7 @@ impl<'p> Vm<'p> {
                 }
                 Op::RangeNext { c, end, top } => {
                     let n = int!(c) + 1;
-                    *r!(c) = Value::Int(n);
+                    r!(c).set(Value::Int(n));
                     if n < int!(end) {
                         ip = top as usize;
                     }
@@ -997,8 +997,8 @@ impl<'p> Vm<'p> {
                     if let Value::List(l) = &*r!(src) {
                         if let Some(v) = l.get(i as usize) {
                             let v = v.clone();
-                            *r!(x) = v;
-                            *r!(idx) = Value::Int(i + 1);
+                            r!(x).set(v);
+                            r!(idx).set(Value::Int(i + 1));
                             ip = top as usize;
                         }
                     } else {
@@ -1018,10 +1018,10 @@ impl<'p> Vm<'p> {
                             let mut buf = [0u8; 4];
                             (Value::text(c.encode_utf8(&mut buf)), c.len_utf8())
                         };
-                        *r!(x) = v;
-                        *r!(idx) = Value::Int((off + w) as i64);
+                        r!(x).set(v);
+                        r!(idx).set(Value::Int((off + w) as i64));
                         let n = int!(idx + 1);
-                        *r!(idx + 1) = Value::Int(n + 1);
+                        r!(idx + 1).set(Value::Int(n + 1));
                         ip = top as usize;
                     }
                 }
@@ -1034,7 +1034,7 @@ impl<'p> Vm<'p> {
                             v => v.text_len(),
                         }
                     };
-                    *r!(dst) = Value::list(Vec::with_capacity(cap));
+                    r!(dst).set(Value::list(Vec::with_capacity(cap)));
                 }
                 Op::Append { list, x } => {
                     let v = get!(x);
@@ -1054,9 +1054,9 @@ impl<'p> Vm<'p> {
                             fail!("E-RT-FOR-PATTERN", "element {} does not match the `for` pattern", s)
                         };
                         let (p, q) = (d.fields()[0].clone(), d.fields()[1].clone());
-                        *r!(a) = p;
-                        *r!(a + 1) = q;
-                        *r!(idx) = Value::Int(i + 1);
+                        r!(a).set(p);
+                        r!(a + 1).set(q);
+                        r!(idx).set(Value::Int(i + 1));
                         ip = top as usize;
                     }
                 }
@@ -1094,12 +1094,12 @@ impl<'p> Vm<'p> {
                     };
                     if let Some((k, x)) = next {
                         if two {
-                            *r!(a) = k;
-                            *r!(b) = x;
+                            r!(a).set(k);
+                            r!(b).set(x);
                         } else {
-                            *r!(a) = x;
+                            r!(a).set(x);
                         }
-                        *r!(idx) = Value::Int(i as i64 + 1);
+                        r!(idx).set(Value::Int(i as i64 + 1));
                         ip = top as usize;
                     }
                 }

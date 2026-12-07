@@ -13,4 +13,4 @@ path = "src/main.rs"
 
 [profile.release]
 debug = false
-panic = "unwind"
+panic = "abort"

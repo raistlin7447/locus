@@ -25,7 +25,9 @@ pub struct TextObj {
     pub s: String,
 }
 
-#[derive(Clone, Default)]
+/// The variants that own nothing come first, so one comparison of the tag tells whether a value holds an
+/// `Rc` (see `holds_rc`): writing over or copying the others needs no drop or reference count.
+#[derive(Default)]
 pub enum Value {
     #[default]
     Unit,
@@ -33,17 +35,73 @@ pub enum Value {
     Int(i64),
     Float(f64),
     SText(SmallStr),
+    /// A constructor without fields (`None`, `Stop`).
+    Tag(u32),
+    Builtin(u32),
     Text(Rc<TextObj>),
     List(Rc<Vec<Value>>),
     Map(Rc<MapObj>),
     Set(Rc<SetObj>),
     Heap(Rc<HeapObj>),
     Range(Rc<(i64, i64)>),
-    /// A constructor without fields (`None`, `Stop`).
-    Tag(u32),
     Data(Rc<DataObj>),
     Func(Rc<Closure>),
-    Builtin(u32),
+}
+
+impl Value {
+    /// Whether the value owns a reference count.
+    #[inline(always)]
+    pub fn holds_rc(&self) -> bool {
+        !matches!(
+            self,
+            Value::Unit
+                | Value::Bool(_)
+                | Value::Int(_)
+                | Value::Float(_)
+                | Value::SText(_)
+                | Value::Tag(_)
+                | Value::Builtin(_)
+        )
+    }
+
+    /// Replaces the value. Over a value without an `Rc` this is a plain store: the compiler otherwise
+    /// calls the enum's out-of-line drop glue on every register write.
+    #[inline(always)]
+    pub fn set(&mut self, v: Value) {
+        if self.holds_rc() {
+            *self = v;
+        } else {
+            // SAFETY: the old value owns nothing, so skipping its drop leaks nothing.
+            unsafe { std::ptr::write(self, v) }
+        }
+    }
+
+    #[inline(never)]
+    fn clone_rc(&self) -> Value {
+        match self {
+            Value::Text(x) => Value::Text(x.clone()),
+            Value::List(x) => Value::List(x.clone()),
+            Value::Map(x) => Value::Map(x.clone()),
+            Value::Set(x) => Value::Set(x.clone()),
+            Value::Heap(x) => Value::Heap(x.clone()),
+            Value::Range(x) => Value::Range(x.clone()),
+            Value::Data(x) => Value::Data(x.clone()),
+            Value::Func(x) => Value::Func(x.clone()),
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Clone for Value {
+    #[inline(always)]
+    fn clone(&self) -> Value {
+        if self.holds_rc() {
+            self.clone_rc()
+        } else {
+            // SAFETY: a value without an Rc is plain data, so a bitwise copy is a clone.
+            unsafe { std::ptr::read(self) }
+        }
+    }
 }
 
 const _: () = assert!(std::mem::size_of::<Value>() == 16);
