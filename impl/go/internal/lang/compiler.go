@@ -600,16 +600,45 @@ func (fs *funcState) assign(s *AssignStmt) {
 		return
 	}
 	if len(idxs) == 0 {
-		fs.expr(s.X)
+		if s.Op != "=" {
+			fs.emit(s.Pos, OpLoadB, l.slot)
+		}
+		fs.value(s)
 		fs.emit(s.Pos, OpStore, l.slot)
 		return
 	}
-	for _, ix := range idxs {
-		fs.expr(ix)
+	if s.Op == "=" {
+		for _, ix := range idxs {
+			fs.expr(ix)
+		}
+	} else {
+		// Each index is evaluated once, then used both to read the old element and to store the new one.
+		tmps := make([]int, len(idxs))
+		for i, ix := range idxs {
+			tmps[i] = fs.newSlot()
+			fs.expr(ix)
+			fs.emit(s.Pos, OpStore, tmps[i])
+		}
+		for _, t := range tmps {
+			fs.emit(s.Pos, OpLoad, t)
+		}
+		fs.emit(s.Pos, OpLoadB, l.slot)
+		for _, t := range tmps {
+			fs.emit(s.Pos, OpLoad, t)
+			fs.emit(s.Pos, OpIndex)
+		}
 	}
-	fs.expr(s.X)
+	fs.value(s)
 	fs.emit(s.Pos, OpMut, l.slot, len(idxs)-1, builtinIndex["__set_index"], 2)
 	fs.emit(s.Pos, OpPop)
+}
+
+// value pushes the value an assignment stores; for `x op= v` the old value of x is already on the stack.
+func (fs *funcState) value(s *AssignStmt) {
+	fs.expr(s.X)
+	if s.Op != "=" {
+		fs.emit(s.Pos, binOps[s.Op])
+	}
 }
 
 // ---- patterns ----

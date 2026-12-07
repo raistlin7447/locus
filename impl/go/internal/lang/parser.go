@@ -390,6 +390,12 @@ func (p *parser) stmt() Stmt {
 		eq := p.next()
 		return &AssignStmt{Pos: eq.Pos, Target: x, X: p.expr(), Op: "="}
 	}
+	for _, op := range []string{"+=", "-=", "*=", "/=", "%=", "++="} {
+		if p.isPunct(op) {
+			eq := p.next()
+			return &AssignStmt{Pos: eq.Pos, Target: x, X: p.expr(), Op: strings.TrimSuffix(op, "=")}
+		}
+	}
 	return &ExprStmt{Pos: t.Pos, X: x}
 }
 

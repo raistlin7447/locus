@@ -73,6 +73,9 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
 - **Descending sorts are builtins** (`sort_desc`, `sort_by_desc`), not a flag or a negated key. Negating
   only works for numbers, and `reverse(sort(xs))` reverses the order of ties. AoC day 1 ranked by count
   both ways.
+- **Compound assignment** (`+= -= *= /= %= ++=`) is a statement on a var or an element of one, like
+  `=`. AoC day 2 kept writing `total = total + d` and `left[c] = left[c] - 1`. Index expressions are
+  evaluated once, so `m[f()] += 1` calls `f` once and the container is not copied. No `++`/`--`.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

@@ -1,0 +1,7 @@
+// expect: E-MUT-NOT-VAR
+def f() -> Int
+body
+  let n = 1
+  n += 1
+  n
+end f

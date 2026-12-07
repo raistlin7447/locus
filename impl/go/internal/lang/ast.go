@@ -253,7 +253,7 @@ type (
 		Pos    Pos
 		Target Expr // Ident or Index chain rooted at an Ident
 		X      Expr
-		Op     string // "=" only for now
+		Op     string // "=", or the binary operator of a compound assignment ("+" for `+=`)
 	}
 	ExprStmt struct {
 		Pos Pos

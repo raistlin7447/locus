@@ -23,6 +23,10 @@
   only works for numeric keys, and `reverse(sort(...))` flips ties. Added `sort_desc` / `sort_by_desc`.
   Also noticed, not changed yet: `map(fn(e) => e.first)` for a field is verbose; a field-access
   shorthand may be worth it if it keeps coming up.
+- Day 2 (robot hops round a 6-colour cycle; part 2 greedily picks the longest hop from a multiset):
+  every update repeated its target, `total = total + hop(at, next)` and `left[next] = left[next] - 1`.
+  Added compound assignment. Also noticed, not changed yet: "decrement a count, drop the key at zero"
+  is a multiset pattern (`left.remove(next)` after the check). Worth a builtin if it recurs.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

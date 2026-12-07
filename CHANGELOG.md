@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Compound assignment `+=`, `-=`, `*=`, `/=`, `%=`, `++=` on a var or an element of one
+  (`counts[k] += 1`). Index expressions are evaluated once.
 - `sort_desc(xs)` and `sort_by_desc(xs, key_fn)`: stable descending sorts, for any comparable key.
 
 ## 0.1.0 - 2026-12-06

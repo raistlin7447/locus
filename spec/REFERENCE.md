@@ -108,8 +108,10 @@ let total = 0                 // immutable
 let Pair(a, b) = split_pair   // destructuring (aborts if the pattern fails)
 var count = 0                 // mutable local
 count = count + 1
+count += 1                    // also -= *= /= %= ++=; `x op= v` is `x = x op v`
 var grid = lines(input).map(chars)
 grid[r][c] = "#"              // element assignment on a var
+tally[key] += 1               // index expressions are evaluated once
 var seen = empty_set()
 seen.add(p)                   // mutating builtins need a var receiver
 for x in xs do ... end for            // lists, sets, maps (keys), ranges
@@ -126,7 +128,7 @@ the first mutation copies it once.
 Lambdas cannot assign to captured variables.
 
 Mutating builtins (var receiver only): `push`, `pop`, `extend`, `swap`, `sort_in_place`,
-`add`, `remove`, `clear`, and `x[i] = v` / `m[k] = v`.
+`add`, `remove`, `clear`, and `x[i] = v` / `m[k] = v` (or `x[i] op= v`).
 
 ## Effects
 
