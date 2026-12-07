@@ -30,8 +30,8 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | E-NAME-CASE † | Values must be snake_case; types and constructors PascalCase |
 | E-TYPE-UNKNOWN † | Unknown type name, or a type parameter that was not declared |
 | E-TYPE-ARGS † | A type annotation with the wrong number of type arguments (`List` instead of `List[Int]`) |
-| E-TYPE-MISMATCH † | A value's type differs from the one its place needs: an argument, operand, list element, `if` branch, assignment, result. Int and Float never mix |
-| E-TYPE-OPERAND † | An operator or builtin does not take this type (`"a" + "b"`, `length(3)`, `x[i]` on Text, arithmetic on a type parameter); the fix lists the builtin's signatures |
+| E-TYPE-MISMATCH † | A value's type is not the one its place needs (argument, operand, element, result...) |
+| E-TYPE-OPERAND † | An operator or builtin does not take this type (`"a" + "b"`, `length(3)`, `T % T`) |
 | E-TYPE-FIELD † | A field that the value's type does not have |
 | E-ARITY † | Wrong number of arguments to a def, constructor or builtin |
 | E-EFFECT-UNDECLARED † | A call needs an effect the caller does not declare |
@@ -54,7 +54,7 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | E-RT-DIV-ZERO | Division or modulo by zero |
 | E-RT-INDEX † | List index out of range |
 | E-RT-KEY † | Map key missing for `m[k]` |
-| E-RT-TYPE | Value of the wrong kind. The checker rules this out; the VM still checks parameter, result and field kinds (for example a `part1` declared to take an Int) |
+| E-RT-TYPE | Wrong kind at run time; only reachable past the checker (`part1` taking an Int) |
 | E-RT-REQUIRES †, E-RT-ENSURES † | A contract clause was false; argument values and result shown |
 | E-RT-DEPTH † | Recursion deeper than the limit (1,000,000 frames) |
 | E-RT-MATCH, E-RT-LET-PATTERN, E-RT-FOR-PATTERN | No arm matched / a `let` or `for` pattern failed |

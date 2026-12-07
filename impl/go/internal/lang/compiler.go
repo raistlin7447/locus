@@ -49,17 +49,18 @@ type loopCtx struct {
 }
 
 type funcState struct {
-	c       *compiler
-	proto   *Proto
-	parent  *funcState
-	scopes  []map[string]*local
-	caps    []capture
-	capIdx  map[string]int
-	loops   []*loopCtx
-	effects map[string]bool // declared effects of the enclosing def (nil = consts and tests: pure)
-	owner   string          // def / const / test name for diagnostics
-	exits   []int           // `?` and `return` jumps to the epilogue
-	patFail []int           // const indexes of message and code: a failed pattern test aborts with them
+	c        *compiler
+	proto    *Proto
+	parent   *funcState
+	scopes   []map[string]*local
+	caps     []capture
+	capIdx   map[string]int
+	loops    []*loopCtx
+	effects  map[string]bool // declared effects of the enclosing def (nil = consts and tests: pure)
+	owner    string          // def / const / test name for diagnostics
+	exits    []int           // `?` and `return` jumps to the epilogue
+	patFail  []int           // const indexes of message and code: a failed pattern test aborts with them
+	trustTag bool            // the next constructor pattern needs no tag test (see match)
 }
 
 type compiler struct {
@@ -145,7 +146,7 @@ func (c *compiler) registerFieldPos() {
 // jumpsViaA are the ops whose A operand is a jump target within the same proto.
 var jumpsViaA = map[Op]bool{OpJmp: true, OpJmpF: true, OpJmpT: true, OpJmpFKeep: true, OpJmpTKeep: true,
 	OpJmpFEq: true, OpJmpFNe: true, OpJmpFLt: true, OpJmpFLe: true, OpJmpFGt: true, OpJmpFGe: true,
-	OpJmpNotTag: true, OpJmpRelease: true, OpTry: true, OpReturn: true}
+	OpJmpNotTag: true, OpJmpRelease: true, OpTry: true, OpReturn: true, OpJmpFCmpF: true, OpJmpFEqT: true}
 
 func init() {
 	for op := OpJmpFLtI; op <= OpJmpFNeSK; op++ {
@@ -752,7 +753,7 @@ func (fs *funcState) assign(s *AssignStmt) {
 func (fs *funcState) value(s *AssignStmt) {
 	fs.expr(s.X)
 	if s.Op != "=" {
-		fs.emit(s.Pos, binOps[s.Op])
+		fs.binOp(s.Pos, s.Op, fs.typeOf(s.Target), fs.typeOf(s.X))
 	}
 }
 
@@ -793,6 +794,8 @@ func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 		fs.expr(p.X)
 		*fails = append(*fails, fs.emit(p.Pos, OpJmpFEq, 0))
 	case *PCtor:
+		trusted := fs.trustTag
+		fs.trustTag = false
 		ci := fs.c.prog.Ctors[p.Name]
 		if ci == nil {
 			fs.c.errAt(p.Pos, fs.owner, "E-NAME-UNDEFINED", "", "unknown constructor `%s`", p.Name)
@@ -803,9 +806,12 @@ func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 				p.Name, len(ci.Fields), len(p.Args))
 			return
 		}
-		if fs.patFail != nil {
+		// A record type has one constructor, and the checker proved the value has this type.
+		switch {
+		case ci.IsRecord || trusted:
+		case fs.patFail != nil:
 			fs.emit(p.Pos, OpCheckTag, slot, ci.ID, fs.patFail[0], fs.patFail[1])
-		} else {
+		default:
 			*fails = append(*fails, fs.emit(p.Pos, OpJmpNotTag, 0, slot, ci.ID))
 		}
 		for i, a := range p.Args {
@@ -858,6 +864,10 @@ func (fs *funcState) expr(e Expr) {
 		}
 		fs.emit(e.Pos, OpGetField, fs.constIdx(Text(e.Name)), id)
 	case *Index:
+		if t := fs.tyAt(e.X); t != nil && t.name == "List" && !t.rigid && fs.typeOf(e.Idx) == tInt {
+			fs.listIndex(e)
+			return
+		}
 		fs.borrowOrExpr(e.X)
 		fs.expr(e.Idx)
 		fs.emit(e.Pos, OpIndex)
@@ -916,6 +926,32 @@ func (fs *funcState) expr(e Expr) {
 	default:
 		panic(fmt.Sprintf("compiler: unhandled expression %T", e))
 	}
+}
+
+// listIndex compiles xs[i] for a known List and Int, reading locals in place where it can.
+func (fs *funcState) listIndex(e *Index) {
+	xs, i := fs.localSlot(e.X), fs.localSlot(e.Idx)
+	switch {
+	case xs >= 0 && i >= 0:
+		fs.emit(e.Pos, OpIndexLL, xs, i)
+	case i >= 0:
+		fs.expr(e.X)
+		fs.emit(e.Pos, OpIndexSL, i)
+	default:
+		fs.borrowOrExpr(e.X)
+		fs.expr(e.Idx)
+		fs.emit(e.Pos, OpIndexL)
+	}
+}
+
+// localSlot is the slot of e when it is a plain local of this function, or -1.
+func (fs *funcState) localSlot(e Expr) int {
+	if id, ok := e.(*Ident); ok {
+		if l := fs.lookupLocal(id.Name); l != nil {
+			return l.slot
+		}
+	}
+	return -1
 }
 
 // borrowOrExpr loads a plain local without sharing it, for ops that read and do not retain.
@@ -1225,7 +1261,56 @@ func (fs *funcState) binary(e *Binary) {
 	}
 	fs.expr(e.L)
 	fs.expr(e.R)
-	fs.emit(e.Pos, binOps[e.Op])
+	fs.binOp(e.Pos, e.Op, fs.typeOf(e.L), fs.typeOf(e.R))
+}
+
+var cmpKinds = map[string]int{"<": 0, "<=": 1, ">": 2, ">=": 3, "==": 4, "!=": 5}
+
+var arithKinds = map[string]int{"+": 0, "-": 1, "*": 2, "/": 3, "%": 4}
+
+// binOp emits operator op for two operands already on the stack, typed when both have known type
+// l == r (the checker makes the two sides agree).
+func (fs *funcState) binOp(pos Pos, op string, l, r sType) {
+	if l == r {
+		ak, isArith := arithKinds[op]
+		ck, isCmp := cmpKinds[op]
+		switch {
+		case l == tInt && isArith:
+			fs.emit(pos, intOps[op][0])
+			return
+		case l == tFloat && isArith:
+			fs.emit(pos, OpArithF, ak)
+			return
+		case l == tInt && isCmp:
+			fs.emit(pos, OpCmpI, ck)
+			return
+		case l == tFloat && isCmp:
+			fs.emit(pos, OpCmpF, ck)
+			return
+		case l == tText && (op == "==" || op == "!="):
+			fs.emit(pos, OpEqT, ck-4)
+			return
+		case l == tText && op == "++":
+			fs.emit(pos, OpConcatT)
+			return
+		}
+	}
+	fs.emit(pos, binOps[op])
+}
+
+// typedJumpUnless compiles a comparison of two known Floats, or `==`/`!=` on two known Texts, as a
+// typed jump taken when it is false; it returns -1 for other operands.
+func (fs *funcState) typedJumpUnless(e *Binary) int {
+	t, ck := fs.typeOf(e.L), cmpKinds[e.Op]
+	if t != fs.typeOf(e.R) || !(t == tFloat || t == tText && ck >= 4) {
+		return -1
+	}
+	fs.expr(e.L)
+	fs.expr(e.R)
+	if t == tFloat {
+		return fs.emit(e.Pos, OpJmpFCmpF, 0, ck)
+	}
+	return fs.emit(e.Pos, OpJmpFEqT, 0, ck-4)
 }
 
 // Typed Int instructions, one per arithmetic operator and operand shape (see bytecode.go).
@@ -1396,6 +1481,9 @@ func (fs *funcState) jumpIf(cond Expr, sense bool) []int {
 			if j := fs.intJumpUnless(e); j >= 0 {
 				return []int{j}
 			}
+			if j := fs.typedJumpUnless(e); j >= 0 {
+				return []int{j}
+			}
 			if _, ci := fs.tagComparison(e); ci == nil {
 				fs.expr(e.L)
 				fs.expr(e.R)
@@ -1448,12 +1536,16 @@ func (fs *funcState) match(e *Match, want bool) {
 	fs.expr(e.Scrut)
 	tmp := fs.newSlot()
 	fs.emit(e.Pos, OpStore, tmp)
-	fs.checkExhaustive(e)
+	exhaustive := fs.checkExhaustive(e)
 	var ends []int
-	for _, arm := range e.Arms {
+	for i, arm := range e.Arms {
 		fs.push()
 		var fails []int
+		// Each constructor of an exhaustive match has an arm that takes all its values, so only the last
+		// arm's own constructor reaches the last arm: its tag needs no test.
+		fs.trustTag = exhaustive && i == len(e.Arms)-1
 		fs.pattern(tmp, arm.Pat, &fails)
+		fs.trustTag = false
 		if arm.Guard != nil {
 			fails = append(fails, fs.jumpIf(arm.Guard, false)...)
 		}
@@ -1482,7 +1574,8 @@ func irrefutable(p Pattern) bool {
 	return false
 }
 
-func (fs *funcState) checkExhaustive(e *Match) {
+// checkExhaustive reports a match that misses a case, and whether it covers every value.
+func (fs *funcState) checkExhaustive(e *Match) bool {
 	covered := map[string]bool{}
 	var siblings []string
 	for _, arm := range e.Arms {
@@ -1491,11 +1584,11 @@ func (fs *funcState) checkExhaustive(e *Match) {
 		}
 		switch p := arm.Pat.(type) {
 		case *PWild, *PBind:
-			return
+			return true
 		case *PCtor:
 			ci := fs.c.prog.Ctors[p.Name]
 			if ci == nil {
-				return
+				return false
 			}
 			if ci.IsRecord {
 				all := true
@@ -1503,7 +1596,7 @@ func (fs *funcState) checkExhaustive(e *Match) {
 					all = all && irrefutable(a)
 				}
 				if all {
-					return
+					return true
 				}
 				continue
 			}
@@ -1529,15 +1622,16 @@ func (fs *funcState) checkExhaustive(e *Match) {
 		}
 	}
 	if siblings != nil && len(missing) == 0 {
-		return
+		return true
 	}
 	if len(missing) > 0 {
 		fs.c.errAt(e.Pos, fs.owner, "E-MATCH-NONEXHAUSTIVE", "add arms for: "+strings.Join(missing, ", "),
 			"match does not cover: %s", strings.Join(missing, ", "))
-		return
+		return false
 	}
 	fs.c.errAt(e.Pos, fs.owner, "E-MATCH-NONEXHAUSTIVE", "add a final `_ -> ...` arm",
 		"match on literals needs a final `_` arm")
+	return false
 }
 
 // callsBuiltin reports whether c calls the builtin name with argc arguments, not a def, constructor or
@@ -1584,11 +1678,7 @@ func (fs *funcState) forPairs(e *For, xs Expr) {
 	fs.emit(e.Pos, OpStore, j)
 	inner := fs.here()
 	exitInner := fs.emit(e.Pos, OpForRange, j, n, 0)
-	element := func(counter int) {
-		fs.emit(e.Pos, OpLoadB, list)
-		fs.emit(e.Pos, OpLoad, counter)
-		fs.emit(e.Pos, OpIndex)
-	}
+	element := func(counter int) { fs.emit(e.Pos, OpIndexLL, list, counter) }
 	pat := e.Pats[0]
 	if pc, ok := pat.(*PCtor); ok && pc.Name == "Pair" && len(pc.Args) == 2 && fs.c.prog.Ctors["Pair"] != nil &&
 		fs.c.prog.Ctors["Pair"].Type == "Pair" && isNameOrWild(pc.Args[0]) && isNameOrWild(pc.Args[1]) {

@@ -132,6 +132,19 @@ const (
 	OpJmpFEqSK  // A=target, C=immediate; pop an Int l; jump unless l op C
 	OpJmpFNeSK  // A=target, C=immediate; pop an Int l; jump unless l op C
 	OpCheckInts // A=count; fail unless the top A values are Ints (range bounds)
+
+	// More typed instructions. A comparison operand is 0 <, 1 <=, 2 >, 3 >=, 4 ==, 5 !=; an arithmetic
+	// one is 0 +, 1 -, 2 *, 3 /, 4 %.
+	OpArithF   // A=operator; pop r, l (both Float); push l op r
+	OpCmpI     // A=comparison; pop r, l (both Int); push whether l op r
+	OpCmpF     // A=comparison; pop r, l (both Float); push whether l op r
+	OpJmpFCmpF // A=target, B=comparison; pop r, l (both Float); jump unless l op r
+	OpEqT      // A=0 for ==, 1 for !=; pop r, l (both Text); push whether l op r
+	OpJmpFEqT  // A=target, B=0 for ==, 1 for !=; pop r, l (both Text); jump unless l op r
+	OpConcatT  // pop r, l (both Text); push l ++ r
+	OpIndexL   // pop i (Int), xs (List); push xs[i]
+	OpIndexLL  // A=List slot, B=Int slot; push A[B]
+	OpIndexSL  // A=Int slot; replace the List on top with its element A
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -142,7 +155,8 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"CHECK_RET", "JMP_RELEASE", "RETURN", "JMP_T",
 	"JMP_F_EQ", "JMP_F_NE", "JMP_F_LT", "JMP_F_LE", "JMP_F_GT", "JMP_F_GE", "JMP_NOT_TAG", "CHECK_TAG", "FIELD_STORE",
 	"SET_INDEX",
-	"ADD_I", "SUB_I", "MUL_I", "DIV_I", "MOD_I", "ADD_LL", "SUB_LL", "MUL_LL", "DIV_LL", "MOD_LL", "ADD_LK", "SUB_LK", "MUL_LK", "DIV_LK", "MOD_LK", "ADD_SL", "SUB_SL", "MUL_SL", "DIV_SL", "MOD_SL", "ADD_SK", "SUB_SK", "MUL_SK", "DIV_SK", "MOD_SK", "JMP_F_LT_I", "JMP_F_LE_I", "JMP_F_GT_I", "JMP_F_GE_I", "JMP_F_EQ_I", "JMP_F_NE_I", "JMP_F_LT_LL", "JMP_F_LE_LL", "JMP_F_GT_LL", "JMP_F_GE_LL", "JMP_F_EQ_LL", "JMP_F_NE_LL", "JMP_F_LT_LK", "JMP_F_LE_LK", "JMP_F_GT_LK", "JMP_F_GE_LK", "JMP_F_EQ_LK", "JMP_F_NE_LK", "JMP_F_LT_SK", "JMP_F_LE_SK", "JMP_F_GT_SK", "JMP_F_GE_SK", "JMP_F_EQ_SK", "JMP_F_NE_SK", "CHECK_INTS"}
+	"ADD_I", "SUB_I", "MUL_I", "DIV_I", "MOD_I", "ADD_LL", "SUB_LL", "MUL_LL", "DIV_LL", "MOD_LL", "ADD_LK", "SUB_LK", "MUL_LK", "DIV_LK", "MOD_LK", "ADD_SL", "SUB_SL", "MUL_SL", "DIV_SL", "MOD_SL", "ADD_SK", "SUB_SK", "MUL_SK", "DIV_SK", "MOD_SK", "JMP_F_LT_I", "JMP_F_LE_I", "JMP_F_GT_I", "JMP_F_GE_I", "JMP_F_EQ_I", "JMP_F_NE_I", "JMP_F_LT_LL", "JMP_F_LE_LL", "JMP_F_GT_LL", "JMP_F_GE_LL", "JMP_F_EQ_LL", "JMP_F_NE_LL", "JMP_F_LT_LK", "JMP_F_LE_LK", "JMP_F_GT_LK", "JMP_F_GE_LK", "JMP_F_EQ_LK", "JMP_F_NE_LK", "JMP_F_LT_SK", "JMP_F_LE_SK", "JMP_F_GT_SK", "JMP_F_GE_SK", "JMP_F_EQ_SK", "JMP_F_NE_SK", "CHECK_INTS",
+	"ARITH_F", "CMP_I", "CMP_F", "JMP_F_CMP_F", "EQ_T", "JMP_F_EQ_T", "CONCAT_T", "INDEX_L", "INDEX_LL", "INDEX_SL"}
 
 func (o Op) String() string { return opNames[o] }
 

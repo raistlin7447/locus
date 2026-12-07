@@ -749,6 +749,38 @@ func (vm *VM) run(stopAt int) Value {
 			if !(vm.stack[vm.sp].N != int64(in.C)) {
 				fr.ip = int(in.A)
 			}
+		case OpArithF:
+			vm.sp--
+			vm.stack[vm.sp-1] = Float(arithF(in.A, vm.stack[vm.sp-1].F(), vm.stack[vm.sp].F()))
+		case OpCmpI:
+			vm.sp--
+			vm.stack[vm.sp-1] = Bool(holds(in.A, vm.stack[vm.sp-1].N, vm.stack[vm.sp].N))
+		case OpCmpF:
+			vm.sp--
+			vm.stack[vm.sp-1] = Bool(holdsF(in.A, vm.stack[vm.sp-1].F(), vm.stack[vm.sp].F()))
+		case OpJmpFCmpF:
+			vm.sp -= 2
+			if !holdsF(in.B, vm.stack[vm.sp].F(), vm.stack[vm.sp+1].F()) {
+				fr.ip = int(in.A)
+			}
+		case OpEqT:
+			vm.sp--
+			vm.stack[vm.sp-1] = Bool(textEq(vm.stack[vm.sp-1], vm.stack[vm.sp]) == (in.A == 0))
+		case OpJmpFEqT:
+			vm.sp -= 2
+			if textEq(vm.stack[vm.sp], vm.stack[vm.sp+1]) != (in.B == 0) {
+				fr.ip = int(in.A)
+			}
+		case OpConcatT:
+			vm.sp--
+			vm.stack[vm.sp-1] = Text(vm.stack[vm.sp-1].S() + vm.stack[vm.sp].S())
+		case OpIndexL:
+			vm.sp--
+			vm.stack[vm.sp-1] = share(listAt(vm.stack[vm.sp-1].L(), vm.stack[vm.sp].N))
+		case OpIndexLL:
+			vm.push(share(listAt(vm.stack[fr.base+int(in.A)].L(), vm.stack[fr.base+int(in.B)].N)))
+		case OpIndexSL:
+			vm.stack[vm.sp-1] = share(listAt(vm.stack[vm.sp-1].L(), vm.stack[fr.base+int(in.A)].N))
 		case OpCheckInts:
 			for _, v := range vm.stack[vm.sp-int(in.A) : vm.sp] {
 				if !v.IsInt() {
@@ -823,6 +855,66 @@ func uniqueChild(c Value, idx Value) Value {
 		return m.vals[i]
 	}
 	panic(rtErr("E-RT-TYPE", "cannot index into %s", Show(c)))
+}
+
+// listAt is l[i] for a known List and Int, as typed INDEX instructions read it.
+func listAt(l *ListObj, i int64) Value {
+	if i < 0 || i >= int64(len(l.items)) {
+		panic(rtErr("E-RT-INDEX", "index %d is out of range for a list of length %d", i, len(l.items)))
+	}
+	return l.items[i]
+}
+
+// textEq is == on two Texts. The one-character ASCII texts are shared, so equal pointers settle most.
+func textEq(a, b Value) bool { return a.p == b.p || a.N == b.N && a.S() == b.S() }
+
+// holds evaluates comparison c (see OpCmpI) on two Ints.
+func holds(c int32, x, y int64) bool {
+	switch c {
+	case 0:
+		return x < y
+	case 1:
+		return x <= y
+	case 2:
+		return x > y
+	case 3:
+		return x >= y
+	case 4:
+		return x == y
+	}
+	return x != y
+}
+
+// holdsF evaluates comparison c on two Floats exactly as the generic instructions do: ordering goes
+// through compare (where NaN is neither below nor above anything) and equality through ==.
+func holdsF(c int32, x, y float64) bool {
+	switch c {
+	case 4:
+		return x == y
+	case 5:
+		return x != y
+	}
+	k := 0
+	if x < y {
+		k = -1
+	} else if x > y {
+		k = 1
+	}
+	return holds(c, int64(k), 0)
+}
+
+func arithF(op int32, x, y float64) float64 {
+	switch op {
+	case 0:
+		return x + y
+	case 1:
+		return x - y
+	case 2:
+		return x * y
+	case 3:
+		return x / y
+	}
+	return x - y*math.Floor(x/y)
 }
 
 func listIndex(l *ListObj, idx Value) int {

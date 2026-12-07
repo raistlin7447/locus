@@ -1,0 +1,63 @@
+// Float arithmetic and comparisons, Text equality and `++`, and list indexing give the same results as
+// branches and as values, in every operand shape the compiler distinguishes.
+
+def float_ops(a: Float, b: Float) -> List[Float]
+body
+  var c = a
+  c += b
+  c -= 0.5
+  c *= 2.0
+  c /= 4.0
+  var xs = [a, b]
+  xs[1] %= 2.0
+  [a + b, a - b, a * b, a / b, a % b, -a, (a + 0.0) * (b - 0.0), c, xs[1]]
+end float_ops
+
+def float_compare(a: Float, b: Float) -> Bool
+body
+  var same = true
+  if a < b then same = same and (a < b) else same = same and not (a < b) end if
+  if a <= b then same = same and (a <= b) else same = same and not (a <= b) end if
+  if a > b then same = same and (a > b) else same = same and not (a > b) end if
+  if a >= b then same = same and (a >= b) else same = same and not (a >= b) end if
+  if a == b then same = same and (a == b) else same = same and not (a == b) end if
+  if a != b then same = same and (a != b) else same = same and not (a != b) end if
+  same and [a < b, a <= b, a > b, a >= b, a == b, a != b].count(_ == true) == 3
+end float_compare
+
+def text_compare(a: Text, b: Text) -> Bool
+body
+  var same = true
+  if a == b then same = same and (a == b) else same = same and not (a == b) end if
+  if a != b then same = same and (a != b) else same = same and not (a != b) end if
+  if a ++ b == b ++ a then same = same and (a ++ b == b ++ a) else same = same and (a ++ b != b ++ a) end if
+  same
+end text_compare
+
+test floats_compute_like_python
+  float_ops(-7.5, 2.0) == [-5.5, -9.5, -15.0, -3.75, 0.5, 7.5, -15.0, -3.0, 0.0]
+    and float_ops(1.5, -0.25) == [1.25, 1.75, -0.375, -6.0, 0.0, -1.5, -0.375, 0.375, 1.75]
+end floats_compute_like_python
+
+test floats_compare_in_every_shape
+  [-1.5, 0.0, 2.25].all(fn(a) => [-1.5, 0.0, 2.25].all(fn(b) => float_compare(a, b)))
+end floats_compare_in_every_shape
+
+test texts_compare_in_every_shape
+  let words = ["", "a", "ab", "b", "é", "ab" ++ ""]
+  words.all(fn(a) => words.all(fn(b) => text_compare(a, b)))
+    and chars("a#a").filter(_ == "#") == ["#"] and chars("a#a").count(_ != "a") == 1
+    and ("x" ++ "y") ++ "z" == "xyz" and [from_char_code(97), "b"].map(_ ++ "!") == ["a!", "b!"]
+end texts_compare_in_every_shape
+
+test list_indexing_in_every_shape
+  let xs = [10, 20, 30]
+  let grid = [[1, 2], [3, 4]]
+  var total = 0
+  for i in 0..xs.length() do
+    total += xs[i] + [5, 6, 7][i] + grid[i % 2][1 - i % 2]
+  end for
+  let j = 1
+  total == 60 + 18 + 2 + 3 + 2 and xs[j + 1] == 30 and xs[0] == 10 and grid[j][j] == 4 and [xs][0][j] == 20
+    and (0..3).map(xs[_]) == xs
+end list_indexing_in_every_shape

@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Typed instructions for Float arithmetic and comparisons, Int comparisons used as values, Text
+  `==`/`!=` and `++`, and indexing a List with an Int; record patterns and the last arm of an exhaustive
+  `match` skip their tag test. Day 4 part 2: 34 ms to 28 ms; day 3 part 2: 94 ms to 84 ms. Behaviour is
+  unchanged; `pass/typed_values.loc`, `fail/rt_typed_index.loc` and a `control_flow.loc` case pin it.
 - Soundness of typed instructions: a generic def can no longer pass a type parameter to a builtin whose
   overloads differ by type (`repeat(x, n)` with `x: T` is `E-TYPE-OPERAND`; it was typed as a List but
   repeated text for a Text). A `-tags locusverify` Go build checks every typed instruction's operands at

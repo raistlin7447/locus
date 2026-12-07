@@ -14,6 +14,13 @@ func (vm *VM) verifyTyped(in Instr, fr *frame) {
 			}
 		}
 	}
+	kinds := func(k Kind, vs ...Value) {
+		for _, v := range vs {
+			if v.K() != k {
+				panic(fmt.Sprintf("locusverify: %s in %s expects %s, got %s", in.Op, fr.proto.Name, k, Show(v)))
+			}
+		}
+	}
 	switch op := in.Op; {
 	case op >= OpAddI && op <= OpModI, op >= OpJmpFLtI && op <= OpJmpFNeI:
 		ints(top(2), top(1))
@@ -29,6 +36,21 @@ func (vm *VM) verifyTyped(in Instr, fr *frame) {
 		ints(slot(in.B), slot(in.C))
 	case op >= OpJmpFLtLK && op <= OpJmpFNeLK:
 		ints(slot(in.B))
+	case op == OpArithF || op == OpCmpF || op == OpJmpFCmpF:
+		kinds(KFloat, top(2), top(1))
+	case op == OpCmpI:
+		ints(top(2), top(1))
+	case op == OpEqT || op == OpJmpFEqT || op == OpConcatT:
+		kinds(KText, top(2), top(1))
+	case op == OpIndexL:
+		kinds(KList, top(2))
+		ints(top(1))
+	case op == OpIndexLL:
+		kinds(KList, slot(in.A))
+		ints(slot(in.B))
+	case op == OpIndexSL:
+		kinds(KList, top(1))
+		ints(slot(in.A))
 	case op == OpForRange:
 		ints(slot(in.A), slot(in.B))
 	case op == OpIncr:

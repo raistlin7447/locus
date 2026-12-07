@@ -243,4 +243,14 @@ them; compare-and-branch has the same shapes (`JMP_F_GT_LK dc 0`). `x += 1` is `
 Field reads use a per-program table (field name, constructor) to index instead of comparing names.
 The first version (scalar facts only, never rejecting a program) took day 3 part 2 from 117 ms to
 91 ms. With element types tracked, day 4's hot `i % period` (with `i` from a `List[Pair[Int, Text]]`)
-is `MOD_LL` too.
+is `MOD_LL` too. Other kinds got typed instructions where the AoC loops spend time: Float arithmetic
+and comparisons (`ARITH_F`, `CMP_F`, `JMP_F_CMP_F`), Int comparisons as values (`CMP_I`, for lambdas
+such as `_ > 0`), Text `==`/`!=` (`EQ_T`, `JMP_F_EQ_T`, a pointer comparison first, since one-character
+texts are shared) and `++` (`CONCAT_T`), and indexing a known List with a known Int (`INDEX_LL` for two
+locals, `INDEX_SL`, `INDEX_L`). An operator takes one operand kind byte (`ARITH_F 3` is `/`) rather
+than one opcode per operator, to keep the opcode table small; Int arithmetic keeps its per-shape
+opcodes because it is the hottest. Float `<` keeps the generic semantics, including NaN.
+Two pattern tests went too, both justified by the checker: a record pattern (`for Pair(i, c) in xs`)
+needs no tag test, since a record type has one constructor; and the last arm of an exhaustive `match`
+needs none either, since every other constructor has an earlier arm that takes all its values. Day 4
+part 2 went from 34 ms to 28 ms, day 3 part 2 from 94 ms to 84 ms.

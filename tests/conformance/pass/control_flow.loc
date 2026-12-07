@@ -123,3 +123,37 @@ test text_length_and_slice
   ascii.length() == 7 and wide.length() == 5 and slice(ascii, 1, 4) == "arc" and slice(wide, 1, 4) == "ñb€"
     and slice(ascii, -3, 7) == "ode" and (ascii ++ wide).length() == 12 and chars(wide).length() == 5
 end text_length_and_slice
+
+type Shape = union
+  Dot
+  Line(Int)
+  Box(Int, Int)
+end Shape
+
+// The last arm of an exhaustive match runs only for its own constructor, even after a guarded arm.
+def size(s: Shape) -> Int
+body
+  match s
+    Dot -> 0
+    Line(n) if n < 0 -> -1
+    Box(w, h) -> w * h
+    Line(n) -> n
+  end match
+end size
+
+def flag(b: Bool) -> Int
+body
+  let x = match b
+    true -> 1
+    false -> 0
+  end match
+  match Some(x)
+    None -> 5
+    Some(1) -> 7
+    Some(v) -> v
+  end match
+end flag
+
+test exhaustive_match_skips_the_last_tag_test
+  [Dot, Line(-3), Line(4), Box(2, 3)].map(size) == [0, -1, 4, 6] and flag(true) == 7 and flag(false) == 0
+end exhaustive_match_skips_the_last_tag_test
