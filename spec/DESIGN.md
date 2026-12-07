@@ -70,6 +70,9 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   milestone. Annotations are already written in the static form, so code will not need rewriting.
 - **`Int`/`Float` instead of `Int64`/`Float64`.** Shorter, and they are the only numeric types.
 - **Method syntax.** `a.f(b)` is sugar for `f(a, b)`, so chains read left to right.
+- **Descending sorts are builtins** (`sort_desc`, `sort_by_desc`), not a flag or a negated key. Negating
+  only works for numbers, and `reverse(sort(xs))` reverses the order of ties. AoC day 1 ranked by count
+  both ways.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

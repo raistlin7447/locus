@@ -35,6 +35,7 @@ of one).
 | `sum(xs)`, `product(xs)` | Int (overflow-checked) or Float sum |
 | `min(xs)`, `max(xs)`, `min(a, b)`, `max(a, b)`, `min_by(xs, f)`, `max_by(xs, f)` | element |
 | `sort(xs)`, `sort_by(xs, key_fn)` | new sorted `List` (stable) |
+| `sort_desc(xs)`, `sort_by_desc(xs, key_fn)` | same, largest first (still stable: ties keep input order) |
 | `zip(a, b)`, `enumerate(xs)` | `List[Pair]` |
 | `unique(xs)`, `flatten(xss)`, `to_list(seq)` | `List` |
 | `windows(xs, n)`, `chunks(xs, n)`, `transpose(rows)` | `List[List[T]]` |

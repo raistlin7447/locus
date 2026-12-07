@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- `sort_desc(xs)` and `sort_by_desc(xs, key_fn)`: stable descending sorts, for any comparable key.
+
 ## 0.1.0 - 2026-12-06
 - First version: Go compiler and VM, language reference, stdlib, conformance suite.
 - Repository laid out for multiple implementations: `spec/`, `tests/conformance/`, `impl/go/`.

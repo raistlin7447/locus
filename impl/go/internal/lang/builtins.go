@@ -492,29 +492,42 @@ func registerList() {
 		}
 		return NewList(out)
 	}).borrow()
-	def("sort", 1, 1, func(vm *VM, a []Value) Value {
-		out := sharedCopy(seq("sort", a[0]))
-		sort.SliceStable(out, func(i, j int) bool { return compare(out[i], out[j]) < 0 })
-		return NewList(out)
-	}).borrow()
-	def("sort_by", 2, 2, func(vm *VM, a []Value) Value {
-		xs := sharedCopy(seq("sort_by", a[0]))
-		f := argFn("sort_by", a[1])
-		keys := make([]Value, len(xs))
-		for i, x := range xs {
-			keys[i] = vm.callValue(f, x)
+	for _, desc := range []bool{false, true} {
+		name, byName := "sort", "sort_by"
+		if desc {
+			name, byName = "sort_desc", "sort_by_desc"
 		}
-		idx := make([]int, len(xs))
-		for i := range idx {
-			idx[i] = i
+		// Stable either way: elements with equal keys keep their original order.
+		less := func(x, y Value) bool {
+			if desc {
+				return compare(x, y) > 0
+			}
+			return compare(x, y) < 0
 		}
-		sort.SliceStable(idx, func(i, j int) bool { return compare(keys[idx[i]], keys[idx[j]]) < 0 })
-		out := make([]Value, len(xs))
-		for i, k := range idx {
-			out[i] = xs[k]
-		}
-		return NewList(out)
-	}).borrow()
+		def(name, 1, 1, func(vm *VM, a []Value) Value {
+			out := sharedCopy(seq(name, a[0]))
+			sort.SliceStable(out, func(i, j int) bool { return less(out[i], out[j]) })
+			return NewList(out)
+		}).borrow()
+		def(byName, 2, 2, func(vm *VM, a []Value) Value {
+			xs := sharedCopy(seq(byName, a[0]))
+			f := argFn(byName, a[1])
+			keys := make([]Value, len(xs))
+			for i, x := range xs {
+				keys[i] = vm.callValue(f, x)
+			}
+			idx := make([]int, len(xs))
+			for i := range idx {
+				idx[i] = i
+			}
+			sort.SliceStable(idx, func(i, j int) bool { return less(keys[idx[i]], keys[idx[j]]) })
+			out := make([]Value, len(xs))
+			for i, k := range idx {
+				out[i] = xs[k]
+			}
+			return NewList(out)
+		}).borrow()
+	}
 	def("map", 2, 2, func(vm *VM, a []Value) Value {
 		xs := seq("map", a[0])
 		f := argFn("map", a[1])

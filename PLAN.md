@@ -19,5 +19,10 @@
 ## Friction log
 (Add an entry whenever a puzzle exposes something awkward in the language.)
 
+- Day 1 (frequency ranking, most and least common IDs): no descending sort. `sort_by(fn(e) => -e.second)`
+  only works for numeric keys, and `reverse(sort(...))` flips ties. Added `sort_desc` / `sort_by_desc`.
+  Also noticed, not changed yet: `map(fn(e) => e.first)` for a field is verbose; a field-access
+  shorthand may be worth it if it keeps coming up.
+
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
