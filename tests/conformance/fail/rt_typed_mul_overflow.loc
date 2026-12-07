@@ -1,0 +1,10 @@
+// expect: E-RT-OVERFLOW
+def square(x: Int) -> Int
+body
+  let s = x * x
+  s
+end square
+
+test overflow_past_64_bits
+  square(4_294_967_296) > 0
+end overflow_past_64_bits

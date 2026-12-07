@@ -30,10 +30,12 @@
     they cost one pointer comparison and still guard `locus run` and checker bugs.
 - Text interpolation, if puzzles make `++ str(x)` painful.
 - Review `DRAFTS.md` after each day: a code that recurs means a missing hint or a language trap.
-- Speed, where TIMINGS.md shows another implementation ahead (day 4): sources that need no list
-  (`chars(t)`, `enumerate(xs)`, ranges) feeding fused loops; keeping `ip` and `base` in locals in the
-  dispatch loop (the frame must still hold `ip` whenever an error can be raised, for stack traces);
-  register-style instructions that read operands from slots instead of the stack.
+- Speed, where TIMINGS.md shows another implementation ahead. Rust solutions are now timed as whole
+  processes, and Go's start-up alone (`locus version`: 10.9 ms here, Rust's whole day 2: 7 ms) loses
+  every day; look at package init (about 3 ms, `lang` builds 4,400 objects) and whether `locus run`
+  can start less. In the VM: ranges as list-free sources for inlined loops (they still use an
+  iterator object); not sharing values whose static type holds no collection; more three-address
+  forms where profiles show stack traffic.
 - Structural queries and edits, later steps: more checked edits (`replace_def`, moving a def,
   changing a signature with its callers), the persistent store (STORE) once programs span files or
   re-checking gets slow, and queries across files once `use` exists.
@@ -99,9 +101,18 @@
   Locus's 26 ms. Profiling led to inlined higher-order calls, cheaper calls and returns, bottom-tested
   loops, tag switches, inline object storage and an Int hash table (DESIGN.md "Beating CPython on day
   5"): now 9.1 ms. Other people's timings are now tracked per day (AoC2026 `references.csv`,
-  `scriptseferences.ps1`, `TIMINGS.md`), and `timings.ps1` warns where one beats Locus.
+  `scripts\references.ps1`, `TIMINGS.md`), and `timings.ps1` warns where one beats Locus.
   Still behind: day 4 part 1 (Bill's Python 3.25 ms vs 4.1 ms) and day 4 part 2 (nforrester's Rust,
   reported under 10 ms, vs 25 ms).
+- Day 4, catching up (no change to the solution): part 1 spent most of its time building
+  `chars(b).enumerate()` lists and Pairs that the filter then dropped, and part 2 a fresh
+  `repeat(None, period)` List per period plus 13 dispatches per element. Added list-free `chars` and
+  `enumerate` sources with lazily built Pairs, fused instructions, reuse of dead `var` Lists, loop steps
+  with an exit operand and `LIST_NEXT_PAIR` (DESIGN.md "Catching up on day 4"). Part 1: 4.2 to 2.1 ms
+  (Bill's Python 3.3 ms). Part 2: 25 to 10.5 ms; nforrester's Rust is now built here and takes 10 ms
+  for the whole process, against 24 ms for `locus run`, of which about 11 ms is start-up. Lesson: Go
+  stops inlining small helpers into a function past 5,000 nodes, so new handlers in `run` can slow
+  unrelated days by 20%; keep rare ones in `cold` and time every day.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

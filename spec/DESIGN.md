@@ -269,9 +269,55 @@ a profile put a quarter of the time in allocation. The changes, each measured:
   allocation, which `-race`/checkptr builds accept.
 - **Int keys** of Maps and Sets live in an open-addressing table (`inttable.go`) instead of a Go map
   keyed by a struct with a string; adding is one probe sequence.
-Day 5 part 2: 26 ms to 9.1 ms (CPython 11.5 ms). Day 3 part 2: 84 ms to 74 ms. Day 4 part 1 is still
+Day 5 part 2: 26 ms to 9.1 ms (CPython 11.5 ms). Day 3 part 2: 84 ms to 74 ms. Day 4 part 1 was still
 behind CPython (4.1 ms vs 3.25 ms): its time is spread over small allocations (`chars`, `enumerate`,
 a fresh list per trial period) and dispatch. GC tuning (GOGC 100 to off) changed nothing measurable.
+
+**Catching up on day 4.** Day 4 part 1 builds `chars(b).enumerate().filter(_.second != "?")` for 3,970
+short barcodes, then tries periods; part 2 runs one 541k-step loop (`for Pair(i, c) in known`, a
+`match color[slot]`, a store) and makes a `repeat(None, period)` List for each of 1,759 periods. Each
+change was measured on its own (warm medians; the solution itself did not change):
+- **`ip` and `base` in locals** of the dispatch loop; the frame still gets `ip` stored on every step,
+  so stack traces and nested calls see it. Part 1 3.3 to 3.1 ms, part 2 2-3%. Dropping that store
+  (saving `ip` only before calls) was tried: 1%, not worth stale lines in errors.
+- **Fused instructions** (`fuse.go`), a peephole pass after codegen: an Int op or element read into
+  a local (`MOD_LL; STORE` is `MOD_LLS`), `LOAD; STORE` (`MOVE`), `CONST; STORE`, the two
+  `FIELD_STORE`s of a Pair, `LOAD; LOAD; JMP_F_EQ_T`, `LOAD; DATA Some`. Loop `MARK`s that no
+  `break` or `continue` resets are dropped, and `xs[i] = v` with a local index skips pushing it
+  (`SET_INDEX_L`). A sequence is fused only if no jump lands inside it; targets are renumbered.
+  Part 2 24 to 20 ms.
+- **List-free sources**: `chars(t)` and `enumerate(xs)` feeding an inlined `map`/`filter`/... chain
+  are walked in place (`CHARS_NEXT` by byte offset; `enumerate` over a List or `chars`). The lambda's
+  Pair parameter is never built for `.first`/`.second`; only a body that uses it whole, or a later
+  stage it flows into, builds it. A body with a lambda inside keeps the builtin, since the lambda could
+  capture the Pair's slot. Part 1 2.9 to 2.4 ms: the 20,000 Pairs `enumerate` built became 6,757.
+- **Dead Lists are reused.** A List left in a `var` when its def returns, not frozen and not the
+  result, can be reached by nothing: copy-on-write already relies on that rule to change it in place.
+  The VM keeps up to eight such Lists and `repeat` takes one that is big enough; when none is, the
+  new List gets twice the room of the one dropped, so a List that grows by one slot per call is
+  reused after a few calls. Go's collector would only find these later, after touching fresh memory
+  for every new List, where Rust or C would free and reuse them at once. Part 2 21 to 17.7 ms.
+- **Inline fast paths**: `SOME_L` and `SET_INDEX_L` handle the common case (an object to pack the
+  Some into; an unshared List and an Int index in range) without a call, and Int `+ - * / %` are small
+  enough for Go to inline, with the failures and negative operands out of line. Part 2 17.7 to 15.3 ms.
+- **Cold instructions leave `run`.** Go stops inlining callees that cost more than 20 into a function
+  of more than 5,000 nodes, and the new handlers pushed `run` over: `share`, `push` and `listAt`
+  became calls, and day 3 part 1 lost 20%. Instructions the AoC days rarely run (untyped arithmetic
+  and comparisons, `with`, `?`, closures, contracts, text patterns) moved to `cold`, an ordinary
+  call (about 2.5 ns more each). Day 3 part 2 72 to 64 ms, day 4 part 2 15 to 13 ms. Placement is
+  sensitive: moving `CHECK_RET`, run once per call, to `cold` made day 4 part 1 2.3 ms to 5.1 ms in
+  one build, and `LOAD_CAP` and list literals cost up to 10% in loops that use them, so they stay in
+  `run`. After any change to `run`, time every day.
+- **Loop steps carry their exit.** `LIST_NEXT` and `RANGE_NEXT` jump to an exit operand when done
+  instead of falling through (the index slot is the list slot + 1, freeing an operand), so a `JMP` to
+  a step becomes a copy of the step and a `match` arm's end loops back in one dispatch.
+  `for Pair(a, b) in xs` is one `LIST_NEXT_PAIR` that binds both fields, and `for Pair(a, b) in
+  xs.pairs()` steps at the bottom like other ranges. Part 2 13 to 10.4 ms; part 2's loop is 6
+  dispatches per element, from 13.
+Day 4 part 1: 4.2 ms to 2.1 ms (CPython 3.3 ms). Part 2: 25 ms to 10.5 ms. Day 3 part 2: 75 ms to
+65 ms; day 5 part 2: 9.3 ms to 8.6 ms. nforrester's Rust, now built and timed here as whole processes,
+takes 10 ms for day 4 against 24 ms for `locus run`: about 11 ms of each Locus run is process start
+(`locus version` alone takes 10.9 ms here, against 7 ms for the whole of Rust's day 2).
 
 ## Static type checker
 

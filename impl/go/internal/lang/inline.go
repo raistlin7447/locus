@@ -73,15 +73,36 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 	}
 	pos := e.Pos
 	fs.push()
-	// A List is walked by index, with no iterator object, and its length sizes the result.
-	isList := false
-	if t := fs.tyAt(src); t != nil && t.name == "List" && !t.rigid {
-		isList = true
+	// The first lambda's parameter. For `enumerate(xs)` it is a Pair that is only built when the
+	// body uses it whole: `.first` and `.second` read the loop's counter and element.
+	firstLam := lam
+	if len(stages) > 0 {
+		firstLam = stages[0].lam
 	}
+	enum := false
+	if inner, ok := fs.enumerateArg(src); ok && !hasLambda(firstLam.Body) {
+		enum, src = true, inner
+	}
+	// A List is walked by index and `chars(t)` by byte offset, with no iterator object or list of
+	// characters; the length sizes the result.
+	mode := "iter"
+	if t, ok := fs.charsArg(src); ok {
+		mode, src = "chars", t
+	} else if t := fs.tyAt(src); t != nil && t.name == "List" && !t.rigid {
+		mode = "list"
+	}
+	if enum && mode == "iter" {
+		panic("inlineHO: enumerate of a source that is not walked by index")
+	}
+	isList := mode != "iter"
 	fs.expr(src)
-	srcSlot, n, i, it := -1, -1, -1, -1
+	srcSlot, n, i, it, count := -1, -1, -1, -1, -1
 	if isList {
 		srcSlot, i = fs.newSlot(), fs.newSlot()
+		count = i // LIST_NEXT leaves the next index in i
+		if mode == "chars" {
+			count = fs.newSlot() // CHARS_NEXT keeps the byte offset in i and the count in i+1
+		}
 		fs.emit(pos, OpStore, srcSlot)
 		if collect {
 			n = fs.newSlot()
@@ -91,6 +112,10 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		}
 		fs.emit(pos, OpConst, fs.constIdx(Int(0)))
 		fs.emit(pos, OpStore, i)
+		if count != i {
+			fs.emit(pos, OpConst, fs.constIdx(Int(0)))
+			fs.emit(pos, OpStore, count)
+		}
 	} else {
 		it = fs.newSlot()
 		fs.emit(pos, OpIterInit, it)
@@ -111,11 +136,17 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		fs.emit(pos, OpStore, acc)
 	}
 	// Each stage's parameter is its own local; the element enters as the first stage's (or the sink's).
-	firstLam := lam
-	if len(stages) > 0 {
-		firstLam = stages[0].lam
-	}
 	x := fs.declare(firstLam.Params[0].Pos, firstLam.Params[0].Name, false)
+	if enum {
+		fs.lookupLocal(firstLam.Params[0].Name).enumOf = count
+	}
+	loadCur := func(cur int) {
+		if cur == x && enum {
+			fs.loadEnumPair(pos, count, x)
+		} else {
+			fs.emit(pos, OpLoad, cur)
+		}
+	}
 	var top, exit int
 	if isList {
 		exit = fs.emit(pos, OpJmp, 0) // to the first LIST_NEXT
@@ -133,7 +164,7 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 			fs.expr(st.lam.Body)
 		case "filter":
 			next = append(next, fs.jumpIf(st.lam.Body, false)...)
-			fs.emit(pos, OpLoad, cur)
+			loadCur(cur)
 		}
 		fs.pop()
 		fs.push()
@@ -154,7 +185,7 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 	switch sink {
 	case "list":
 		if len(stages) == 0 {
-			fs.emit(pos, OpLoad, cur)
+			loadCur(cur)
 		}
 		fs.emit(pos, OpAppend, acc)
 	case "count":
@@ -165,7 +196,7 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		if sink == "any" {
 			fs.emit(pos, OpTrue)
 		} else {
-			fs.emit(pos, OpLoad, cur)
+			loadCur(cur)
 			fs.emit(pos, OpData, someID, 1)
 		}
 		found = append(found, fs.emit(pos, OpJmp, 0))
@@ -181,7 +212,11 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 	}
 	if isList {
 		fs.patch(exit)
-		fs.emit(pos, OpListNext, srcSlot, i, top, x)
+		if mode == "chars" {
+			fs.emit(pos, OpCharsNext, srcSlot, i, top, x)
+		} else {
+			fs.emit(pos, OpListNext, srcSlot, x, top, fs.here()+1)
+		}
 	} else {
 		fs.emit(pos, OpJmp, top)
 		fs.patch(exit)
@@ -201,6 +236,104 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 	}
 	fs.pop()
 	return true
+}
+
+// enumerateArg returns xs when e is the builtin `enumerate(xs)` over a List or `chars(t)`, which a
+// fused loop walks by index, and Pair is the built-in record.
+func (fs *funcState) enumerateArg(e Expr) (Expr, bool) {
+	c, ok := e.(*Call)
+	if !ok || len(c.Args) != 1 || !fs.callsBuiltin(c, "enumerate", 1) {
+		return nil, false
+	}
+	if pc := fs.c.prog.Ctors["Pair"]; pc == nil || pc.Type != "Pair" {
+		return nil, false
+	}
+	xs := c.Args[0]
+	if _, ok := fs.charsArg(xs); ok {
+		return xs, true
+	}
+	if t := fs.tyAt(xs); t != nil && t.name == "List" && !t.rigid {
+		return xs, true
+	}
+	return nil, false
+}
+
+// charsArg returns t when e is the builtin `chars(t)` on a Text.
+func (fs *funcState) charsArg(e Expr) (Expr, bool) {
+	c, ok := e.(*Call)
+	if !ok || len(c.Args) != 1 || !fs.callsBuiltin(c, "chars", 1) || fs.typeOf(c.Args[0]) != tText {
+		return nil, false
+	}
+	return c.Args[0], true
+}
+
+// loadEnumPair pushes the Pair(index, element) of an enumerate loop: count holds index + 1.
+func (fs *funcState) loadEnumPair(pos Pos, count, elem int) {
+	fs.emit(pos, OpAddLK, count, -1)
+	fs.emit(pos, OpLoad, elem)
+	fs.emit(pos, OpData, fs.c.prog.Ctors["Pair"].ID, 2)
+}
+
+// hasLambda reports whether an inlineable body contains a lambda, which could capture a local by its
+// slot.
+func hasLambda(e Expr) bool {
+	switch e := e.(type) {
+	case *Lambda:
+		return true
+	case *ListLit:
+		return anyLambda(e.Elems...)
+	case *RecordLit:
+		for _, f := range e.Fields {
+			if hasLambda(f.X) {
+				return true
+			}
+		}
+	case *With:
+		for _, f := range e.Fields {
+			if hasLambda(f.X) {
+				return true
+			}
+		}
+		return hasLambda(e.X)
+	case *Call:
+		return hasLambda(e.Fn) || anyLambda(e.Args...)
+	case *Field:
+		return hasLambda(e.X)
+	case *Index:
+		return hasLambda(e.X) || hasLambda(e.Idx)
+	case *Unary:
+		return hasLambda(e.X)
+	case *Binary:
+		return hasLambda(e.L) || hasLambda(e.R)
+	case *Range:
+		return hasLambda(e.Lo) || hasLambda(e.Hi)
+	case *If:
+		for i, c := range e.Conds {
+			if hasLambda(c) || hasLambda(e.Thens[i].Stmts[0].(*ExprStmt).X) {
+				return true
+			}
+		}
+		return e.Else != nil && hasLambda(e.Else.Stmts[0].(*ExprStmt).X)
+	case *Match:
+		if hasLambda(e.Scrut) {
+			return true
+		}
+		for _, a := range e.Arms {
+			if (a.Guard != nil && hasLambda(a.Guard)) || hasLambda(a.Body) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func anyLambda(es ...Expr) bool {
+	for _, e := range es {
+		if hasLambda(e) {
+			return true
+		}
+	}
+	return false
 }
 
 // pure reports whether an inlineable body calls nothing with an effect (`trace` included) and builds

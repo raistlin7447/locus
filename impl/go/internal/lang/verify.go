@@ -26,8 +26,18 @@ func (vm *VM) verifyTyped(in Instr, fr *frame) {
 		ints(top(2), top(1))
 	case op >= OpAddLL && op <= OpModLL:
 		ints(slot(in.A), slot(in.B))
-	case op >= OpAddLK && op <= OpModLK:
+	case op >= OpAddLK && op <= OpModLK, op >= OpAddLKS && op <= OpModLKS:
 		ints(slot(in.A))
+	case op >= OpAddLLS && op <= OpModLLS:
+		ints(slot(in.A), slot(in.B))
+	case op == OpIndexLLS:
+		kinds(KList, slot(in.A))
+		ints(slot(in.B))
+	case op == OpCharsNext:
+		kinds(KText, slot(in.A))
+		ints(slot(in.B), slot(in.B+1))
+	case op == OpJmpFEqTLL:
+		kinds(KText, slot(in.C), slot(in.D))
 	case op >= OpAddSL && op <= OpModSL:
 		ints(top(1), slot(in.A))
 	case op >= OpAddSK && op <= OpModSK, op >= OpJmpFLtSK && op <= OpJmpFNeSK:

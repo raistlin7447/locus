@@ -444,6 +444,15 @@ func (v Value) field(i int) Value {
 	return (*dataBig)(v.p).f[i]
 }
 
+// inlineFields is the address of v's first field when v is a data object with at least n fields stored
+// inline, the common case, or nil. VM handlers read fields through it without a call.
+func (v Value) inlineFields(n uint8) unsafe.Pointer {
+	if h := (*hdr)(v.p); h.someOf == 0 && uint64(v.N) < someStep && h.nf != bigData && h.nf >= n {
+		return unsafe.Add(v.p, unsafe.Sizeof(DataObj{}))
+	}
+	return nil
+}
+
 // hasTag reports whether v is a data value built by the constructor with this id.
 func (v Value) hasTag(id int) bool {
 	if v.p == nil {

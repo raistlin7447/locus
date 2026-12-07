@@ -1,0 +1,52 @@
+// map, filter, count, any, all and find over `chars(t)` or `enumerate(xs)` walk the text or list in
+// place: no list of characters and no Pair per element unless the body uses one whole. Results must
+// match the builtins exactly.
+
+test chars_source
+  let t = "a?b?c"
+  chars(t).filter(_ != "?") == ["a", "b", "c"] and chars(t).map(_ ++ "!") == ["a!", "?!", "b!", "?!", "c!"]
+    and chars(t).count(_ == "?") == 2 and chars(t).any(_ == "c") and not chars(t).all(_ == "a")
+    and chars(t).find(_ != "a") == Some("?") and chars(t).find(_ == "z") == None
+    and chars("").map(_ ++ "x") == [] and t.chars().filter(_ == "?").map(_ ++ "?") == ["??", "??"]
+end chars_source
+
+test chars_beyond_ascii
+  chars("héllo→!").filter(_ != "l") == ["h", "é", "o", "→", "!"]
+    and chars("é→x").map(fn(c) => c ++ c) == ["éé", "→→", "xx"]
+end chars_beyond_ascii
+
+test enumerate_fields
+  let t = "a?b?c"
+  chars(t).enumerate().filter(_.second != "?") == [Pair(0, "a"), Pair(2, "b"), Pair(4, "c")]
+    and chars(t).enumerate().map(_.first) == [0, 1, 2, 3, 4]
+    and chars(t).enumerate().filter(_.second == "?").map(_.first) == [1, 3]
+    and chars("é→x").enumerate().map(fn(p) => p.first) == [0, 1, 2]
+    and chars("é→x").enumerate().find(_.second == "x") == Some(Pair(2, "x"))
+    and [10, 20, 30].enumerate().filter(_.first != 1) == [Pair(0, 10), Pair(2, 30)]
+    and [10, 20, 30].enumerate().map(fn(p) => p.first * p.second) == [0, 20, 60]
+    and [10, 20, 30].enumerate().count(_.second > 15) == 2
+    and [10, 20, 30].enumerate().any(_.first == 2) and [10, 20, 30].enumerate().all(_.first < 3)
+    and not [10, 20, 30].enumerate().all(_.second < 30)
+end enumerate_fields
+
+test enumerate_whole_pairs
+  let ps = ["x", "y"].enumerate()
+  ["x", "y"].enumerate().map(fn(p) => p) == ps
+    and ["x", "y"].enumerate().map(fn(p) => match p
+      Pair(i, s) -> s ++ str(i)
+    end match) == ["x0", "y1"]
+    and ["x", "y"].enumerate().filter(fn(p) => p != Pair(0, "x")) == [Pair(1, "y")]
+    and ["x", "y"].enumerate().map(fn(p) => [p, p]) == [[Pair(0, "x"), Pair(0, "x")], [Pair(1, "y"), Pair(1, "y")]]
+    and [5, 6].enumerate().map(fn(p) => p.first + p.second).filter(_ > 5) == [7]
+end enumerate_whole_pairs
+
+test enumerate_with_a_nested_lambda
+  // A lambda inside the body could capture the Pair, so this one is built per element as before.
+  let xs = [3, 1, 2]
+  xs.enumerate().map(fn(p) => xs.filter(_ > p.second).length() + p.first) == [0, 3, 3]
+end enumerate_with_a_nested_lambda
+
+test enumerate_empty_and_other_sources
+  [].enumerate().map(_.first) == [] and chars("").enumerate().count(_.first >= 0) == 0
+    and set_of([4]).map(_ + 1) == [5] and (0..3).map(_ * 2) == [0, 2, 4]
+end enumerate_empty_and_other_sources

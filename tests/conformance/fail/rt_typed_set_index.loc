@@ -1,0 +1,13 @@
+// expect: E-RT-INDEX
+// `xs[i] = v` with a local index checks the range like any other.
+def put(n: Int) -> List[Int]
+body
+  var xs = repeat(0, 3)
+  let i = n
+  xs[i] = 1
+  xs
+end put
+
+test past_the_end
+  put(3) == [0, 0, 0]
+end past_the_end

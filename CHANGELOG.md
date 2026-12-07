@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- Faster loops, matching day 4 against a friend's CPython (part 1: 4.2 ms to 2.1 ms; part 2: 25 ms to
+  10.5 ms; day 3 part 2: 75 ms to 65 ms). `chars(t)` and `enumerate(xs)` feeding an inlined
+  `map`/`filter`/`count`/`any`/`all`/`find` are walked in place, and the enumerate Pair is only built
+  when the body uses it whole. A peephole pass fuses common sequences (an Int op or element read into a
+  local, two Text locals compared, a Pair's two fields, `Some` of a local) and drops loop marks nothing
+  resets; `xs[i] = v` with a local index skips a push. `for Pair(a, b) in xs` binds both fields in its
+  loop step, `pairs()` loops step at the bottom, and a jump to a loop step is the step. A List left in a
+  `var` when its def returns, never shared, is reused by `repeat`. Rarely run instructions moved out of
+  the dispatch loop so Go keeps inlining its helpers. Fixed: the dispatch loop kept a stale frame pointer
+  after a mutating builtin that calls back into the VM. Behaviour is unchanged.
+  `pass/list_free_loops.loc`, `pass/reused_lists.loc`, `pass/fused_instructions.loc`,
+  `fail/rt_typed_sub_overflow.loc`, `fail/rt_typed_mul_overflow.loc`, `fail/rt_typed_set_index.loc`.
 - Faster calls and higher-order code (AoC day 5 part 2: 26 ms to about 15 ms). `map`, `filter`, `any`,
   `all`, `count` and `find` with a lambda written in place compile to a loop in the caller (a List is
   walked by index and sizes the result); builtins call lambdas without allocating an argument slice;

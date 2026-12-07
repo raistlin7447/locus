@@ -35,6 +35,9 @@ type Program struct {
 type local struct {
 	slot    int
 	mutable bool
+	// enumOf >= 0 marks a fused `enumerate` loop's Pair parameter, which is never built unless used
+	// whole: slot holds its second field and enumOf its first plus one (see inlineHO).
+	enumOf int
 }
 
 type capture struct {
@@ -122,6 +125,7 @@ func compile(mod *Module, wantRefs bool) *compiler {
 	}
 	for _, p := range c.prog.Protos {
 		threadJumps(p)
+		fuse(p)
 	}
 	sort.SliceStable(c.diags, func(i, j int) bool {
 		a, b := c.diags[i].Pos, c.diags[j].Pos
@@ -158,7 +162,7 @@ func (c *compiler) registerFieldPos() {
 var jumpsViaA = map[Op]bool{OpJmp: true, OpJmpF: true, OpJmpT: true, OpJmpFKeep: true, OpJmpTKeep: true,
 	OpJmpFEq: true, OpJmpFNe: true, OpJmpFLt: true, OpJmpFLe: true, OpJmpFGt: true, OpJmpFGe: true,
 	OpJmpNotTag: true, OpJmpRelease: true, OpTry: true, OpReturn: true, OpJmpFCmpF: true, OpJmpFEqT: true,
-	OpTextPat: true}
+	OpTextPat: true, OpJmpFEqTLL: true}
 
 func init() {
 	for op := OpJmpFLtI; op <= OpJmpFNeSK; op++ {
@@ -451,7 +455,7 @@ func (fs *funcState) declare(pos Pos, name string, mutable bool) int {
 		fs.c.checkSnake(pos, fs.owner, "variable", name)
 	}
 	s := fs.newSlot()
-	fs.scopes[len(fs.scopes)-1][name] = &local{slot: s, mutable: mutable}
+	fs.scopes[len(fs.scopes)-1][name] = &local{slot: s, mutable: mutable, enumOf: -1}
 	return s
 }
 
@@ -650,6 +654,9 @@ func (fs *funcState) stmt(s Stmt, keep bool) {
 		if b, ok := s.Pat.(*PBind); ok {
 			slot := fs.declare(b.Pos, b.Name, s.Mutable)
 			fs.emit(s.Pos, OpStore, slot)
+			if t := fs.tyAt(s.X); s.Mutable && t != nil && t.name == "List" && !t.rigid {
+				fs.proto.ListVars = append(fs.proto.ListVars, int32(slot))
+			}
 			return
 		}
 		tmp := fs.newSlot()
@@ -749,6 +756,12 @@ func (fs *funcState) assign(s *AssignStmt) {
 		return
 	}
 	if s.Op == "=" && len(idxs) == 1 {
+		// An index in a plain local is read after the value, which cannot change it (no assignment).
+		if i := fs.localSlot(idxs[0]); i >= 0 && inlineable(s.X) {
+			fs.expr(s.X)
+			fs.emit(s.Pos, OpSetIndexL, l.slot, i)
+			return
+		}
 		fs.expr(idxs[0])
 		fs.expr(s.X)
 		fs.emit(s.Pos, OpSetIndex, l.slot)
@@ -904,6 +917,17 @@ func (fs *funcState) expr(e Expr) {
 	case *Call:
 		fs.call(e)
 	case *Field:
+		// A fused `enumerate` loop's Pair is never built for its fields.
+		if id, ok := e.X.(*Ident); ok {
+			if l := fs.lookupLocal(id.Name); l != nil && l.enumOf >= 0 && (e.Name == "first" || e.Name == "second") {
+				if e.Name == "first" {
+					fs.emit(e.Pos, OpAddLK, l.enumOf, -1)
+				} else {
+					fs.emit(e.Pos, OpLoad, l.slot)
+				}
+				return
+			}
+		}
 		// A field of a record whose type the checker knows is at a fixed index.
 		if t := fs.tyAt(e.X); t != nil && !t.rigid {
 			if ci := fs.c.prog.Ctors[t.name]; ci != nil && ci.IsRecord && ci.Type == t.name {
@@ -1008,7 +1032,7 @@ func (fs *funcState) listIndex(e *Index) {
 // localSlot is the slot of e when it is a plain local of this function, or -1.
 func (fs *funcState) localSlot(e Expr) int {
 	if id, ok := e.(*Ident); ok {
-		if l := fs.lookupLocal(id.Name); l != nil {
+		if l := fs.lookupLocal(id.Name); l != nil && l.enumOf < 0 {
 			return l.slot
 		}
 	}
@@ -1018,7 +1042,7 @@ func (fs *funcState) localSlot(e Expr) int {
 // borrowOrExpr loads a plain local without sharing it, for ops that read and do not retain.
 func (fs *funcState) borrowOrExpr(e Expr) {
 	if id, ok := e.(*Ident); ok {
-		if l := fs.lookupLocal(id.Name); l != nil {
+		if l := fs.lookupLocal(id.Name); l != nil && l.enumOf < 0 {
 			fs.emit(id.Pos, OpLoadB, l.slot)
 			return
 		}
@@ -1028,6 +1052,10 @@ func (fs *funcState) borrowOrExpr(e Expr) {
 
 func (fs *funcState) ident(e *Ident, asCallee bool) {
 	if l := fs.lookupLocal(e.Name); l != nil {
+		if l.enumOf >= 0 {
+			fs.loadEnumPair(e.Pos, l.enumOf, l.slot)
+			return
+		}
 		fs.emit(e.Pos, OpLoad, l.slot)
 		return
 	}
@@ -1196,7 +1224,7 @@ func (fs *funcState) call(e *Call) {
 	// A local holding a function value shadows global names (not for method syntax).
 	if !e.Method {
 		if l := fs.lookupLocal(name); l != nil {
-			fs.emit(id.Pos, OpLoad, l.slot)
+			fs.ident(id, true)
 			fs.args(e.Args)
 			fs.emit(e.Pos, OpCall, len(e.Args))
 			return
@@ -1605,7 +1633,7 @@ func (fs *funcState) match(e *Match, want bool) {
 	// A `let` or parameter is matched in place; anything else is evaluated once into a slot.
 	tmp := -1
 	if id, ok := e.Scrut.(*Ident); ok {
-		if l := fs.lookupLocal(id.Name); l != nil && !l.mutable {
+		if l := fs.lookupLocal(id.Name); l != nil && !l.mutable && l.enumOf < 0 {
 			tmp = l.slot
 		}
 	}
@@ -1825,12 +1853,13 @@ func (fs *funcState) forPairs(e *For, xs Expr) {
 	i, j := fs.newSlot(), fs.newSlot()
 	fs.emit(e.Pos, OpConst, fs.constIdx(Int(0)))
 	fs.emit(e.Pos, OpStore, i)
-	outer := fs.here()
+	// Both loops test once on entry and then step at the bottom (RANGE_NEXT), like `for i in a..b`.
 	exitOuter := fs.emit(e.Pos, OpForRange, i, n, 0)
+	outer := fs.here()
 	fs.emit(e.Pos, OpAddLK, i, 1)
 	fs.emit(e.Pos, OpStore, j)
-	inner := fs.here()
 	exitInner := fs.emit(e.Pos, OpForRange, j, n, 0)
+	inner := fs.here()
 	element := func(counter int) { fs.emit(e.Pos, OpIndexLL, list, counter) }
 	pat := e.Pats[0]
 	if pc, ok := pat.(*PCtor); ok && pc.Name == "Pair" && len(pc.Args) == 2 && fs.c.prog.Ctors["Pair"] != nil &&
@@ -1862,17 +1891,34 @@ func (fs *funcState) forPairs(e *For, xs Expr) {
 	for _, c := range loop.continues {
 		fs.patch(c)
 	}
-	fs.emit(e.Pos, OpIncr, j)
-	fs.emit(e.Pos, OpJmp, inner)
+	fs.emit(e.Pos, OpRangeNext, j, n, inner, fs.here()+1)
 	fs.patch(exitInner)
-	fs.emit(e.Pos, OpIncr, i)
-	fs.emit(e.Pos, OpJmp, outer)
+	fs.emit(e.Pos, OpRangeNext, i, n, outer, fs.here()+1)
 	fs.patch(exitOuter)
 	for _, b := range loop.breaks {
 		fs.patch(b)
 	}
 	fs.pop()
 	fs.emit(e.Pos, OpUnit)
+}
+
+// pairNames returns the two sub-patterns of `Pair(a, b)` when each is a name or `_` and Pair is the
+// built-in record.
+func (fs *funcState) pairNames(p Pattern) (Pattern, Pattern, bool) {
+	pc, ok := p.(*PCtor)
+	if !ok || pc.Name != "Pair" || len(pc.Args) != 2 || fs.c.prog.Ctors["Pair"] == nil ||
+		fs.c.prog.Ctors["Pair"].Type != "Pair" || !isNameOrWild(pc.Args[0]) || !isNameOrWild(pc.Args[1]) {
+		return nil, nil, false
+	}
+	return pc.Args[0], pc.Args[1], true
+}
+
+// declareOrSlot declares a name pattern's local, or takes an unnamed slot for `_`.
+func (fs *funcState) declareOrSlot(p Pattern) int {
+	if b, ok := p.(*PBind); ok {
+		return fs.declare(b.Pos, b.Name, false)
+	}
+	return fs.newSlot()
 }
 
 func isNameOrWild(p Pattern) bool {
@@ -1925,15 +1971,20 @@ func (fs *funcState) forExpr(e *For) {
 		fs.emit(e.Pos, OpStore, counter)
 		exitJ = fs.emit(e.Pos, OpForRange, counter, end, 0)
 		top = fs.here()
-		step = func() { fs.emit(e.Pos, OpRangeNext, counter, end, top) }
+		step = func() { fs.emit(e.Pos, OpRangeNext, counter, end, top, fs.here()+1) }
 	} else if t := fs.tyAt(e.Iter); t != nil && t.name == "List" && !t.rigid && len(e.Pats) == 1 {
 		fs.expr(e.Iter)
 		src, idx := fs.newSlot(), fs.newSlot()
 		fs.emit(e.Pos, OpStore, src)
 		fs.emit(e.Pos, OpConst, fs.constIdx(Int(0)))
 		fs.emit(e.Pos, OpStore, idx)
-		x := -1
-		if single != "" {
+		x, op := -1, OpListNext
+		if a, b, ok := fs.pairNames(e.Pats[0]); ok {
+			// `for Pair(a, b) in xs` binds the fields straight from the list: no element slot, no test.
+			x, op = fs.declareOrSlot(a), OpListNextPair
+			fs.declareOrSlot(b) // x + 1
+			simple = true
+		} else if single != "" {
 			x = fs.declare(e.Pos, single, false)
 		} else {
 			x = fs.newSlot()
@@ -1946,7 +1997,7 @@ func (fs *funcState) forExpr(e *For) {
 		step = func() {
 			fs.patch(exitJ)
 			exitJ = -1
-			fs.emit(e.Pos, OpListNext, src, idx, top, x)
+			fs.emit(e.Pos, op, src, x, top, fs.here()+1)
 		}
 	} else {
 		fs.expr(e.Iter)

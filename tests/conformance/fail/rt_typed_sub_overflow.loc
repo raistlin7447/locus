@@ -1,0 +1,10 @@
+// expect: E-RT-OVERFLOW
+def below(start: Int) -> Int
+body
+  let n = start - 10
+  n
+end below
+
+test underflow_into_a_local
+  below(-9_223_372_036_854_775_800) < 0
+end underflow_into_a_local

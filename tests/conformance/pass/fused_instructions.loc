@@ -1,0 +1,117 @@
+// Common instruction sequences run as one fused instruction (a local's arithmetic into another local,
+// an element into a local, two Text locals compared...). Results and failures must not change.
+
+def div_mod(a: Int, b: Int) -> List[Int]
+body
+  let q = a / b
+  let r = a % b
+  let q3 = a / 3
+  let r3 = a % 3
+  [q, r, q3, r3]
+end div_mod
+
+def mul(a: Int, b: Int) -> Int
+body
+  let m = a * b
+  m
+end mul
+
+test floor_division_into_locals
+  div_mod(7, 2) == [3, 1, 2, 1] and div_mod(-7, 2) == [-4, 1, -3, 2] and div_mod(7, -2) == [-4, -1, 2, 1]
+    and div_mod(-7, -2) == [3, -1, -3, 2] and div_mod(-6, 3) == [-2, 0, -2, 0] and div_mod(5, -1) == [-5, 0, 1, 2]
+end floor_division_into_locals
+
+test multiplication_past_32_bits
+  mul(3_000_000_000, 3) == 9_000_000_000 and mul(-4_294_967_296, 2_147_483_648) == -9_223_372_036_854_775_807 - 1
+    and mul(-1, 5_000_000_000) == -5_000_000_000 and mul(0, 9_000_000_000_000) == 0
+end multiplication_past_32_bits
+
+def first_clash(xs: List[Pair[Int, Text]], period: Int) -> Int
+body
+  var seen = repeat(None, period)
+  for Pair(i, c) in xs do
+    let slot = i % period
+    match seen[slot]
+      None -> do seen[slot] = Some(c) end do
+      Some(k) -> if k != c then return i end if
+    end match
+  end for
+  -1
+end first_clash
+
+test destructure_index_and_compare
+  let xs = [Pair(0, "a"), Pair(1, "b"), Pair(2, "a"), Pair(3, "c")]
+  first_clash(xs, 2) == 3 and first_clash(xs, 4) == -1 and first_clash(xs, 1) == 1
+end destructure_index_and_compare
+
+def set_both(n: Int) -> Pair[List[Int], Map[Int, Int]]
+body
+  var xs = repeat(0, n)
+  var m = map_of([pair(0, 0)])
+  var i = 0
+  while i < n do
+    xs[i] = i * i
+    m[i] = i + 1
+    i += 1
+  end while
+  Pair(xs, m)
+end set_both
+
+test assign_through_a_local_index
+  let p = set_both(3)
+  p.first == [0, 1, 4] and p.second.get(2) == Some(3) and p.second.length() == 3
+end assign_through_a_local_index
+
+def loops_with_break(n: Int) -> Int
+body
+  var total = 0
+  for i in 0..n do
+    if i == 5 then break end if
+    var j = 0
+    while true do
+      j += 1
+      if j > i then break end if
+      if j % 2 == 0 then continue end if
+      total += j
+    end while
+  end for
+  total
+end loops_with_break
+
+test loops_that_break_and_continue
+  loops_with_break(100) == 0 + 1 + 1 + 4 + 4
+end loops_that_break_and_continue
+
+def pair_loops(xs: List[Pair[Int, Text]]) -> Text
+body
+  var out = ""
+  for Pair(i, s) in xs do
+    if i == 2 then continue end if
+    if i == 5 then break end if
+    out = out ++ s
+  end for
+  for Pair(_, s) in xs do
+    out = out ++ s
+  end for
+  for Pair(i, _) in xs do
+    out = out ++ str(i)
+  end for
+  out
+end pair_loops
+
+def pair_products(xs: List[Int]) -> Int
+body
+  var total = 0
+  for Pair(a, b) in xs.pairs() do
+    if a == b then continue end if
+    if a + b > 100 then break end if
+    total += a * b
+  end for
+  total
+end pair_products
+
+test loops_over_pairs
+  pair_loops([Pair(1, "a"), Pair(2, "b"), Pair(3, "c"), Pair(5, "d"), Pair(6, "e")]) == "ac" ++ "abcde" ++ "12356"
+    and pair_loops([]) == "" and pair_products([1, 2, 2, 3, 200, 4]) == 7 and pair_products([]) == 0
+    and pair_products([7]) == 0 and pair_products([1, 2, 3]) == 11
+end loops_over_pairs

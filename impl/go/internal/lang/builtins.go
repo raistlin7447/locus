@@ -390,12 +390,12 @@ func registerText() {
 		if a[0].K() == KText {
 			return Text(strings.Repeat(a[0].S(), int(n)))
 		}
-		lv, out := newListLen(int(n))
+		l := vm.reuseList(int(n))
 		x := share(a[0])
-		for i := range out {
-			out[i] = x
+		for i := range l.items {
+			l.items[i] = x
 		}
-		return lv
+		return listVal(l)
 	})
 	def("char_code", 1, 1, func(vm *VM, a []Value) Value {
 		r, _ := utf8.DecodeRuneInString(argText("char_code", a[0]))

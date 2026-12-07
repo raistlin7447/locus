@@ -150,9 +150,31 @@ const (
 	OpListCap   // A=Int slot; push an empty List with room for that many elements
 	OpRetCheck  // apply the result check (CHECK_RET) to the top of stack, then RET; for defs without ensures
 	OpSwitchTag // A=slot, B=Switches index; jump to the arm for the slot's constructor
-	OpListNext  // A=List slot, B=index slot, C=target, D=element slot; if more, store the next element and jump
-	OpRangeNext // A=counter slot, B=end slot, C=target; counter++, and jump while it is below end
+	OpListNext  // A=List slot (A+1 = index), B=element slot, C=target, D=exit; next element to B and go to C, or go to D
+	OpRangeNext // A=counter slot, B=end slot, C=target, D=exit; counter++, then go to C while below end, else to D
 	OpFieldLL   // A=slot holding a record, B=field index; push that field
+
+	// Fused instructions, made from common sequences by fuse.go after codegen. Each does the work of
+	// the sequence it replaces without the stack traffic in between.
+	OpAddLLS       // A, B=Int slots, C=dest slot; C = A op B (ADD_LL; STORE)
+	OpSubLLS       // A, B=Int slots, C=dest slot; C = A op B
+	OpMulLLS       // A, B=Int slots, C=dest slot; C = A op B
+	OpDivLLS       // A, B=Int slots, C=dest slot; C = A op B
+	OpModLLS       // A, B=Int slots, C=dest slot; C = A op B
+	OpAddLKS       // A=Int slot, B=immediate, C=dest slot; C = A op B (ADD_LK; STORE)
+	OpSubLKS       // A=Int slot, B=immediate, C=dest slot; C = A op B
+	OpMulLKS       // A=Int slot, B=immediate, C=dest slot; C = A op B
+	OpDivLKS       // A=Int slot, B=immediate, C=dest slot; C = A op B
+	OpModLKS       // A=Int slot, B=immediate, C=dest slot; C = A op B
+	OpIndexLLS     // A=List slot, B=Int slot, C=dest slot; C = A[B] (INDEX_LL; STORE)
+	OpMove         // A=src slot, B=dest slot; B = A, sharing it (LOAD; STORE)
+	OpConstS       // A=const index, B=dest slot (CONST; STORE)
+	OpFieldStore2  // A=src slot, B, C=dest slots; B = A's field 0, C = A's field 1 (two FIELD_STOREs)
+	OpJmpFEqTLL    // A=target, B=0 for ==, 1 for !=, C, D=Text slots; jump unless C op D (LOAD; LOAD; JMP_F_EQ_T)
+	OpSomeL        // A=slot; push Some(A) (LOAD; DATA Some 1)
+	OpSetIndexL    // A=slot, B=index slot; pop v; set A[B] = v in place (emitted by assign, not fused)
+	OpCharsNext    // A=Text slot, B=byte offset slot (B+1 counts characters), C=target, D=character slot
+	OpListNextPair // A=List slot (A+1 = index slot), B, B+1=slots for the next Pair's fields, C=target, D=exit
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -164,7 +186,10 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"JMP_F_EQ", "JMP_F_NE", "JMP_F_LT", "JMP_F_LE", "JMP_F_GT", "JMP_F_GE", "JMP_NOT_TAG", "CHECK_TAG", "FIELD_STORE",
 	"SET_INDEX",
 	"ADD_I", "SUB_I", "MUL_I", "DIV_I", "MOD_I", "ADD_LL", "SUB_LL", "MUL_LL", "DIV_LL", "MOD_LL", "ADD_LK", "SUB_LK", "MUL_LK", "DIV_LK", "MOD_LK", "ADD_SL", "SUB_SL", "MUL_SL", "DIV_SL", "MOD_SL", "ADD_SK", "SUB_SK", "MUL_SK", "DIV_SK", "MOD_SK", "JMP_F_LT_I", "JMP_F_LE_I", "JMP_F_GT_I", "JMP_F_GE_I", "JMP_F_EQ_I", "JMP_F_NE_I", "JMP_F_LT_LL", "JMP_F_LE_LL", "JMP_F_GT_LL", "JMP_F_GE_LL", "JMP_F_EQ_LL", "JMP_F_NE_LL", "JMP_F_LT_LK", "JMP_F_LE_LK", "JMP_F_GT_LK", "JMP_F_GE_LK", "JMP_F_EQ_LK", "JMP_F_NE_LK", "JMP_F_LT_SK", "JMP_F_LE_SK", "JMP_F_GT_SK", "JMP_F_GE_SK", "JMP_F_EQ_SK", "JMP_F_NE_SK", "CHECK_INTS",
-	"ARITH_F", "CMP_I", "CMP_F", "JMP_F_CMP_F", "EQ_T", "JMP_F_EQ_T", "CONCAT_T", "INDEX_L", "INDEX_LL", "INDEX_SL", "TEXT_PAT", "APPEND", "LIST_CAP", "RET_CHECK", "SWITCH_TAG", "LIST_NEXT", "RANGE_NEXT", "FIELD_LL"}
+	"ARITH_F", "CMP_I", "CMP_F", "JMP_F_CMP_F", "EQ_T", "JMP_F_EQ_T", "CONCAT_T", "INDEX_L", "INDEX_LL", "INDEX_SL", "TEXT_PAT", "APPEND", "LIST_CAP", "RET_CHECK", "SWITCH_TAG", "LIST_NEXT", "RANGE_NEXT", "FIELD_LL",
+	"ADD_LLS", "SUB_LLS", "MUL_LLS", "DIV_LLS", "MOD_LLS", "ADD_LKS", "SUB_LKS", "MUL_LKS", "DIV_LKS", "MOD_LKS",
+	"INDEX_LLS", "MOVE", "CONST_S", "FIELD_STORE2", "JMP_F_EQ_T_LL", "SOME_L", "SET_INDEX_L", "CHARS_NEXT",
+	"LIST_NEXT_PAIR"}
 
 func (o Op) String() string { return opNames[o] }
 
@@ -243,6 +268,9 @@ type Proto struct {
 	RetCheck     typeCheck
 	ResultSlot   int
 	IsLambda     bool
+	// ListVars are the slots of `var`s holding Lists. A List still in one when the frame returns, and
+	// never shared, is unreachable, so the VM keeps it for `repeat` to reuse (see VM.recycle).
+	ListVars []int32
 }
 
 func (p *Proto) Disasm(prog *Program) string {
@@ -253,6 +281,10 @@ func (p *Proto) Disasm(prog *Program) string {
 		switch in.Op {
 		case OpConst:
 			fmt.Fprintf(&sb, " %s", Show(p.Consts[in.A]))
+		case OpConstS:
+			fmt.Fprintf(&sb, " %s -> %d", Show(p.Consts[in.A]), in.B)
+		case OpListNext, OpJmpFEqTLL, OpCharsNext, OpListNextPair, OpRangeNext:
+			fmt.Fprintf(&sb, " %d %d %d %d", in.A, in.B, in.C, in.D)
 		case OpCallFn, OpFunc, OpClosure:
 			fmt.Fprintf(&sb, " %s %d", prog.Protos[in.A].Name, in.B)
 		case OpCallBuiltin, OpBuiltin:
