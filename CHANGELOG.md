@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- `--release` now skips contract clauses without evaluating them. Before, each clause still ran and
+  only its result was ignored, so contracts cost the same time in release mode. Conformance `pass/`
+  files may start with `// flags: --release`.
 - Placeholder lambdas: a call argument containing `_` is `fn(x) => ...` with `x` for the `_`
   (`xs.map(_.first)`, `xs.filter(_ > 0)`, `xs.filter(seen.contains(_))`). New code `E-PARSE-PLACEHOLDER`.
   Reading a parameter named `_` (`fn(_, x) => _`) is no longer possible; `_` still ignores a parameter.

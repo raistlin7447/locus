@@ -3,8 +3,8 @@
 #   .\scripts\conformance.ps1 -Locus bin\rust\locus.exe
 #   .\scripts\conformance.ps1 -Extra ..\AoC2026\locus          # also every solution's test blocks
 #
-# tests\conformance\pass\*.loc must pass `locus test`. tests\conformance\fail\*.loc begin with
-# `// expect: E-CODE`; that code must appear in `locus test --json` output (as a compile diagnostic
+# tests\conformance\pass\*.loc must pass `locus test`, run with the flags of an optional first line
+# `// flags: --release`. tests\conformance\fail\*.loc begin with `// expect: E-CODE`; that code must appear in `locus test --json` output (as a compile diagnostic
 # or a test's runtime error), with exit code 1. -Extra directories are searched recursively and
 # every .loc file there must pass `locus test`.
 param(
@@ -32,7 +32,10 @@ function Get-JsonLines([string[]]$lines) {
 }
 
 function Test-Passes([string]$file) {
-    $out = & $Locus test --json $file 2>$null
+    $flags = @()
+    $first = Get-Content $file -TotalCount 1
+    if ($first -match '^// flags: (.*)') { $flags = -split $Matches[1] }
+    $out = & $Locus test --json @flags $file 2>$null
     if ($LASTEXITCODE -ne 0) {
         $bad = Get-JsonLines $out | Where-Object { $_.kind -eq 'diagnostic' -or $_.status -ne $null -and $_.status -ne 'pass' }
         $why = ($bad | ForEach-Object { if ($_.test) { "$($_.test): $($_.status) $($_.code)" } else { $_.code } }) -join '; '

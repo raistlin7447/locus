@@ -9,7 +9,8 @@ language; solutions live in the sibling repo `..\AoC2026` (see its CLAUDE.md for
   (loaded as context when writing Locus); `errors.md` lists diagnostic codes; `CLI.md` is the
   command-line contract every implementation follows; `DESIGN.md` records architecture and decisions.
 - `tests/conformance/`: implementation-neutral programs. `pass/*.loc` must pass `locus test`;
-  `fail/*.loc` start with `// expect: E-CODE` and must produce that code.
+  `fail/*.loc` start with `// expect: E-CODE` and must produce that code. A `pass/` file may start
+  with `// flags: --release` to run with those flags.
 - `impl/go/`: the Go implementation (Go 1.22, stdlib only). `impl/rust/` is reserved for a port.
 - `scripts/build.ps1 [-Impl go|rust]` builds `bin/<impl>/locus.exe` and runs that implementation's
   own checks. `scripts/conformance.ps1 [-Locus <exe>] [-Extra ..\AoC2026\locus]` runs the suite

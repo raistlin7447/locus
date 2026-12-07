@@ -418,9 +418,13 @@ func (c *compiler) compileDef(d *Def) {
 		p.ParamCheck = append(p.ParamCheck, c.typeCheckFor(prm.Type, d.TParams))
 	}
 	p.RetCheck = c.typeCheckFor(d.Ret, d.TParams)
-	for i, r := range d.Requires {
-		fs.expr(r)
-		fs.emit(r.P(), OpRequire, i)
+	if len(d.Requires) > 0 {
+		skip := fs.emit(d.Pos, OpJmpRelease, 0)
+		for i, r := range d.Requires {
+			fs.expr(r)
+			fs.emit(r.P(), OpRequire, i)
+		}
+		fs.patch(skip)
 	}
 	fs.push()
 	fs.block(d.Body, true)
@@ -449,9 +453,13 @@ func (fs *funcState) epilogue(pos Pos, ensures []Expr) {
 	rs := fs.declare(pos, "result", false)
 	fs.proto.ResultSlot = rs
 	fs.emit(pos, OpStore, rs)
-	for i, e := range ensures {
-		fs.expr(e)
-		fs.emit(e.P(), OpEnsure, i)
+	if len(ensures) > 0 {
+		skip := fs.emit(pos, OpJmpRelease, 0)
+		for i, e := range ensures {
+			fs.expr(e)
+			fs.emit(e.P(), OpEnsure, i)
+		}
+		fs.patch(skip)
 	}
 	fs.emit(pos, OpCheckRet)
 	fs.emit(pos, OpLoadMove, rs)

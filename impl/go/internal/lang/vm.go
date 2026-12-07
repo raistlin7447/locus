@@ -318,6 +318,10 @@ func (vm *VM) run(stopAt int) Value {
 			vm.stack[vm.sp-1] = Bool(r)
 		case OpJmp:
 			fr.ip = int(in.A)
+		case OpJmpRelease:
+			if vm.Release {
+				fr.ip = int(in.A)
+			}
 		case OpJmpF:
 			vm.sp--
 			c := vm.stack[vm.sp]

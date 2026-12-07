@@ -1,0 +1,13 @@
+// flags: --release
+// --release skips contract clauses without evaluating them: each clause here would abort if it ran.
+
+def half(x: Int) -> Int
+  requires 1 / 0 == 0
+  ensures result / 0 == 0
+body
+  x / 2
+end half
+
+test contracts_are_not_evaluated
+  half(8) == 4
+end contracts_are_not_evaluated

@@ -18,6 +18,9 @@ const suite = "../../../../tests/conformance"
 
 var expectRe = regexp.MustCompile(`^// expect: (\S+)`)
 
+// flagsRe matches a pass file's optional `// flags: ...` first line, the CLI flags to run it with.
+var flagsRe = regexp.MustCompile(`^// flags: (.*)`)
+
 func compileFile(t *testing.T, path string) (*Program, []*Diag) {
 	t.Helper()
 	src, err := os.ReadFile(path)
@@ -53,6 +56,10 @@ func TestConformancePass(t *testing.T) {
 				return
 			}
 			vm := quietVM(prog)
+			src, _ := os.ReadFile(f)
+			if m := flagsRe.FindStringSubmatch(string(src)); m != nil {
+				vm.Release = strings.Contains(m[1], "--release")
+			}
 			for _, tc := range prog.Tests {
 				ok, note, err := vm.RunTest(tc)
 				if err != nil {
