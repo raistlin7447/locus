@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- A Rust implementation in `impl/rust/` (`scripts\build.ps1 -Impl rust` builds `bin\rust\locus.exe`):
+  the whole language and the query tools behind the same CLI, with no dependencies. It passes the
+  conformance suite and every AoC day with output identical to Go's, and runs 9 of the 12 AoC parts
+  faster (day 6: 0.87 and 1.23 ms against 1.30 and 1.90; day 4 part 2 is still slower, 12.5 ms against
+  10.6), with every whole run 1 to 7 ms quicker. See DESIGN.md "Rust implementation".
+- STDLIB.md now says how a Float displays (`str(1000000.0) == "1e+06"`) and that `remove` on a Map or Set
+  moves the last key into the removed one's place, which is what Go always did; both pinned by
+  `pass/display_and_removal.loc`.
 - `empty_map(d)`: a map whose missing keys read as `d`, so `adj[a].push(b)` groups and `tally[w] += 1`
   counts without `get_or` (Python's `defaultdict`). Only written keys are in the map. `pass/default_maps.loc`.
 - `bfs(starts, next)` searches from a List or Set of states at once, each at distance 0; the checker

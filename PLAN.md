@@ -20,6 +20,23 @@
   effects-of`, `locus view` and `locus rename`, from the checker's resolved names. See DESIGN.md
   "Structural queries and rename".
 
+- Rust implementation (2026-12-07): `impl/rust/`, the whole language and the query tools with no
+  dependencies; `scripts\build.ps1 -Impl rust`. All 104 conformance programs and every AoC day pass, with
+  output identical to Go's (a differential run over every program's tests and 22,240 query/view/rename
+  commands). AoC release times, Rust against Go (TIMINGS.md, timed together, 11 runs; parts / whole run):
+  day 1 0.14 + 0.09 / 6.6 ms against 0.22 + 0.19 / 9.6; day 2 0.10 + 0.06 / 7.4 against 0.11 + 0.06 / 9.5;
+  day 3 0.89 + 54 / 63 against 0.80 + 59 / 70; day 4 1.77 + 12.5 / 21.5 against 2.14 + 10.6 / 22.5; day 5
+  0.05 + 6.1 / 13.6 against 0.06 + 8.4 / 18.3; day 6 0.87 + 1.23 / 9.5 against 1.30 + 1.90 / 13.3. Against
+  the baselines (COMPARISON.md): faster than Claude's Python on every whole run and on 9 of 12 parts; behind
+  on day 2 (0.10 + 0.06 ms against 0.07 + 0.05) and day 4 part 2 (12.5 ms against 3.7). Claude's Rust is 2
+  to 80x faster per part (day 4 part 2: 0.16 ms); its whole runs are level with Locus's on days 1, 2, 5 and
+  6 (Locus 0.5 ms faster on day 1, up to 2.6 ms slower on the others) and far ahead on days 3 and 4 (9.5 and
+  6.4 ms against 63 and 21.5). nforrester's Rust is level on the whole runs of days 1, 2, 5 and 6 and 2x
+  ahead on days 3 and 4. Build and test times on this machine, Rust against Go: clean build 3.9 s; after an
+  edit to the VM or checker, build 1.3 to 2.0 s against 0.95 s, then tests 2.8 s against 2.2 s; `build.ps1`
+  10 s against 6 to 9 s. How: one crate, incremental release builds, in-crate tests run in-process
+  (DESIGN.md "Rust implementation").
+
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
 - Typing, possible later steps (none is needed by a puzzle yet):
@@ -42,9 +59,8 @@
 - Toward the two goals in DESIGN.md:
   - Baselines (AoC2026, from day 6): Claude solves each day in Python and Rust too, in fresh sessions,
     with the same logging, so "faster than today's languages" is measured, not assumed.
-  - A Rust implementation in `impl/rust/` (front end and VM), judged by the conformance suite and by
-    TIMINGS.md. Record its build and test times beside Go's (Go: about 1.3 s incremental build,
-    4.8 s for the tests), because changing the language is in the daily loop too.
+  - A Rust implementation in `impl/rust/`: done (2026-12-07), see "Done". Next for it: day 4 part 2
+    (12.5 ms against Go's 10.6), keeping it in step with Go as the language changes, then the native tier.
   - A native tier in the Rust implementation: Cranelift for `locus run` on real input, while `check`
     and `test` keep the instant-start VM. LLVM for `--release` only if Cranelift leaves a gap.
   - Speed that only Locus can have: automatic parallelism for pure `map`/`filter`/`fold` over large

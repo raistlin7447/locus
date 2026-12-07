@@ -49,7 +49,8 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
 
 - Implementation language: Go, standard library only. It was already installed; Rust was not. It
   needs Go 1.25 since the start-up work ("Start-up" under the Go VM performance notes).
-  The spec defaulted to Rust; a Rust port can live in `impl/rust/` and be compared on the same suite.
+  The spec defaulted to Rust; the Rust port in `impl/rust/` is compared on the same suite (see "Rust
+  implementation").
 - The checker (`check.go`) infers every expression's type first. Then one pass over the AST resolves
   names, checks arity, effects, naming, exhaustiveness and mutation rules, and emits bytecode.
   Diagnostics are collected rather than stopping at the first.
@@ -376,6 +377,88 @@ allocation. `--memprofile` shows it: the old day 6 part 1 allocated 4.7 MB (0.8 
 the one using `empty_map([])` and many-start `bfs` 2.2 MB (0.36 ms). What remains is mostly map growth
 (`bfs` results and the adjacency map). Pre-faulting the heap while compiling was not done: it would
 move the cost into the whole run, which Rust already wins by start-up alone.
+
+## Rust implementation
+
+`impl/rust/` is a second implementation of the whole language: front end, checker, bytecode VM,
+standard library and the query tools, behind the same CLI. It passes the conformance suite and every
+AoC day, and a differential run (every conformance and AoC program's `test --json` output, and
+22,240 `query`/`view`/`rename` commands over every identifier) found no difference from Go in codes,
+spans, fixes, messages or stack traces. Go stays the main implementation while the language changes
+quickly; Rust is where the native tier will go (below). No dependencies: the standard library only.
+
+| Go (`internal/lang`) | Rust (`src/`) |
+| --- | --- |
+| `lexer.go`, `parser.go`, `ast.go`, `hints.go` | `lexer.rs`, `parser.rs`, `ast.rs`, `hints.rs` |
+| `types.go`, `sigs.go`, `check.go` | `types.rs`, `sigs.rs`, `check.rs` |
+| `compiler.go` (registration, diagnostics, codegen), `inline.go`, `fuse.go` | `compiler.rs`, `codegen.rs` |
+| `bytecode.go`, `vm.go`, `value.go`, `builtins.go`, `inttable.go` | `bytecode.rs`, `vm.rs`, `value.rs`, `builtins.rs` |
+| `index.go`, `internal/tools` | `tools.rs` |
+
+- **Same front end, ported rather than redesigned.** Diagnostics are part of the contract (codes, and
+  `fix` text that conformance checks), so the checker and the codegen checks follow Go's algorithms
+  closely: the same unification, the same pending-check queue, the same overload choice, the same order
+  of resolution. Rust differences are in representation: types live in an arena indexed by `Ty`, every
+  expression has an id that indexes the checker's type table, and pending checks are an enum of tasks
+  instead of closures.
+- **A register VM instead of a stack VM.** Locals and temporaries are registers of the frame, so an
+  instruction names its operands and destination (`AddI dst a b`, `JmpCmpIK op a k t`) and a local is
+  read in place with no load. Go needed fused instructions (`fuse.go`, `MOD_LLS`, `LOAD; STORE`) to get
+  the same effect from a stack machine; the register form has it by construction, so there is no
+  peephole pass beyond jump threading. A callee's frame starts at the arguments its caller put at the
+  top of its own registers, so a call copies nothing. Calls between Locus functions use an explicit
+  frame stack (recursion depth is `max_depth`, not the native stack); builtins that call back into
+  Locus (`map` with a function value, `sort_by`, `bfs`) run a nested dispatch loop, on a thread with a
+  1 GB stack reservation for deep recursion through them.
+- **Copy-on-write by reference count.** Collections are `Rc`s and a mutation through a var calls
+  `Rc::make_mut`, which copies only when the count says the collection is shared. Go's `frozen` flag and
+  `share` calls are not needed, and the count is exact (Go's flag stays set after the other holder dies).
+  The price is that a stale reference costs a copy, so instructions *move* values out of temporaries:
+  an operand register with the `TAKE` bit set is a temporary that dies with that use. Loop sources and
+  match scrutinees that could hold a collection are cleared when the loop or match ends.
+- **16-byte values.** `Value` is an enum: Unit, Bool, Int, Float, Text of up to 14 bytes, constructors
+  without fields, builtins, and `Some` of an Int or short Text are stored inline (no allocation; the
+  last is Go's packed `Some`, chosen for AoC day 4's slot tables); Text, collections, ranges, records and
+  closures are `Rc`s. The variants that own nothing come first, so one tag comparison decides whether a
+  register write needs a drop and whether a copy needs a reference count. Rust otherwise calls the
+  enum's out-of-line drop glue on every register write; skipping it (with `panic = "abort"`, which
+  removes the unwinding bookkeeping) took the plain loop benchmark from 239 to 174 ms.
+- **Maps and Sets** keep keys in insertion order in a Vec with an open-addressing index beside it, as
+  Go does; `remove` moves the last key into the hole, as Go's does (pinned in STDLIB.md and
+  `pass/display_and_removal.loc`). Keys compare structurally with Floats by their bits, like Go's.
+- **A small-object allocator** (`alloc.rs`): per-thread free lists in 16-byte classes up to 256 bytes,
+  carved from 256 KB chunks. The Windows heap took about 55 ns to allocate and free a `Some`; this takes
+  a few. Freed blocks are reused but never returned to the system, which suits a process that runs one
+  program. mimalloc was tried first: it helped less on these benchmarks and its C build adds 19 s to a
+  clean build.
+- **Inlined higher-order builtins** (`inline_ho` in `codegen.rs`) are Go's `inline.go` on registers:
+  the same rules for what is inlined and fused, so the same programs produce the same errors and stack
+  traces.
+- **Runtime kind checks only where the checker cannot see.** Go checks the kinds of Int, Float, Bool and
+  Text parameters, results and fields at run time, although the checker proves them, as defence in
+  depth. Rust checks parameter kinds where the CLI calls `part1`, `part2` or `main` (the one call the
+  checker does not see) and trusts the checker elsewhere; a typed instruction that meets the wrong kind
+  still fails with `E-RT-TYPE` rather than misbehaving.
+- **Build and test cost.** One crate, the release profile with incremental compilation, 16 codegen
+  units: a clean release build takes 3.9 s here, an edit to the VM or checker 1.3 to 2.0 s, and
+  `cargo test --release` after that edit 2.8 s more (it compiles the crate once more in test mode and
+  runs the suite in-process, plus a rename of every symbol of every program and back). Go: 0.95 s to
+  build after an edit, 2.2 s for its tests. A workspace split was not needed at this size, full LTO with
+  one codegen unit was no faster on any AoC day, and `scripts\build.ps1 -Impl rust` (fmt check, build,
+  clippy with warnings as errors, tests) takes 10 s after an edit against Go's 6 to 9 s.
+
+### Where the Cranelift tier plugs in
+
+The register bytecode is the IR the native tier translates, one `Proto` at a time: each register
+becomes a Cranelift variable holding the 16-byte `Value` (or, where the checker proved Int, Float or
+Bool, an unboxed machine value), typed instructions become machine operations with their overflow
+branches (`AddI`, `JmpCmpIK`, `RangeNext`), and everything else becomes a call into the same runtime
+functions the VM uses (`builtins::BUILTINS`, `set_index`, `navigate`, `equal`, `compare`). Frames keep the
+VM's layout, so compiled code and the VM can call each other: a compiled def entered from the VM sees
+its arguments at the base of its registers, and a runtime error unwinds through the same frame stack
+for its trace. The plan: `locus run` compiles defs (or only hot ones) and keeps `check` and `test` on the
+instant-start VM; `TAKE` operands tell the code generator where a value moves rather than copies, so it
+can skip reference-count traffic; and the inlined loops of `inline_ho` are already plain register code.
 
 ## Static type checker
 

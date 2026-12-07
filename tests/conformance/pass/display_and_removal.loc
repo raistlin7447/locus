@@ -1,0 +1,20 @@
+// Pins two behaviours the spec once left open, so every implementation agrees on them.
+
+// A Float shows the shortest digits that read back exactly, with an exponent below 1e-04 and from 1e+06.
+test float_display
+  [0.5, 2.0, -3.25, 100000.0, 1000000.0, 0.0001, 0.00001, 1.0 / 3.0, 123456789.0].map(str)
+    == ["0.5", "2.0", "-3.25", "100000.0", "1e+06", "0.0001", "1e-05", "0.3333333333333333", "1.23456789e+08"]
+end float_display
+
+// Removing a key moves the last key into its place; later keys still come last.
+test removal_order
+  do
+    var m = map_of([pair("a", 1), pair("b", 2), pair("c", 3), pair("d", 4)])
+    remove(m, "a")
+    m["e"] = 5
+    var s = set_of([1, 2, 3, 4])
+    remove(s, 2)
+    add(s, 9)
+    keys(m) == ["d", "b", "c", "e"] and to_list(s) == [1, 4, 3, 9]
+  end do
+end removal_order

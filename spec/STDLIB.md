@@ -21,7 +21,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `index_of(t, sub)` | `Option[Int]` |
 | `join(seq, sep)` | `Text`, elements converted with `str` |
 | `char_code(t)`, `from_char_code(n)` | code point conversions |
-| `str(x)` / `show(x)` | display text / Locus literal (text quoted) |
+| `str(x)` / `show(x)` | display text / Locus literal (text quoted); `str(2.0) == "2.0"`, `str(1000000.0) == "1e+06"` |
 
 ## Lists and sequences
 | Function | Result |
@@ -50,7 +50,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 ## Maps and sets
 | Function | Result |
 | --- | --- |
-| `empty_map()`, `map_of(pairs)` | `Map`; insertion-ordered iteration |
+| `empty_map()`, `map_of(pairs)` | `Map`; insertion-ordered iteration (`remove` moves the last key into the gap) |
 | `empty_map(d)` | a `Map` whose missing keys read as `d`; `m[k].push(x)` and `m[k] += 1` start from it |
 | `m[k]`, `get(m, k)`, `get_or(m, k, d)`, `contains(m, k)` | lookup |
 | `keys(m)`, `values(m)`, `entries(m)` | `List`, `List`, `List[Pair]` |
