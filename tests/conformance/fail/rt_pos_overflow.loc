@@ -1,0 +1,10 @@
+// expect: E-RT-OVERFLOW
+// Scaling a Pos overflows like Int `*`.
+def far(p: Pos) -> Pos
+body
+  p * 4_000_000_000
+end far
+
+test scale_overflow
+  far(Pos(1, 4_000_000_000)) == Pos(0, 0)
+end scale_overflow

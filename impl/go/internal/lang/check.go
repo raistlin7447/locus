@@ -420,7 +420,11 @@ func (k *checker) infer(e Expr, want bool) *Ty {
 			k.expect(e.X.P(), xt, tyBool, "`not`")
 			return tyBool
 		}
-		k.numeric(e.Pos, xt, "unary `-`")
+		k.whenKnown(xt, func(t *Ty) {
+			if !isNum(t) && !isPos(t) {
+				k.err(e.Pos, "E-TYPE-OPERAND", "", "unary `-` needs Int, Float or Pos, got %s", t)
+			}
+		})
 		return xt
 	case *Binary:
 		return k.binop(e.Pos, e.Op, k.expr(e.L), k.expr(e.R))
@@ -546,6 +550,8 @@ func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
 		k.expect(pos, l, tyBool, "`"+op+"`")
 		k.expect(pos, r, tyBool, "`"+op+"`")
 		return tyBool
+	case "*", "/", "%":
+		return k.mulop(pos, op, l, r)
 	}
 	k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
 	switch op {
@@ -563,9 +569,6 @@ func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
 			}
 		})
 		return l
-	case "*", "/", "%":
-		k.numeric(pos, l, "`"+op+"`")
-		return l
 	case "++":
 		k.whenKnown(l, func(t *Ty) {
 			if t.rigid || t.name != "Text" && t.name != "List" {
@@ -575,6 +578,46 @@ func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
 		return l
 	}
 	return tyBool
+}
+
+func isPos(t *Ty) bool { return t.name == "Pos" && !t.rigid }
+
+// mulop types `*`, `/` and `%`: two Ints or two Floats, or a Pos scaled by an Int (`k * p`, `p * k`,
+// `p / k`, `p % k`). While a side that could be the Pos is unknown (a lambda parameter), it waits; if
+// that side stays unknown, both sides take one type, as for numbers.
+func (k *checker) mulop(pos Pos, op string, l, r *Ty) *Ty {
+	res := newVar()
+	try := func(final bool) bool {
+		lt, rt, ft := l.prune(), r.prune(), res.prune()
+		result := func(t *Ty) { k.expect(pos, t, res, "`"+op+"` result") }
+		switch {
+		case isPos(lt) && isPos(rt):
+			k.err(pos, "E-TYPE-OPERAND", "apply it to each field: `Pos(a.r "+op+" b.r, a.c "+op+" b.c)`",
+				"`%s` scales a Pos by an Int, not by another Pos", op)
+			result(tyPos)
+		case isPos(lt):
+			k.expect(pos, r, tyInt, "a Pos scales by an Int")
+			result(tyPos)
+		case isPos(rt) && op == "*":
+			k.expect(pos, l, tyInt, "a Pos scales by an Int")
+			result(tyPos)
+		case isPos(rt):
+			k.err(pos, "E-TYPE-OPERAND", "", "`%s` needs the Pos on the left and an Int on the right: `p %s k`, "+
+				"got %s %s Pos", op, op, lt, op)
+			result(tyPos)
+		case !final && (ft.isVar() || isPos(ft)) && (lt.isVar() || rt.isVar() && op == "*"):
+			return false
+		default:
+			k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
+			k.numeric(pos, l, "`"+op+"`")
+			result(l)
+		}
+		return true
+	}
+	if !try(false) {
+		k.pending = append(k.pending, try)
+	}
+	return res
 }
 
 func (k *checker) ident(e *Ident) *Ty {

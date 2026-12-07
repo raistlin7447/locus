@@ -22,6 +22,10 @@ enum Task {
         pos: Pos,
         what: String,
     },
+    /// Unary `-`: Int, Float or Pos.
+    Neg {
+        pos: Pos,
+    },
     /// `+` or `-`: Int, Float or Pos.
     AddSub {
         pos: Pos,
@@ -86,6 +90,14 @@ enum Pending {
         pos: Pos,
         args: Vec<Ty>,
         s: Ty,
+    },
+    /// `*`, `/` or `%`, waiting for a side that could be a Pos (see mulop).
+    MulOp {
+        pos: Pos,
+        op: BinOp,
+        l: Ty,
+        r: Ty,
+        res: Ty,
     },
 }
 
@@ -354,6 +366,7 @@ impl<'a, 'm> Checker<'a, 'm> {
                 }
                 true
             }
+            Pending::MulOp { pos, op, l, r, res } => self.try_mulop(pos, op, l, r, res, fin),
         }
     }
 
@@ -368,6 +381,12 @@ impl<'a, 'm> Checker<'a, 'm> {
                     };
                     let msg = format!("{what} needs Int or Float, got {}", self.show(t));
                     self.err(pos, "E-TYPE-OPERAND", fix, msg);
+                }
+            }
+            Task::Neg { pos } => {
+                if !self.is_num(t) && !self.is_pos(t) {
+                    let msg = format!("unary `-` needs Int, Float or Pos, got {}", self.show(t));
+                    self.err(pos, "E-TYPE-OPERAND", "", msg);
                 }
             }
             Task::AddSub { pos, op } => {
@@ -740,7 +759,7 @@ impl<'a, 'm> Checker<'a, 'm> {
                     self.expect(x.pos, xt, BOOL, "`not`");
                     return BOOL;
                 }
-                self.numeric(e.pos, xt, "unary `-`");
+                self.when_known(xt, Task::Neg { pos: e.pos });
                 xt
             }
             ExprKind::Binary { op, l, r } => {
@@ -896,6 +915,9 @@ impl<'a, 'm> Checker<'a, 'm> {
             self.expect(pos, r, BOOL, &what);
             return BOOL;
         }
+        if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Mod) {
+            return self.mulop(pos, op, l, r);
+        }
         self.expect(
             pos,
             r,
@@ -906,15 +928,62 @@ impl<'a, 'm> Checker<'a, 'm> {
             self.when_known(l, Task::AddSub { pos, op: op.as_str() });
             return l;
         }
-        if op.is_arith() {
-            self.numeric(pos, l, &format!("`{}`", op.as_str()));
-            return l;
-        }
         if op == BinOp::Concat {
             self.when_known(l, Task::Concat { pos });
             return l;
         }
         BOOL
+    }
+
+    fn is_pos(&self, t: Ty) -> bool {
+        !self.c.ty.is_rigid(t) && self.c.ty.name(t) == "Pos"
+    }
+
+    /// Types `*`, `/` and `%`: two Ints or two Floats, or a Pos scaled by an Int (`k * p`, `p * k`,
+    /// `p / k`, `p % k`). While a side that could be the Pos is unknown (a lambda parameter), it waits; if
+    /// that side stays unknown, both sides take one type, as for numbers.
+    fn mulop(&mut self, pos: Pos, op: BinOp, l: Ty, r: Ty) -> Ty {
+        let res = self.c.ty.var();
+        if !self.try_mulop(pos, op, l, r, res, false) {
+            self.pending.push(Pending::MulOp { pos, op, l, r, res });
+        }
+        res
+    }
+
+    fn try_mulop(&mut self, pos: Pos, op: BinOp, l: Ty, r: Ty, res: Ty, fin: bool) -> bool {
+        let o = op.as_str();
+        let (lp, rp, fp) = (self.is_pos(l), self.is_pos(r), self.is_pos(res));
+        let (lv, rv, fv) = (self.c.ty.is_var(l), self.c.ty.is_var(r), self.c.ty.is_var(res));
+        let what = format!("`{o}` result");
+        if lp && rp {
+            let fix = format!("apply it to each field: `Pos(a.r {o} b.r, a.c {o} b.c)`");
+            self.err(
+                pos,
+                "E-TYPE-OPERAND",
+                &fix,
+                format!("`{o}` scales a Pos by an Int, not by another Pos"),
+            );
+        } else if lp {
+            self.expect(pos, r, INT, "a Pos scales by an Int");
+        } else if rp && op == BinOp::Mul {
+            self.expect(pos, l, INT, "a Pos scales by an Int");
+        } else if rp {
+            let msg = format!(
+                "`{o}` needs the Pos on the left and an Int on the right: `p {o} k`, got {} {o} Pos",
+                self.show(l)
+            );
+            self.err(pos, "E-TYPE-OPERAND", "", msg);
+        } else if !fin && (fv || fp) && (lv || rv && op == BinOp::Mul) {
+            return false;
+        } else {
+            self.expect(pos, r, l, &format!("both sides of `{o}` must have one type"));
+            self.numeric(pos, l, &format!("`{o}`"));
+            self.expect(pos, l, res, &what);
+            return true;
+        }
+        let pos_ty = self.c.ty.con("Pos", &[]);
+        self.expect(pos, pos_ty, res, &what);
+        true
     }
 
     fn ident(&mut self, pos: Pos, name: &str) -> Ty {

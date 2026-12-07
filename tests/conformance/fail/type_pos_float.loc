@@ -1,0 +1,5 @@
+// expect: E-TYPE-MISMATCH
+// A Pos scales by an Int, not a Float.
+test pos_times_float
+  Pos(2, 4) * 0.5 == Pos(1, 2)
+end pos_times_float

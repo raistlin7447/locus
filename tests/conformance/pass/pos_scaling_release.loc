@@ -1,0 +1,59 @@
+// flags: --release
+// pos_scaling.loc in --release mode, where the Rust native tier compiles what it can.
+
+def half(p: Pos) -> Pos
+body
+  p / 2
+end half
+
+test scale_either_side
+  let p = Pos(3, -4)
+  2 * p == Pos(6, -8) and p * 2 == Pos(6, -8) and 0 * p == Pos(0, 0) and p * -1 == Pos(-3, 4)
+end scale_either_side
+
+test divide_floors_like_int
+  half(Pos(7, -3)) == Pos(3, -2) and Pos(-7, 8) / 2 == Pos(-4, 4) and Pos(9, 6) / -3 == Pos(-3, -2)
+    and Pos(7, -3) / 2 == Pos(7 / 2, -3 / 2)
+end divide_floors_like_int
+
+test remainder_floors_like_int
+  Pos(7, -3) % 2 == Pos(1, 1) and Pos(-7, 8) % 3 == Pos(2, 2) and Pos(7, -3) % 2 == Pos(7 % 2, -3 % 2)
+end remainder_floors_like_int
+
+test negate
+  let d = Pos(0, 1)
+  -d == Pos(0, -1) and -Pos(-2, 5) == Pos(2, -5) and Pos(4, 4) + -d == Pos(4, 3)
+end negate
+
+test precedence
+  let p = Pos(1, 2)
+  p + 2 * p == Pos(3, 6) and (p + p) / 2 == p and -p * 3 == Pos(-3, -6) and p - p * 2 == -p
+end precedence
+
+test compound_assignment
+  var p = Pos(5, -6)
+  p *= 4
+  p /= 3
+  var q = Pos(7, 7)
+  q %= 4
+  p == Pos(6, -8) and q == Pos(3, 3)
+end compound_assignment
+
+test lambda_parameters
+  // The lambda's parameter is a Pos once map's argument is known.
+  let dirs = [Pos(0, 1), Pos(1, 0)]
+  dirs.map(fn(d) => d * 3) == [Pos(0, 3), Pos(3, 0)] and dirs.map(fn(d) => 2 * d) == [Pos(0, 2), Pos(2, 0)]
+    and dirs.map(-_) == [Pos(0, -1), Pos(-1, 0)] and dirs.map(_ / 2) == [Pos(0, 0), Pos(0, 0)]
+    and dirs.fold(Pos(0, 0), fn(acc, d) => acc + d * 5) == Pos(5, 5)
+end lambda_parameters
+
+test numbers_unchanged
+  let f = fn(x) => x * 2
+  f(21) == 42 and [1.5, 2.0].map(_ * 2.0) == [3.0, 4.0] and [7, -7].map(fn(x) => x / 2) == [3, -4]
+end numbers_unchanged
+
+test large_fields
+  let p = Pos(1_000_000_000_000, -1)
+  p * 3 == Pos(3_000_000_000_000, -3) and 3 * p / 3 == p and -p == Pos(-1_000_000_000_000, 1)
+    and p % 7 == Pos(1_000_000_000_000 % 7, 6)
+end large_fields

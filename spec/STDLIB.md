@@ -65,7 +65,8 @@ counts. Only written keys are in the map: `contains`, `get`, `get_or`, `length` 
 
 ## Grids
 `Grid[T]` is a rectangle of cells, read and written by position: `Pos(r, c)` (row and column from 0;
-fields `r`, `c`). `+` and `-` work on Pos: `p + Pos(0, 1)` is one step right. A Grid reads like a Map
+fields `r`, `c`). `+` and `-` add Pos, `-p` negates, and an Int scales one: `p + Pos(0, 1)` is one step
+right, `p + 3 * d` three steps along d, `p / 2` and `p % 2` divide each field and floor like Int `/` and `%`. A Grid reads like a Map
 from Pos to cell: `g[p]` (aborts outside), `get(g, p)`, `get_or(g, p, d)`, `contains(g, p)` (inside the
 grid), `for p, x in g` and `for p in g` in reading order, and `g[p] = x` / `g[p] += 1` on a var.
 Write `g[Pos(r, c)]`, not `g[r][c]`.

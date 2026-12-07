@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- An Int scales a `Pos`: `k * p` and `p * k` multiply both fields, `p / k` and `p % k` divide each field
+  and floor like Int `/` and `%` (`Pos(7, -3) / 2 == Pos(3, -2)`), and `-p` negates both (it reported
+  `E-TYPE-OPERAND`, AoC day 7, which doubled with `p + p` and halved with a `half` def). Overflow and
+  division by zero abort as for Int; `*=`, `/=` and `%=` work too. `Pos * Pos` and `k / p` are
+  `E-TYPE-OPERAND`, the first with the fix `Pos(a.r * b.r, a.c * b.c)`; `p * 1.5` is
+  `E-TYPE-MISMATCH`. The checker waits for a lambda parameter's type before choosing between a number
+  and a Pos (`dirs.map(fn(d) => d * 3)`). Both implementations, through the generic arithmetic and
+  negate instructions; the Rust native tier takes its slow path for them. `pass/pos_scaling.loc`,
+  `pass/pos_scaling_release.loc`, `fail/type_pos_times_pos.loc`, `fail/type_int_div_pos.loc`,
+  `fail/type_pos_float.loc`, `fail/rt_pos_overflow.loc`, `fail/rt_pos_div_zero.loc`.
 - A match arm's body may be one assignment as well as an expression (`Set(n, v) -> m[n] = v`,
   `Some(v) -> total += v`, `"#" -> g[p] = "X"`); it has value Unit. `unit` is a literal of type Unit, so
   `None -> unit` is a do-nothing arm (it reported `E-NAME-UNDEFINED`, AoC day 7). A `let` in an arm, or

@@ -827,6 +827,7 @@ impl<'p> Vm<'p> {
                             Value::Int(-n)
                         }
                         Value::Float(f) => Value::Float(-f),
+                        ref v if v.as_pos().is_some() => tri!(pos_scale(BinOp::Mul, v.as_pos().unwrap(), -1)),
                         ref v => {
                             let s = self.show(v);
                             fail!("E-RT-TYPE", "cannot negate {}", s)
@@ -1556,6 +1557,7 @@ impl<'p> Vm<'p> {
                         Value::Int(-n)
                     }
                     Value::Float(f) => Value::Float(-f),
+                    ref v if v.as_pos().is_some() => pos_scale(BinOp::Mul, v.as_pos().unwrap(), -1)?,
                     ref v => {
                         let s = self.show(v);
                         fail!("E-RT-TYPE", "cannot negate {}", s)
@@ -2122,6 +2124,16 @@ pub fn pos_arith(sub: bool, a: &Value, b: &Value) -> R<Value> {
     })
 }
 
+/// p * k, p / k or p % k: the Int operation on each field.
+pub fn pos_scale(op: BinOp, (r, c): (i64, i64), k: i64) -> R<Value> {
+    let f = match op {
+        BinOp::Mul => mul_int,
+        BinOp::Div => div_int,
+        _ => mod_int,
+    };
+    Ok(Value::pos(f(r, k)?, f(c, k)?))
+}
+
 /// The index in g's cells of the Pos idx, which must be inside the grid.
 pub fn grid_index(p: &Program, g: &GridObj, idx: &Value) -> R<usize> {
     let Some((r, c)) = idx.as_pos() else {
@@ -2202,6 +2214,10 @@ pub fn arith(p: &Program, op: BinOp, a: &Value, b: &Value) -> R<Value> {
         (Value::Float(x), Value::Float(y)) => Ok(Value::Float(arith_f(op, *x, *y))),
         _ if matches!(op, BinOp::Add | BinOp::Sub) && a.as_pos().is_some() && b.as_pos().is_some() => {
             pos_arith(op == BinOp::Sub, a, b)
+        }
+        (Value::Int(k), p) if op == BinOp::Mul && p.as_pos().is_some() => pos_scale(op, p.as_pos().unwrap(), *k),
+        (p, Value::Int(k)) if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Mod) && p.as_pos().is_some() => {
+            pos_scale(op, p.as_pos().unwrap(), *k)
         }
         _ => {
             let hint = if a.is_text() || b.is_text() {

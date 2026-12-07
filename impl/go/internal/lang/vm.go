@@ -843,6 +843,10 @@ func (vm *VM) cold(in Instr, fr *frame, base int) (jump int) {
 		case KFloat:
 			vm.stack[vm.sp-1] = Float(-a.F())
 		default:
+			if a.K() == KData && a.tag() == posID {
+				vm.stack[vm.sp-1] = posScale(OpMul, a, -1)
+				break
+			}
 			panic(rtErr("E-RT-TYPE", "cannot negate %s", Show(a)))
 		}
 	case OpConcat:
@@ -1439,6 +1443,12 @@ func arith(op Op, a, b Value) Value {
 		}
 		return mkPos(subInt(ar, br), subInt(ac, bc))
 	}
+	if op == OpMul && a.IsInt() && b.K() == KData && b.tag() == posID {
+		a, b = b, a
+	}
+	if (op == OpMul || op == OpDiv || op == OpMod) && a.K() == KData && a.tag() == posID && b.IsInt() {
+		return posScale(op, a, b.N)
+	}
 	sym := map[Op]string{OpAdd: "+", OpSub: "-", OpMul: "*", OpDiv: "/", OpMod: "%"}[op]
 	hint := ""
 	if a.K() == KText || b.K() == KText {
@@ -1447,6 +1457,18 @@ func arith(op Op, a, b Value) Value {
 		hint = " (no implicit conversion: use to_float or floor)"
 	}
 	panic(rtErr("E-RT-TYPE", "cannot apply %s to %s and %s%s", sym, Show(a), Show(b), hint))
+}
+
+// posScale is p * k, p / k or p % k: the Int operation on each field.
+func posScale(op Op, p Value, k int64) Value {
+	r, c := p.field(0).N, p.field(1).N
+	switch op {
+	case OpMul:
+		return mkPos(mulChecked(r, k), mulChecked(c, k))
+	case OpDiv:
+		return mkPos(divInt(r, k), divInt(c, k))
+	}
+	return mkPos(modInt(r, k), modInt(c, k))
 }
 
 // Int arithmetic: overflow and division by zero abort; `/` and `%` floor like Python.

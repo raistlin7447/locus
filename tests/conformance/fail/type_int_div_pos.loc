@@ -1,0 +1,5 @@
+// expect: E-TYPE-OPERAND
+// `/` divides a Pos by an Int: the Pos goes on the left.
+test int_div_pos
+  12 / Pos(2, 3) == Pos(6, 4)
+end int_div_pos

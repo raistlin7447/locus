@@ -241,6 +241,19 @@ bool grid. The decisions:
   checker rule stays one line, and anyone writing grid code has Pos. Pos packs into the value (two
   small Ints, "Records without objects"), so building one allocates nothing and a Set of Pos hashes a
   word. A user type named `Pos` is an error whose fix says it is built in.
+- **An Int scales a Pos: `k * p`, `p * k`, `p / k`, `p % k`, and `-p` negates (AoC day 7).** Day 7
+  wrote `known[n] + known[n]` to double a position, a `half` def whose `requires` checked both fields
+  even, and an `Eq` record of two Int fields instead of a Pos, all because a Pos could not be scaled.
+  Each operator is the Int operator on both fields, so `p / 2` floors like `7 / 2` rather than aborting
+  when a field is odd: one rule to learn, and what an LLM expects from `p / 2` given what `p.r / 2`
+  does (an exact division, as day 7's, says so with `requires p % 2 == Pos(0, 0)`). `%` comes with `/`,
+  as for Int. Overflow and division by zero abort as for Int. The Int goes on either side of `*` but
+  only on the right of `/` and `%`. `Pos * Pos` is `E-TYPE-OPERAND` with the fix to write the fields
+  out: componentwise products are rare, and a dot or cross product would be a guess. The checker waits
+  while a side that could be the Pos is unknown, since a lambda's body is checked before its parameter
+  is (`dirs.map(fn(d) => d * 3)`); one that stays unknown takes the old rule, both sides one number type.
+  Both VMs run these through the generic `*`, `/`, `%` and negate instructions (a scaled Pos is rarer than
+  a step), and the Rust native tier takes its slow path for them.
 - **The API reads like a Map from Pos to cell, with the names LLMs already reach for.** `g[p]`,
   `get(g, p)`, `get_or(g, p, d)`, `contains(g, p)`, `for p, x in g` and `g[p] = x` are the Map forms
   with a Pos key, so nothing new is learned for them, and `get_or(g, p, ".")` is the bounds-safe read

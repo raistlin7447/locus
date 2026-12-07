@@ -62,7 +62,8 @@ do not fit, with `E-TYPE-...` codes, before anything runs. Signatures are annota
 is inferred, including lambda parameters, `var`s and empty collections (`var m = empty_map()` gets its
 key and value types from later use). The rules:
 - A `var` keeps one type. List elements, `if` branches and `match` arms whose value is used share one.
-- Both sides of `+ - * / %` (Int or Float), `++` (Text or List), `==` and `<` have the same type.
+- Both sides of `+ - * / %` (Int or Float; `+ -` also two Pos), `++` (Text or List), `==` and `<` have
+  the same type, except that `* / %` scale a Pos by an Int.
 - A generic def's type parameters are opaque inside it: no arithmetic or fields on `T`.
 - A lambda has one type: `let f = fn(x) => x` cannot be used on both Int and Text.
 - `x?` needs an Option (or Result) and the enclosing def to return one. A test ends in a Bool.
@@ -82,7 +83,7 @@ Float, Bool and Text ones); the checker makes those failures unreachable from `l
 | Lambda | `fn(x) => x * 2`, `fn(acc, x) => acc + x`; captures are by value |
 | Placeholder | `xs.map(_.first)` is `xs.map(fn(x) => x.first)`; see below |
 | Ranges | `0..n` (excludes n), `1..=n` (includes n); bounds must be Int, in `for` too |
-| Arithmetic | `+ - * / %`; Int `/` and `%` floor like Python: `-7 / 2 == -4`, `-7 % 3 == 2`; `+ -` also on `Pos` |
+| Arithmetic | `+ - * / %`; Int `/` and `%` floor like Python: `-7 / 2 == -4`, `-7 % 3 == 2`; on `Pos`: `p + q`, `p - q`, `-p`, `3 * p`, `p * 3`, `p / 2`, `p % 2` (per field, floored) |
 | Concat | `"a" ++ "b"`, `[1] ++ [2]`; `+` does not join text |
 | Compare | `== != < <= > >=` (structural; lists and records compare lexicographically). No chaining |
 | Logic | `and`, `or`, `not` (Bool only, short-circuit) |

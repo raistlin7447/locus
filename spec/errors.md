@@ -33,7 +33,7 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | E-TYPE-UNKNOWN † | Unknown type name, or a type parameter that was not declared |
 | E-TYPE-ARGS † | A type annotation with the wrong number of type arguments (`List` instead of `List[Int]`) |
 | E-TYPE-MISMATCH † | A value's type is not the one its place needs (argument, operand, element, result...) |
-| E-TYPE-OPERAND † | An operator or builtin does not take this type (`"a" + "b"`, `length(3)`, `T % T`) |
+| E-TYPE-OPERAND † | An operator or builtin does not take this type (`"a" + "b"`, `length(3)`, `T % T`, `p * q` on two Pos) |
 | E-TYPE-FIELD † | A field that the value's type does not have |
 | E-ARITY † | Wrong number of arguments to a def, constructor or builtin |
 | E-EFFECT-UNDECLARED † | A call needs an effect the caller does not declare |
