@@ -262,6 +262,7 @@
      `-p`; `Pos * Pos` is `E-TYPE-OPERAND`. Generic VM instructions; the native tier's slow path.
   5. A map-keeping filter (`retain(m, f)` mut): `combine` went through `entries().filter(...)` and
      `map_of` to drop zero coefficients. A builtin in builtins.go and builtins.rs. Small in both.
+     Done in 17a3617: `retain` on List, Set (`fn(x)`) and Map (`fn(k, v)`), in place; `filter` unchanged.
   6. Speed, Go: a parameter the callee only reads (indexes, passes to non-retaining builtins or to
      another such parameter) does not freeze its argument; the caller loads it with `LOAD_B`. Expected
      part 1 3.0 to about 1.5 ms warm (Rust's 1.3 is the bound), and every day that hands a growing set,
