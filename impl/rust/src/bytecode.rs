@@ -63,6 +63,16 @@ pub enum Op {
         dst: Reg,
         b: u32,
     },
+    /// An empty List with room for as many elements as the List or Text in `like` has (NO_REG: none).
+    ListNew {
+        dst: Reg,
+        like: Reg,
+    },
+    /// Appends x to the List in list, which only this frame holds.
+    Append {
+        list: Reg,
+        x: Reg,
+    },
     /// `Some(x)`.
     Some {
         dst: Reg,
@@ -379,6 +389,13 @@ pub enum Op {
         x: Reg,
         top: u32,
     },
+    /// IterStep over the characters of the Text in src: idx is the byte offset and idx + 1 the count.
+    CharsStep {
+        src: Reg,
+        idx: Reg,
+        x: Reg,
+        top: u32,
+    },
     /// `for Pair(x, y) in xs`: binds the element's two fields to a and a + 1.
     ListPairStep {
         src: Reg,
@@ -407,6 +424,7 @@ pub fn target_mut(op: &mut Op) -> Option<&mut u32> {
         Op::RangeNext { top, .. }
         | Op::IterStep { top, .. }
         | Op::ListStep { top, .. }
+        | Op::CharsStep { top, .. }
         | Op::ListPairStep { top, .. } => Some(top),
         _ => None,
     }

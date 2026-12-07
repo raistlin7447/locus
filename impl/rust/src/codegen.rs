@@ -17,6 +17,9 @@ use crate::value::{Kind, Value};
 struct Local {
     reg: Reg,
     mutable: bool,
+    /// An inlined `enumerate` loop's Pair parameter, never built unless used whole: reg holds its
+    /// second field and this register its first plus one.
+    enum_of: Option<Reg>,
 }
 
 struct Capture {
@@ -328,11 +331,14 @@ impl<'a, 'm> Gen<'a, 'm> {
     }
 
     fn bind(&mut self, name: &str, reg: Reg, mutable: bool) {
-        self.f()
-            .scopes
-            .last_mut()
-            .unwrap()
-            .insert(name.to_string(), Local { reg, mutable });
+        self.f().scopes.last_mut().unwrap().insert(
+            name.to_string(),
+            Local {
+                reg,
+                mutable,
+                enum_of: None,
+            },
+        );
     }
 
     fn push(&mut self) -> Reg {
@@ -959,6 +965,7 @@ impl<'a, 'm> Gen<'a, 'm> {
     fn expr_any(&mut self, e: &Expr) -> Reg {
         if let ExprKind::Ident(name) = &e.kind
             && let Some(l) = self.lookup_local(name)
+            && l.enum_of.is_none()
         {
             return l.reg;
         }
@@ -1022,6 +1029,19 @@ impl<'a, 'm> Gen<'a, 'm> {
             ExprKind::Record { ty, fields } => self.record_lit(e.pos, ty, fields, dst),
             ExprKind::Call { func, args, method } => self.call(e, func, args, *method, dst),
             ExprKind::Field { x, name } => {
+                // An inlined `enumerate` loop's Pair is never built for its fields.
+                if let Some(id) = x.ident()
+                    && let Some(l) = self.lookup_local(id)
+                    && let Some(count) = l.enum_of
+                    && (name == "first" || name == "second")
+                {
+                    if name == "first" {
+                        self.emit(e.pos, Op::SubIK { dst, a: count, k: 1 });
+                    } else {
+                        self.emit(e.pos, Op::Move { dst, src: l.reg });
+                    }
+                    return;
+                }
                 if let Some(tn) = self.ty_name(x)
                     && let Some(&ci) = self.c.records.get(&tn)
                     && self.c.ctors[ci as usize].ty == tn
@@ -1140,6 +1160,21 @@ impl<'a, 'm> Gen<'a, 'm> {
 
     fn ident_to(&mut self, e: &Expr, name: &str, dst: Reg) {
         if let Some(l) = self.lookup_local(name) {
+            if let Some(count) = l.enum_of {
+                let s = self.alloc_n(2);
+                self.emit(e.pos, Op::SubIK { dst: s, a: count, k: 1 });
+                self.emit(e.pos, Op::Move { dst: s + 1, src: l.reg });
+                self.emit(
+                    e.pos,
+                    Op::Data {
+                        dst,
+                        ctor: PAIR_ID,
+                        start: s,
+                        n: 2,
+                    },
+                );
+                return;
+            }
             if l.reg != dst {
                 self.emit(e.pos, Op::Move { dst, src: l.reg });
             }
@@ -1500,6 +1535,9 @@ impl<'a, 'm> Gen<'a, 'm> {
                 self.emit(e.pos, Op::Mut { dst, spec });
                 return;
             }
+            if self.inline_ho(e, name, args, dst) {
+                return;
+            }
             if name == "sum" && self.scalar(e) == Scalar::Float {
                 bi = builtins::lookup("__fsum").unwrap();
             }
@@ -1780,6 +1818,7 @@ impl<'a, 'm> Gen<'a, 'm> {
         if let Some(n) = scrut.ident()
             && let Some(l) = self.lookup_local(n)
             && !l.mutable
+            && l.enum_of.is_none()
         {
             tmp = Some(l.reg);
         }
@@ -2335,5 +2374,547 @@ fn int_k(op: BinOp, dst: Reg, a: Reg, k: i32) -> Op {
         BinOp::Mul => Op::MulIK { dst, a, k },
         BinOp::Div => Op::DivIK { dst, a, k },
         _ => Op::ModIK { dst, a, k },
+    }
+}
+
+// ---- inlined higher-order builtins ----
+//
+// `xs.map(fn(x) => x * 2)` and `xs.filter(_ > 0)` with the lambda written in place compile to a loop in
+// the caller: no closure is built, and the body runs in the caller's frame. Only bodies that cannot
+// tell the difference are inlined: no assignment, mutating builtin, `return`, `?`, `break`, `continue`,
+// loop or statement block. A chain of `map` and `filter` stages under a sink joins one loop when the
+// bodies are pure and the sink visits every element, so fusing cannot be observed; `sum`, `product`,
+// `min` and `max` of such a chain run in the loop too, with no List built.
+
+/// Whether a lambda body means the same when compiled into the caller's frame.
+fn inlineable(e: &Expr) -> bool {
+    let one = |b: &Block| matches!(b.stmts.as_slice(), [Stmt::Expr { x, .. }] if inlineable(x));
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Text(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
+        ExprKind::List(xs) => xs.iter().all(inlineable),
+        ExprKind::Record { fields, .. } => fields.iter().all(|f| inlineable(&f.x)),
+        ExprKind::With { x, fields } => inlineable(x) && fields.iter().all(|f| inlineable(&f.x)),
+        ExprKind::Call { func, args, .. } => {
+            let f_ok = match func.ident() {
+                Some(n) => !builtins::lookup(n).is_some_and(|b| builtins::BUILTINS[b].mutates),
+                None => inlineable(func),
+            };
+            f_ok && args.iter().all(inlineable)
+        }
+        ExprKind::Field { x, .. } | ExprKind::Unary { x, .. } => inlineable(x),
+        ExprKind::Index { x, idx } => inlineable(x) && inlineable(idx),
+        ExprKind::Binary { l, r, .. } => inlineable(l) && inlineable(r),
+        ExprKind::Range { lo, hi, .. } => inlineable(lo) && inlineable(hi),
+        ExprKind::If { conds, thens, els } => {
+            conds.iter().all(inlineable) && thens.iter().all(one) && els.as_ref().is_none_or(one)
+        }
+        ExprKind::Match { scrut, arms } => {
+            inlineable(scrut)
+                && arms
+                    .iter()
+                    .all(|a| a.guard.as_ref().is_none_or(inlineable) && inlineable(&a.body))
+        }
+        // A nested lambda is compiled as its own function either way; it only captures from here.
+        ExprKind::Lambda { .. } => true,
+        _ => false,
+    }
+}
+
+/// The single expression of an inlineable `if` branch.
+fn branch_expr(b: &Block) -> &Expr {
+    match b.stmts.as_slice() {
+        [Stmt::Expr { x, .. }] => x,
+        _ => unreachable!("an inlineable branch is one expression"),
+    }
+}
+
+/// Calls the visitor on every expression directly inside an inlineable body.
+fn children<'e>(e: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
+    match &e.kind {
+        ExprKind::List(xs) => xs.iter().for_each(f),
+        ExprKind::Record { fields, .. } => fields.iter().for_each(|x| f(&x.x)),
+        ExprKind::With { x, fields } => {
+            f(x);
+            fields.iter().for_each(|x| f(&x.x));
+        }
+        ExprKind::Call { func, args, .. } => {
+            if func.ident().is_none() {
+                f(func);
+            }
+            args.iter().for_each(f);
+        }
+        ExprKind::Field { x, .. } | ExprKind::Unary { x, .. } => f(x),
+        ExprKind::Index { x, idx } => {
+            f(x);
+            f(idx);
+        }
+        ExprKind::Binary { l, r, .. } => {
+            f(l);
+            f(r);
+        }
+        ExprKind::Range { lo, hi, .. } => {
+            f(lo);
+            f(hi);
+        }
+        ExprKind::If { conds, thens, els } => {
+            for (i, c) in conds.iter().enumerate() {
+                f(c);
+                f(branch_expr(&thens[i]));
+            }
+            if let Some(b) = els {
+                f(branch_expr(b));
+            }
+        }
+        ExprKind::Match { scrut, arms } => {
+            f(scrut);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    f(g);
+                }
+                f(&a.body);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether an inlineable body contains a lambda, which could capture a local by its register.
+fn has_lambda(e: &Expr) -> bool {
+    if matches!(e.kind, ExprKind::Lambda { .. }) {
+        return true;
+    }
+    let mut found = false;
+    children(e, &mut |x| found = found || has_lambda(x));
+    found
+}
+
+/// One `map` or `filter` of a pipeline compiled as a single loop.
+struct Stage<'e> {
+    name: &'static str,
+    param: &'e Param,
+    body: &'e Expr,
+}
+
+impl<'a, 'm> Gen<'a, 'm> {
+    /// Whether an inlineable body calls nothing with an effect (`trace` included) and builds no lambda,
+    /// so running it earlier or later than written cannot be observed.
+    fn pure(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Lambda { .. } => return false,
+            ExprKind::Call { func, .. } => {
+                if let Some(n) = func.ident() {
+                    if self.c.def(n).is_some_and(|d| !d.effects.is_empty()) {
+                        return false;
+                    }
+                    if n == "trace" || builtins::lookup(n).is_some_and(|b| !builtins::BUILTINS[b].effect.is_empty()) {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut ok = true;
+        children(e, &mut |x| ok = ok && self.pure(x));
+        ok
+    }
+
+    /// Whether the call is to the builtin `name` with argc arguments, not a def, constructor or local
+    /// function value of the same name.
+    fn calls_builtin(&self, e: &Expr, name: &str, argc: usize) -> bool {
+        let ExprKind::Call { func, args, method } = &e.kind else {
+            return false;
+        };
+        if func.ident() != Some(name) || args.len() != argc {
+            return false;
+        }
+        if self.c.defs.contains_key(name) || self.c.ctor(name).is_some() {
+            return false;
+        }
+        if !method && (self.lookup_local(name).is_some() || self.is_capturable(name)) {
+            return false;
+        }
+        builtins::lookup(name).is_some()
+    }
+
+    /// When e calls one of the inlined builtins with a one-parameter lambda written in place whose body
+    /// can run in the caller's frame: the builtin's name, the lambda's parameter and body, and the source.
+    fn inline_lambda<'e>(&self, e: &'e Expr) -> Option<(&'static str, &'e Param, &'e Expr, &'e Expr)> {
+        let ExprKind::Call { func, args, .. } = &e.kind else {
+            return None;
+        };
+        let name: &'static str = match func.ident()? {
+            "map" => "map",
+            "filter" => "filter",
+            "any" => "any",
+            "all" => "all",
+            "count" => "count",
+            "find" => "find",
+            _ => return None,
+        };
+        if !self.calls_builtin(e, name, 2) {
+            return None;
+        }
+        let ExprKind::Lambda { params, body } = &args[1].kind else {
+            return None;
+        };
+        if params.len() != 1 || !inlineable(body) {
+            return None;
+        }
+        Some((name, &params[0], body, &args[0]))
+    }
+
+    /// xs when e is the builtin `enumerate(xs)` over a List or `chars(t)`, which a fused loop walks by
+    /// index, and Pair is the built-in record.
+    fn enumerate_arg<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Call { args, .. } = &e.kind else {
+            return None;
+        };
+        if !self.calls_builtin(e, "enumerate", 1) || !self.c.ctor("Pair").is_some_and(|c| c.ty == "Pair") {
+            return None;
+        }
+        let xs = &args[0];
+        if self.chars_arg(xs).is_some() || self.ty_name(xs).as_deref() == Some("List") {
+            return Some(xs);
+        }
+        None
+    }
+
+    /// t when e is the builtin `chars(t)` on a Text.
+    fn chars_arg<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Call { args, .. } = &e.kind else {
+            return None;
+        };
+        if !self.calls_builtin(e, "chars", 1) || self.scalar(&args[0]) != Scalar::Text {
+            return None;
+        }
+        Some(&args[0])
+    }
+
+    /// Builds the Pair an inlined enumerate parameter stands for, into dst.
+    fn enum_pair(&mut self, pos: Pos, count: Reg, elem: Reg, dst: Reg) {
+        let s = self.alloc_n(2);
+        self.emit(pos, Op::SubIK { dst: s, a: count, k: 1 });
+        self.emit(pos, Op::Move { dst: s + 1, src: elem });
+        self.emit(
+            pos,
+            Op::Data {
+                dst,
+                ctor: PAIR_ID,
+                start: s,
+                n: 2,
+            },
+        );
+    }
+
+    /// Binds a stage's or the sink's lambda parameter to reg in a new scope (the caller pops it).
+    fn bind_param(&mut self, p: &Param, reg: Reg, enum_count: Option<Reg>) -> Reg {
+        let m = self.push();
+        self.check_var_name(p.pos, &p.name);
+        self.f().scopes.last_mut().unwrap().insert(
+            p.name.clone(),
+            Local {
+                reg,
+                mutable: false,
+                enum_of: enum_count,
+            },
+        );
+        m
+    }
+
+    /// Compiles a call to builtin `name` inline into dst, and reports whether it did.
+    fn inline_ho(&mut self, e: &Expr, name: &str, args: &[Expr], dst: Reg) -> bool {
+        let mut stages: Vec<Stage> = vec![];
+        let mut src: &Expr;
+        let mut sink: &'static str;
+        let sink_lam: Option<(&Param, &Expr)>;
+        if let Some((n, p, body, s)) = self.inline_lambda(e) {
+            sink = n;
+            sink_lam = Some((p, body));
+            src = s;
+        } else {
+            // sum, product, min and max of an inlined map or filter with a pure lambda.
+            sink = match name {
+                "sum" => "sum",
+                "product" => "product",
+                "min" => "min",
+                "max" => "max",
+                _ => return false,
+            };
+            if !self.calls_builtin(e, name, 1) {
+                return false;
+            }
+            match self.inline_lambda(&args[0]) {
+                Some((n, _, body, _)) if (n == "map" || n == "filter") && self.pure(body) => {}
+                _ => return false,
+            }
+            sink_lam = None;
+            src = &args[0];
+        }
+        // Fusing runs the stages element by element instead of one after another, which is invisible
+        // when their bodies have no effects and every element reaches the sink; `any`, `all` and `find`
+        // stop early, so they take no stages.
+        if sink_lam.is_none_or(|(_, b)| self.pure(b)) && !matches!(sink, "any" | "all" | "find") {
+            while let Some((n, p, body, s)) = self.inline_lambda(src) {
+                if !(n == "map" || n == "filter") || !self.pure(body) {
+                    break;
+                }
+                stages.push(Stage {
+                    name: n,
+                    param: p,
+                    body,
+                });
+                src = s;
+            }
+        }
+        stages.reverse();
+        let mut sink_lam = sink_lam;
+        if sink == "map" || sink == "filter" {
+            let (p, body) = sink_lam.take().unwrap();
+            stages.push(Stage {
+                name: sink,
+                param: p,
+                body,
+            });
+            sink = "list";
+        }
+        let pos = e.pos;
+        let outer = self.push();
+        let first_body = stages.first().map_or_else(|| sink_lam.unwrap().1, |s| s.body);
+        let mut enumerate = false;
+        if let Some(inner) = self.enumerate_arg(src)
+            && !has_lambda(first_body)
+        {
+            enumerate = true;
+            src = inner;
+        }
+        // A List is walked by index and `chars(t)` by byte offset, with no list of characters.
+        let mut chars = false;
+        if let Some(t) = self.chars_arg(src) {
+            chars = true;
+            src = t;
+        }
+        let is_list = self.ty_name(src).as_deref() == Some("List");
+        assert!(
+            !enumerate || chars || is_list,
+            "inline_ho: enumerate of a source not walked by index"
+        );
+        let src_reg = self.alloc();
+        let idx = self.alloc_n(2); // for chars: the byte offset, then the count of characters
+        let count = if chars { idx + 1 } else { idx };
+        let acc = self.alloc();
+        let have = self.alloc();
+        // One register per stage parameter, then one for the value that reaches the sink.
+        let vals = self.alloc_n(stages.len() as u32 + 1);
+        let m = self.mark();
+        self.expr_to(src, src_reg);
+        self.reset(m);
+        self.emit(pos, Op::IntK { dst: idx, v: 0 });
+        if chars {
+            self.emit(pos, Op::IntK { dst: idx + 1, v: 0 });
+        }
+        match sink {
+            "list" => {
+                let like = if chars || is_list { src_reg } else { NO_REG };
+                self.emit(pos, Op::ListNew { dst: acc, like });
+            }
+            "count" | "sum" => {
+                if sink == "sum" && self.scalar(e) == Scalar::Float {
+                    let k = self.const_idx(Value::Float(0.0));
+                    self.emit(pos, Op::Const { dst: acc, k });
+                } else {
+                    self.emit(pos, Op::IntK { dst: acc, v: 0 });
+                }
+            }
+            "product" => {
+                self.emit(pos, Op::IntK { dst: acc, v: 1 });
+            }
+            "min" | "max" => {
+                self.emit(pos, Op::Bool { dst: have, v: false });
+            }
+            _ => {}
+        }
+        let entry = self.emit(pos, Op::Jmp { t: 0 });
+        let top = self.here();
+        let mut next: Vec<usize> = vec![]; // jumps to the loop step: an element a filter dropped
+        let mut found: Vec<usize> = vec![]; // jumps out of the loop with the answer in acc
+        let mut cur = vals; // the register holding the current element
+        let mut whole = enumerate; // cur is an enumerate element whose Pair is not built
+        for st in &stages {
+            let m = self.bind_param(st.param, cur, if whole { Some(count) } else { None });
+            if st.name == "map" {
+                self.expr_to(st.body, cur + 1);
+            } else {
+                next.extend(self.jump_if(st.body, false));
+                if whole {
+                    // The element passes on as the Pair it stands for.
+                    self.enum_pair(pos, count, cur, cur + 1);
+                } else {
+                    self.emit(pos, Op::Move { dst: cur + 1, src: cur });
+                }
+            }
+            self.pop(m);
+            cur += 1;
+            whole = false;
+        }
+        match sink {
+            "list" => {
+                self.emit(
+                    pos,
+                    Op::Append {
+                        list: acc,
+                        x: cur | TAKE,
+                    },
+                );
+            }
+            "count" | "any" | "find" | "all" => {
+                let (p, body) = sink_lam.unwrap();
+                let m = self.bind_param(p, cur, if whole { Some(count) } else { None });
+                let skip = self.jump_if(body, sink == "all");
+                self.pop(m);
+                match sink {
+                    "count" => {
+                        next.extend(skip);
+                        self.emit(pos, Op::AddIK { dst: acc, a: acc, k: 1 });
+                    }
+                    "any" | "all" => {
+                        self.emit(
+                            pos,
+                            Op::Bool {
+                                dst: acc,
+                                v: sink == "any",
+                            },
+                        );
+                        found.push(self.emit(pos, Op::Jmp { t: 0 }));
+                        next.extend(skip);
+                    }
+                    _ => {
+                        if whole {
+                            let pr = self.alloc();
+                            self.enum_pair(pos, count, cur, pr);
+                            self.emit(pos, Op::Some { dst: acc, x: pr | TAKE });
+                        } else {
+                            self.emit(pos, Op::Some { dst: acc, x: cur });
+                        }
+                        found.push(self.emit(pos, Op::Jmp { t: 0 }));
+                        next.extend(skip);
+                    }
+                }
+            }
+            "sum" | "product" => {
+                // acc + x: Int + and * commute, overflow included.
+                let s = self.scalar(e);
+                let op = if sink == "sum" { BinOp::Add } else { BinOp::Mul };
+                self.binop_regs(pos, op, s, s, acc, cur, acc);
+            }
+            _ => {
+                // min and max: the first element starts acc; a later one replaces it only when strictly
+                // better, so ties keep the earlier element, as the one-argument builtin does.
+                let first = self.emit(pos, Op::JmpF { c: have, t: 0 });
+                if self.scalar(e) == Scalar::Int {
+                    let op = if sink == "min" { BinOp::Lt } else { BinOp::Gt };
+                    next.push(self.emit(
+                        pos,
+                        Op::JmpCmpI {
+                            op,
+                            a: cur,
+                            b: acc,
+                            t: 0,
+                        },
+                    ));
+                    self.emit(pos, Op::Move { dst: acc, src: cur });
+                } else {
+                    let b = builtins::lookup(sink).unwrap() as u16;
+                    self.emit(
+                        pos,
+                        Op::CallB {
+                            dst: acc,
+                            b,
+                            n: 2,
+                            a: [acc | TAKE, cur, NO_REG],
+                        },
+                    );
+                }
+                next.push(self.emit(pos, Op::Jmp { t: 0 }));
+                self.patch(first);
+                self.emit(pos, Op::Move { dst: acc, src: cur });
+                self.emit(pos, Op::Bool { dst: have, v: true });
+            }
+        }
+        for j in next {
+            self.patch(j);
+        }
+        self.patch(entry);
+        if chars {
+            self.emit(
+                pos,
+                Op::CharsStep {
+                    src: src_reg,
+                    idx,
+                    x: vals,
+                    top,
+                },
+            );
+        } else if is_list {
+            self.emit(
+                pos,
+                Op::ListStep {
+                    src: src_reg,
+                    idx,
+                    x: vals,
+                    top,
+                },
+            );
+        } else {
+            self.emit(
+                pos,
+                Op::IterStep {
+                    src: src_reg,
+                    idx,
+                    a: vals,
+                    b: NO_REG,
+                    top,
+                },
+            );
+        }
+        // The loop ran out of elements: the answer when nothing was found.
+        match sink {
+            "min" | "max" => {
+                // No element: the builtin on an empty List fails as `min(xs)` would.
+                found.push(self.emit(pos, Op::JmpT { c: have, t: 0 }));
+                let l = self.alloc();
+                self.emit(pos, Op::List { dst: l, start: l, n: 0 });
+                let b = builtins::lookup(sink).unwrap() as u16;
+                self.emit(
+                    pos,
+                    Op::CallB {
+                        dst: acc,
+                        b,
+                        n: 1,
+                        a: [l | TAKE, NO_REG, NO_REG],
+                    },
+                );
+            }
+            "any" | "all" => {
+                self.emit(
+                    pos,
+                    Op::Bool {
+                        dst: acc,
+                        v: sink == "all",
+                    },
+                );
+            }
+            "find" => {
+                let k = self.const_tag(crate::compiler::NONE_ID);
+                self.emit(pos, Op::Const { dst: acc, k });
+            }
+            _ => {}
+        }
+        for j in found {
+            self.patch(j);
+        }
+        self.emit(pos, Op::Move { dst, src: acc | TAKE });
+        self.emit(pos, Op::Clear { r: src_reg });
+        self.pop(outer);
+        true
     }
 }

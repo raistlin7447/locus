@@ -144,14 +144,6 @@ impl DataObj {
 
 // ---- constructors ----
 
-thread_local! {
-    static ASCII: Vec<Value> = (0u8..128).map(|c| {
-        let mut buf = [0u8; SMALL];
-        buf[0] = c;
-        Value::SText(SmallStr { len: 1, buf })
-    }).collect();
-}
-
 impl Value {
     pub fn text(s: &str) -> Value {
         if s.len() <= SMALL {
@@ -187,7 +179,9 @@ impl Value {
     }
 
     pub fn ascii(c: u8) -> Value {
-        ASCII.with(|t| t[c as usize].clone())
+        let mut buf = [0u8; SMALL];
+        buf[0] = c;
+        Value::SText(SmallStr { len: 1, buf })
     }
 
     pub fn list(items: Vec<Value>) -> Value {

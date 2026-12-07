@@ -1006,6 +1006,42 @@ impl<'p> Vm<'p> {
                         fail!("E-RT-TYPE", "cannot iterate over {} as a List", s);
                     }
                 }
+                Op::CharsStep { src, idx, x, top } => {
+                    let off = int!(idx) as usize;
+                    let s = r!(src).str();
+                    if off < s.len() {
+                        let b = s.as_bytes()[off];
+                        let (v, w) = if b < 128 {
+                            (Value::ascii(b), 1)
+                        } else {
+                            let c = s[off..].chars().next().unwrap();
+                            let mut buf = [0u8; 4];
+                            (Value::text(c.encode_utf8(&mut buf)), c.len_utf8())
+                        };
+                        *r!(x) = v;
+                        *r!(idx) = Value::Int((off + w) as i64);
+                        let n = int!(idx + 1);
+                        *r!(idx + 1) = Value::Int(n + 1);
+                        ip = top as usize;
+                    }
+                }
+                Op::ListNew { dst, like } => {
+                    let cap = if like == NO_REG {
+                        0
+                    } else {
+                        match &*r!(like) {
+                            Value::List(l) => l.len(),
+                            v => v.text_len(),
+                        }
+                    };
+                    *r!(dst) = Value::list(Vec::with_capacity(cap));
+                }
+                Op::Append { list, x } => {
+                    let v = get!(x);
+                    if let Value::List(l) = r!(list) {
+                        Rc::make_mut(l).push(v);
+                    }
+                }
                 Op::ListPairStep { src, idx, a, top } => {
                     let i = int!(idx);
                     let Value::List(l) = &*r!(src) else {
