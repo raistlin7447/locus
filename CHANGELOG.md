@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Cheaper values in both implementations (DESIGN.md "Records without objects"). A constructor of one
+  or two small Ints (`Point(r, c)`, `Pair(1, 2)`, `Ok(5)`) is stored in the value with no object, and
+  is a Set or Map key hashed as a word; Rust writes Int, Float and Bool results as one 16-byte store,
+  compares short Texts in two words, and Go reads packed fields without a call. `%` uses a 32-bit
+  divide when it can, and `repeat` fills by bulk copies. AoC day 3 part 2: Go 57 to 36 ms, Rust 51 to
+  36 ms; day 4 part 2: Go 10.4 to 9.5 ms, Rust 12.6 to 11.1 ms (release, warm). No program changes;
+  `pass/small_records.loc` checks records on both sides of the size limits.
 - A Rust implementation in `impl/rust/` (`scripts\build.ps1 -Impl rust` builds `bin\rust\locus.exe`):
   the whole language and the query tools behind the same CLI, with no dependencies. It passes the
   conformance suite and every AoC day with output identical to Go's, and runs 9 of the 12 AoC parts

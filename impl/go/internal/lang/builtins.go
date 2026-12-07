@@ -154,15 +154,14 @@ func none() Value        { return noneValue }
 
 var stdCtors = map[string]*CtorInfo{}
 
-func mkData(name string, fields ...Value) Value {
-	d := newData(stdCtors[name], len(fields))
-	copy(d.fields(), fields)
-	return dataVal(d)
-}
+func mkData(name string, fields ...Value) Value { return makeData(stdCtors[name], fields) }
 
 var pairCtor *CtorInfo // set in init
 
 func pair(a, b Value) Value {
+	if v, ok := pairCtor.pack2(a, b); ok {
+		return v
+	}
 	d := (*data2)(unsafe.Pointer(newData(pairCtor, 2)))
 	d.f[0], d.f[1] = a, b
 	return dataVal(&d.DataObj)
@@ -181,6 +180,7 @@ func init() {
 		types := []string{"Option", "Option", "Result", "Result", "Pair"}
 		fields := [][]string{{"value"}, nil, {"value"}, {"error"}, {"first", "second"}}
 		stdCtors[n] = &CtorInfo{ID: i, Type: types[i], Name: n, Fields: fields[i], IsRecord: n == "Pair"}
+		stdCtors[n].initPacked()
 	}
 	someCtor = stdCtors["Some"]
 	pairCtor = stdCtors["Pair"]
@@ -391,10 +391,7 @@ func registerText() {
 			return Text(strings.Repeat(a[0].S(), int(n)))
 		}
 		l := vm.reuseList(int(n))
-		x := share(a[0])
-		for i := range l.items {
-			l.items[i] = x
-		}
+		fillValues(l.items, share(a[0]))
 		return listVal(l)
 	})
 	def("char_code", 1, 1, func(vm *VM, a []Value) Value {

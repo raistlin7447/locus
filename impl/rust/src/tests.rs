@@ -83,6 +83,26 @@ fn header_flags(src: &str, line: usize) -> bool {
         .is_some_and(|l| l.starts_with("// flags:") && l.contains("--release"))
 }
 
+/// The VM writes scalars and short-Text Somes as raw words (`Value::set_words`), which needs these tags.
+#[test]
+fn value_tags() {
+    use crate::value::*;
+    let tag = |v: &Value| unsafe { *(v as *const Value as *const u8) };
+    assert_eq!(tag(&Value::Bool(true)), TAG_BOOL);
+    assert_eq!(tag(&Value::Int(1)), TAG_INT);
+    assert_eq!(tag(&Value::Float(1.0)), TAG_FLOAT);
+    assert_eq!(tag(&Value::some(Value::ascii(b'a'))), TAG_SOME_S);
+    let mut v = Value::Unit;
+    v.set_int(-7);
+    assert!(matches!(v, Value::Int(-7)));
+    v.set_bool(true);
+    assert!(matches!(v, Value::Bool(true)));
+    v.set_float(2.5);
+    assert!(matches!(v, Value::Float(f) if f == 2.5));
+    assert!(v.set_some_stext(&Value::ascii(b'q')));
+    assert!(equal(&v, &Value::some(Value::ascii(b'q'))));
+}
+
 #[test]
 fn builtin_signatures_parse() {
     let mut c = SigCache::default();

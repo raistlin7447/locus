@@ -572,6 +572,22 @@ fn b_join(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     Ok(Value::string(parts.join(&sep)))
 }
 
+/// n copies of x. Copies of a value without an `Rc` are plain stores, with no per-element clone call.
+fn filled(x: Value, n: usize) -> Vec<Value> {
+    if x.holds_rc() {
+        return vec![x; n];
+    }
+    let mut v: Vec<Value> = Vec::with_capacity(n);
+    let p = v.as_mut_ptr();
+    for i in 0..n {
+        // SAFETY: i < capacity, and a value without an Rc may be copied bitwise.
+        unsafe { std::ptr::copy_nonoverlapping(&x, p.add(i), 1) };
+    }
+    // SAFETY: the first n elements were just written.
+    unsafe { v.set_len(n) };
+    v
+}
+
 fn b_repeat(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     let n = arg_int(vm, "repeat", &a[1])?;
     if n < 0 {
@@ -580,7 +596,7 @@ fn b_repeat(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     if a[0].is_text() {
         return Ok(Value::string(a[0].str().repeat(n as usize)));
     }
-    Ok(Value::list(vec![std::mem::take(&mut a[0]); n as usize]))
+    Ok(Value::list(filled(std::mem::take(&mut a[0]), n as usize)))
 }
 
 fn b_from_char_code(vm: &mut Vm, a: &mut [Value]) -> R<Value> {

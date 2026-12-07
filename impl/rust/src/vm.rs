@@ -116,6 +116,10 @@ fn div_slow(x: i64, y: i64) -> R<i64> {
 /// The remainder of floor division: it has the sign of y.
 #[inline]
 fn mod_int(x: i64, y: i64) -> R<i64> {
+    if (x as u64 | (y as u64).wrapping_sub(1)) < 1 << 32 {
+        // 0 <= x and 1 <= y, both below 2^32: a 32-bit divide is quicker.
+        return Ok((x as u32 % y as u32) as i64);
+    }
     if y > 0 && x >= 0 {
         return Ok(x % y);
     }
@@ -525,9 +529,9 @@ impl<'p> Vm<'p> {
             ip += 1;
             match op {
                 Op::Const { dst, k } => r!(dst).set(unsafe { proto.consts.get_unchecked(k as usize) }.clone()),
-                Op::IntK { dst, v } => r!(dst).set(Value::Int(v as i64)),
+                Op::IntK { dst, v } => r!(dst).set_int(v as i64),
                 Op::Unit { dst } => r!(dst).set(Value::Unit),
-                Op::Bool { dst, v } => r!(dst).set(Value::Bool(v)),
+                Op::Bool { dst, v } => r!(dst).set_bool(v),
                 Op::Move { dst, src } => {
                     let v = get!(src);
                     r!(dst).set(v);
@@ -558,65 +562,70 @@ impl<'p> Vm<'p> {
                     r!(dst).set(Value::Func(Rc::new(Closure { proto: p, caps })));
                 }
                 Op::Some { dst, x } => {
+                    let src: *const Value = r!(x);
+                    // SAFETY: src points at a register, which set_some_stext only reads.
+                    if r!(dst).set_some_stext(unsafe { &*src }) {
+                        continue; // a short Text holds no Rc, so a TAKE source needs no clearing
+                    }
                     let v = get!(x);
                     r!(dst).set(Value::some(v));
                 }
 
                 Op::AddI { dst, a, b } => {
                     let v = tri!(add_int(int!(a), int!(b)));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::SubI { dst, a, b } => {
                     let v = tri!(sub_int(int!(a), int!(b)));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::MulI { dst, a, b } => {
                     let v = tri!(mul_int(int!(a), int!(b)));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::DivI { dst, a, b } => {
                     let v = tri!(div_int(int!(a), int!(b)));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::ModI { dst, a, b } => {
                     let v = tri!(mod_int(int!(a), int!(b)));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::AddIK { dst, a, k } => {
                     let v = tri!(add_int(int!(a), k as i64));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::SubIK { dst, a, k } => {
                     let v = tri!(sub_int(int!(a), k as i64));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::MulIK { dst, a, k } => {
                     let v = tri!(mul_int(int!(a), k as i64));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::DivIK { dst, a, k } => {
                     let v = tri!(div_int(int!(a), k as i64));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::ModIK { dst, a, k } => {
                     let v = tri!(mod_int(int!(a), k as i64));
-                    r!(dst).set(Value::Int(v));
+                    r!(dst).set_int(v);
                 }
                 Op::ArithF { op, dst, a, b } => {
                     let v = arith_f(op, float!(a), float!(b));
-                    r!(dst).set(Value::Float(v));
+                    r!(dst).set_float(v);
                 }
                 Op::CmpI { op, dst, a, b } => {
                     let v = holds_i(op, int!(a), int!(b));
-                    r!(dst).set(Value::Bool(v));
+                    r!(dst).set_bool(v);
                 }
                 Op::CmpF { op, dst, a, b } => {
                     let v = holds_f(op, float!(a), float!(b));
-                    r!(dst).set(Value::Bool(v));
+                    r!(dst).set_bool(v);
                 }
                 Op::EqT { neg, dst, a, b } => {
-                    let v = equal(r!(a), r!(b)) != neg;
-                    r!(dst).set(Value::Bool(v));
+                    let v = text_eq(r!(a), r!(b)) != neg;
+                    r!(dst).set_bool(v);
                 }
                 Op::ConcatT { dst, a, b } => {
                     let v = concat_text(r!(a), r!(b));
@@ -650,7 +659,7 @@ impl<'p> Vm<'p> {
                             fail!("E-RT-TYPE", "`not` needs a Bool, got {}", s)
                         }
                     };
-                    r!(dst).set(Value::Bool(v));
+                    r!(dst).set_bool(v);
                 }
 
                 Op::Jmp { t } => ip = t as usize,
@@ -690,7 +699,7 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::JmpEqT { neg, a, b, t } => {
-                    if equal(r!(a), r!(b)) == neg {
+                    if text_eq(r!(a), r!(b)) == neg {
                         ip = t as usize;
                     }
                 }
@@ -725,7 +734,7 @@ impl<'p> Vm<'p> {
                 }
                 Op::TestTag { dst, r, tag } => {
                     let v = r!(r).tag() == Some(tag);
-                    r!(dst).set(Value::Bool(v));
+                    r!(dst).set_bool(v);
                 }
                 Op::TextPat { r, pat, t } => {
                     let tp = &proto.text_pats[pat as usize];
@@ -757,11 +766,11 @@ impl<'p> Vm<'p> {
                     let v = match n {
                         0 => Value::Tag(ctor),
                         1 if ctor == SOME_ID => Value::some(std::mem::take(r!(start))),
-                        1 => Value::Data(Rc::new(DataObj::one(ctor, std::mem::take(r!(start))))),
+                        1 => Value::rec1(ctor, std::mem::take(r!(start))),
                         2 => {
                             let a = std::mem::take(r!(start));
                             let b = std::mem::take(r!(start + 1));
-                            Value::Data(Rc::new(DataObj::two(ctor, a, b)))
+                            Value::rec2(ctor, a, b)
                         }
                         _ => {
                             let fs = (start..start + n).map(|i| std::mem::take(r!(i))).collect();
@@ -781,10 +790,25 @@ impl<'p> Vm<'p> {
                     r!(dst).set(Value::range(l, h));
                 }
                 Op::FieldAt { dst, x, i } => {
+                    // Its own write: merged with the arms below, the Int is built in a stack temporary
+                    // by two narrow stores and reloaded whole, which stalls store forwarding.
+                    match *r!(x) {
+                        Value::Rec2(_, a, b) => {
+                            r!(dst).set_int(if i == 0 { a } else { b } as i64);
+                            continue;
+                        }
+                        Value::SomeI(n) | Value::Rec1(_, n) => {
+                            r!(dst).set_int(n);
+                            continue;
+                        }
+                        Value::SomeS(t) => {
+                            r!(dst).set(Value::SText(t));
+                            continue;
+                        }
+                        _ => {}
+                    }
                     let v = match &*r!(x) {
                         Value::Data(d) => d.fields()[i as usize].clone(),
-                        Value::SomeI(n) => Value::Int(*n),
-                        Value::SomeS(t) => Value::SText(*t),
                         v => {
                             let s = self.show(v);
                             fail!("E-RT-FIELD", "{} has no field {}", s, i)
@@ -811,22 +835,8 @@ impl<'p> Vm<'p> {
                     r!(dst).set(v);
                 }
                 Op::With { dst, x, spec } => {
-                    let w = &proto.withs[spec as usize];
-                    let mut rec = match &*r!(x) {
-                        Value::Data(d) if prog.ctors[d.ctor as usize].is_record => (**d).clone(),
-                        v => {
-                            let s = self.show(v);
-                            fail!("E-RT-TYPE", "`with` needs a record, got {}", s)
-                        }
-                    };
-                    for (k, name) in w.fields.iter().enumerate() {
-                        let Some(fi2) = prog.field_index(rec.ctor, name) else {
-                            let cn = prog.ctors[rec.ctor as usize].name.clone();
-                            fail!("E-RT-FIELD", "{} has no field {}", cn, name)
-                        };
-                        rec.fields_mut()[fi2] = std::mem::take(r!(w.start + k as u32));
-                    }
-                    r!(dst).set(Value::Data(Rc::new(rec)));
+                    let v = tri!(self.with_op(regs, &proto.withs[spec as usize], x));
+                    r!(dst).set(v);
                 }
                 Op::Try { dst, x, ret, t } => {
                     let xv = &*r!(x);
@@ -975,7 +985,7 @@ impl<'p> Vm<'p> {
                     if !ok {
                         self.last_test_eq = format!("left:  {}\nright: {}", self.show(r!(a)), self.show(r!(b)));
                     }
-                    r!(dst).set(Value::Bool(ok));
+                    r!(dst).set_bool(ok);
                 }
                 Op::CheckInts { a, b } => {
                     if !matches!(*r!(a), Value::Int(_)) || !matches!(*r!(b), Value::Int(_)) {
@@ -990,7 +1000,7 @@ impl<'p> Vm<'p> {
                 }
                 Op::RangeNext { c, end, top, exit } => {
                     let n = int!(c) + 1;
-                    r!(c).set(Value::Int(n));
+                    r!(c).set_int(n);
                     ip = if n < int!(end) { top } else { exit } as usize;
                 }
                 Op::ListStep { src, idx, x, top, exit } => {
@@ -999,7 +1009,7 @@ impl<'p> Vm<'p> {
                         if let Some(v) = l.get(i as usize) {
                             let v = v.clone();
                             r!(x).set(v);
-                            r!(idx).set(Value::Int(i + 1));
+                            r!(idx).set_int(i + 1);
                             ip = top as usize;
                         } else {
                             ip = exit as usize;
@@ -1022,9 +1032,9 @@ impl<'p> Vm<'p> {
                             (Value::text(c.encode_utf8(&mut buf)), c.len_utf8())
                         };
                         r!(x).set(v);
-                        r!(idx).set(Value::Int((off + w) as i64));
+                        r!(idx).set_int((off + w) as i64);
                         let n = int!(idx + 1);
-                        r!(idx + 1).set(Value::Int(n + 1));
+                        r!(idx + 1).set_int(n + 1);
                         ip = top as usize;
                     } else {
                         ip = exit as usize;
@@ -1054,14 +1064,17 @@ impl<'p> Vm<'p> {
                         fail!("E-RT-TYPE", "cannot iterate over {} as a List", s)
                     };
                     if let Some(v) = l.get(i as usize) {
-                        let Value::Data(d) = v else {
-                            let s = self.show(v);
-                            fail!("E-RT-FOR-PATTERN", "element {} does not match the `for` pattern", s)
+                        let (p, q) = match v {
+                            Value::Data(d) => (d.fields()[0].clone(), d.fields()[1].clone()),
+                            Value::Rec2(_, x, y) => (Value::Int(*x as i64), Value::Int(*y as i64)),
+                            v => {
+                                let s = self.show(v);
+                                fail!("E-RT-FOR-PATTERN", "element {} does not match the `for` pattern", s)
+                            }
                         };
-                        let (p, q) = (d.fields()[0].clone(), d.fields()[1].clone());
                         r!(a).set(p);
                         r!(a + 1).set(q);
-                        r!(idx).set(Value::Int(i + 1));
+                        r!(idx).set_int(i + 1);
                         ip = top as usize;
                     } else {
                         ip = exit as usize;
@@ -1125,7 +1138,7 @@ impl<'p> Vm<'p> {
                         } else {
                             r!(a).set(x);
                         }
-                        r!(idx).set(Value::Int(i as i64 + 1));
+                        r!(idx).set_int(i as i64 + 1);
                         ip = top as usize;
                     } else {
                         ip = exit as usize;
@@ -1186,6 +1199,33 @@ impl<'p> Vm<'p> {
         ))
     }
 
+    /// `x with { ... }`, out of line: the dispatch loop keeps more of its state in registers.
+    #[inline(never)]
+    fn with_op(&self, regs: *mut Value, w: &WithSpec, x: Reg) -> R<Value> {
+        // SAFETY: regs points at the frame's registers, and x and the WithSpec's are below nregs.
+        let r = |i: Reg| unsafe { &mut *regs.add((i & !TAKE) as usize) };
+        let prog = self.prog;
+        let x = &*r(x);
+        let ctor = match x.tag() {
+            Some(c)
+                if matches!(x, Value::Data(_) | Value::Rec2(..) | Value::Rec1(..))
+                    && prog.ctors[c as usize].is_record =>
+            {
+                c
+            }
+            _ => return Err(rt("E-RT-TYPE", format!("`with` needs a record, got {}", self.show(x)))),
+        };
+        let mut fields = x.with_fields(|fs| fs.to_vec());
+        for (k, name) in w.fields.iter().enumerate() {
+            let Some(fi) = prog.field_index(ctor, name) else {
+                let cn = &prog.ctors[ctor as usize].name;
+                return Err(rt("E-RT-FIELD", format!("{cn} has no field {name}")));
+            };
+            fields[fi] = std::mem::take(r(w.start + k as u32));
+        }
+        Ok(Value::data(ctor, fields))
+    }
+
     fn get_field(&self, x: &Value, field: u32) -> R<Value> {
         let name = &self.prog.field_names[field as usize];
         match x {
@@ -1197,6 +1237,16 @@ impl<'p> Vm<'p> {
                 Err(rt(
                     "E-RT-FIELD",
                     format!("{} has no field {name}", self.prog.ctors[d.ctor as usize].name),
+                ))
+            }
+            Value::Rec2(c, ..) | Value::Rec1(c, _) => {
+                let i = self.prog.field_pos[field as usize][*c as usize];
+                if i >= 0 {
+                    return Ok(x.field(i as usize));
+                }
+                Err(rt(
+                    "E-RT-FIELD",
+                    format!("{} has no field {name}", self.prog.ctors[*c as usize].name),
                 ))
             }
             Value::SomeI(_) | Value::SomeS(_) => {

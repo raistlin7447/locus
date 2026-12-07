@@ -203,6 +203,10 @@ func (c *compiler) errAt(pos Pos, owner, code, fix, format string, args ...any) 
 func (c *compiler) addCtor(typeName, name string, fields []string, isRecord bool, siblings []string) *CtorInfo {
 	ci := &CtorInfo{ID: len(c.prog.CtorList), Type: typeName, Name: name, Fields: fields, IsRecord: isRecord,
 		Siblings: siblings}
+	ci.initPacked()
+	if std := stdCtors[name]; std != nil && std.ID == ci.ID {
+		ci.packed = std.packed // builtins build these too: one header, so equal values look alike
+	}
 	c.prog.CtorList = append(c.prog.CtorList, ci)
 	c.prog.Ctors[name] = ci
 	return ci

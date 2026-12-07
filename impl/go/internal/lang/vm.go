@@ -399,10 +399,16 @@ func (vm *VM) run(stopAt int) Value {
 			if ci.FieldTypes != nil {
 				checkFields(ci, vm.stack[vm.sp-n:vm.sp])
 			}
-			d := newData(ci, n)
-			copy(d.fields(), vm.stack[vm.sp-n:vm.sp])
+			if n == 2 {
+				if v, ok := ci.pack2(vm.stack[vm.sp-2], vm.stack[vm.sp-1]); ok {
+					vm.sp--
+					vm.stack[vm.sp-1] = v
+					break
+				}
+			}
+			v := makeData(ci, vm.stack[vm.sp-n:vm.sp])
 			vm.sp -= n
-			vm.push(dataVal(d))
+			vm.push(v)
 		case OpJmpT:
 			vm.sp--
 			c := vm.stack[vm.sp]
@@ -423,9 +429,22 @@ func (vm *VM) run(stopAt int) Value {
 				panic(rtErr(fr.proto.Consts[in.D].S(), "%s", fr.proto.Consts[in.C].S()))
 			}
 		case OpFieldStore:
-			vm.stack[base+int(in.C)] = share(vm.stack[base+int(in.A)].field(int(in.B)))
+			x := vm.stack[base+int(in.A)]
+			switch h := (*hdr)(x.p); {
+			case h.packed == 2 && uint64(x.N) < someStep:
+				vm.stack[base+int(in.C)] = Int(x.N>>(packBits*(1-in.B))&packMask - packOff)
+			case h.someOf == 0 && uint64(x.N) >= someStep: // a Some packed into its value's object
+				vm.stack[base+int(in.C)] = share(Value{p: x.p, N: x.N - someStep})
+			default:
+				vm.stack[base+int(in.C)] = share(x.field(int(in.B)))
+			}
 		case OpFieldLL:
-			vm.push(share(vm.stack[base+int(in.A)].field(int(in.B))))
+			x := vm.stack[base+int(in.A)]
+			if (*hdr)(x.p).packed == 2 && uint64(x.N) < someStep {
+				vm.push(Int(x.N>>(packBits*(1-in.B))&packMask - packOff))
+				break
+			}
+			vm.push(share(x.field(int(in.B))))
 		case OpListNext:
 			l := vm.stack[base+int(in.A)].L()
 			ix := &vm.stack[base+int(in.A)+1]
@@ -843,8 +862,7 @@ func (vm *VM) cold(in Instr, fr *frame, base int) (jump int) {
 			panic(rtErr("E-RT-TYPE", "`with` needs a record, got %s", Show(rec)))
 		}
 		ci := rec.ctor()
-		nd := newData(ci, rec.nfields())
-		nf := nd.fields()
+		nf := make([]Value, rec.nfields())
 		for i := range nf {
 			nf[i] = share(rec.field(i))
 		}
@@ -859,7 +877,7 @@ func (vm *VM) cold(in Instr, fr *frame, base int) (jump int) {
 		if ci.FieldTypes != nil {
 			checkFields(ci, nf)
 		}
-		vm.stack[vm.sp-1] = dataVal(nd)
+		vm.stack[vm.sp-1] = makeData(ci, nf)
 	case OpIndex:
 		idx := vm.popv()
 		vm.stack[vm.sp-1] = share(index(vm.stack[vm.sp-1], idx))
@@ -1361,10 +1379,10 @@ func divSlow(x, y int64) int64 {
 
 // modInt is the remainder of floor division: it has the sign of y.
 func modInt(x, y int64) int64 {
-	if y <= 0 || x < 0 {
-		return modSlow(x, y)
+	if uint64(x)|uint64(y-1) < 1<<32 { // 0 <= x and 1 <= y, both below 2^32: a 32-bit divide is quicker
+		return int64(uint32(x) % uint32(y))
 	}
-	return x % y
+	return modSlow(x, y)
 }
 
 //go:noinline
@@ -1374,6 +1392,9 @@ func modSlow(x, y int64) int64 {
 	}
 	if y == -1 {
 		return 0
+	}
+	if x >= 0 && y > 0 {
+		return x % y
 	}
 	m := x % y
 	if m != 0 && ((m < 0) != (y < 0)) {

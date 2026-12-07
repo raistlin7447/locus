@@ -390,6 +390,61 @@ the one using `empty_map([])` and many-start `bfs` 2.2 MB (0.36 ms). What remain
 (`bfs` results and the adjacency map). Pre-faulting the heap while compiling was not done: it would
 move the cost into the whole run, which Rust already wins by start-up alone.
 
+### Records without objects (AoC days 3 and 4, both implementations)
+
+Day 3 part 2 probes a Set with a fresh `Point(r, c)` 426,000 times, and day 4 part 2 runs a 541,000-step
+loop over `Pair(i, c)`s that fills a slot table with `Some(c)`. Both ran the same algorithm as Claude's
+Rust 20x and 70x slower. Profiles put day 3's time in building the record (an allocation each) and
+hashing it (Go: a Go map keyed by a struct holding a string), and day 4's in dispatch and value moves.
+The changes, the same in both implementations:
+
+- **Small all-Int constructors are stored in the value.** A constructor other than `Some` with two
+  Int fields, or one, keeps them in the 16-byte value instead of an object, as `Some` already did:
+  - Go: the value points at a header shared by all of the constructor's packed values (`hdr.packed`,
+    made with the `CtorInfo`) and keeps the fields in `N`: two fields of -2^27 to 2^27 - 1, as
+    `(a + 2^27) << 28 | (b + 2^27)`, or one field of -2^55 to 2^55 - 1. `N` stays below the `someStep`
+    bit, so a `Some` still packs around it, and the packing keeps the fields' order, so equal headers
+    compare by `N` alone. The builtin constructors (`Ok`, `Err`, `Pair`) that the compiler registers
+    again per program share the builtins' header, so a `Pair` from `enumerate` and one from `Pair(a, b)`
+    look alike.
+  - Rust: two new variants, `Rec2(ctor, i32, i32)` and `Rec1(ctor, i64)`, among those that own no `Rc`.
+  - Every constructor path (the `DATA` instruction, `with`, and the builtins' `pair`/`mkData` in Go,
+    `Value::pair`/`Value::data` in Rust) packs when
+    the fields allow, so equal values have one representation; outside the value code, fields are
+    read only through `field`/`nfields` (Go) or `field`/`with_fields` (Rust).
+  - Set and Map keys: Go's key index gives the first packed constructor it meets an `intTable` keyed by
+    `N` (the one Int keys use), so a `Point` probe is a multiply and usually one cache line; Rust hashes
+    `Rec2` as one word.
+  Values outside the ranges get an object as before, so nothing changes for a program.
+  `pass/small_records.loc` checks equality, keys, order, `with` and display on both sides of each limit.
+  Day 3 part 2: Go 57 to 40 ms from this alone.
+- **Field reads of packed values in place.** Go's `FIELD_LL` and `FIELD_STORE` decode a packed record
+  and unwrap a `Some` packed into its value's object without calling `field` (Go does not inline it):
+  day 3 part 2 40 to 36 ms.
+- **Rust writes whole values.** A handler that builds an Int as a tag byte and a payload word, followed
+  by one that copies the register as 16 bytes, stalls the CPU's store forwarding (a load cannot take its
+  bytes from two stores; about 12 cycles). `Value` is now `repr(u8)`, so the VM writes Int, Float and
+  Bool results, and `Some` of a short Text (an SText's bytes with another tag), as one 16-byte store
+  (`set_words`). `FieldAt` writes a packed field on its own path rather than through the merged arms,
+  which built the Int in a stack temporary the same way: with `Rec2` and the old `FieldAt`, day 3 was no
+  faster than with an `Rc` per `Point`. Day 4 part 2 12.6 to 11.2 ms.
+- **Short Text equality in two words** (Rust): an SText's bytes past its length are zero, so two are
+  equal when their 15 bytes are, two overlapping 8-byte compares; the slice compare called `memcmp`.
+  `JmpEqT`/`EqT` use it without the general `equal`. Day 3 part 1 0.85 to 0.72 ms.
+- **`%` by a 32-bit divide** when both operands are in 0..2^32 (both): day 4 part 2's `i % period` is
+  one divide per step, and a 64-bit one costs more. **`repeat` fills by bulk copies** (Go: doubling
+  `copy`, one write-barrier check per copy instead of per element; Rust: plain stores for a value without
+  an `Rc` instead of a clone call each).
+
+Results (release, warm median of `--repeat 40`): day 3 part 2 Go 57 to 36 ms, Rust 51 to 36 ms; day 4
+part 2 Go 10.4 to 9.5 ms, Rust 12.6 to 11.1 ms; no other part slower by more than noise. What is left on
+both days is dispatch: day 3's pair loop is 12 instructions per pair at 2.5 ns each, and day 4's is 6
+per step. Fewer, larger instructions (or the native tier) are the next lever, not value layout.
+
+Notes for the next change to the dispatch loops: in Go, any edit to `run` moves the other handlers'
+code, and day 3 part 1 moved by 5% with handlers it does not run; in Rust, adding cases to `run` changed
+which decoded operands stay in registers. Time every part of every day after such an edit.
+
 ## Rust implementation
 
 `impl/rust/` is a second implementation of the whole language: front end, checker, bytecode VM,
@@ -428,9 +483,10 @@ quickly; Rust is where the native tier will go (below). No dependencies: the sta
   The price is that a stale reference costs a copy, so instructions *move* values out of temporaries:
   an operand register with the `TAKE` bit set is a temporary that dies with that use. Loop sources and
   match scrutinees that could hold a collection are cleared when the loop or match ends.
-- **16-byte values.** `Value` is an enum: Unit, Bool, Int, Float, Text of up to 14 bytes, constructors
-  without fields, builtins, and `Some` of an Int or short Text are stored inline (no allocation; the
-  last is Go's packed `Some`, chosen for AoC day 4's slot tables); Text, collections, ranges, records and
+- **16-byte values.** `Value` is a `repr(u8)` enum: Unit, Bool, Int, Float, Text of up to 14 bytes,
+  constructors without fields, builtins, `Some` of an Int or short Text, and constructors of one or two
+  small Ints (`Rec1`, `Rec2`; see "Records without objects") are stored inline (no allocation; the
+  `Some`s are Go's packed `Some`, chosen for AoC day 4's slot tables); Text, collections, ranges, records and
   closures are `Rc`s. The variants that own nothing come first, so one tag comparison decides whether a
   register write needs a drop and whether a copy needs a reference count. Rust otherwise calls the
   enum's out-of-line drop glue on every register write; skipping it (with `panic = "abort"`, which

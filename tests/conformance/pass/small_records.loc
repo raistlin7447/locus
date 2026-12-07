@@ -1,0 +1,99 @@
+// Constructors of one or two small Ints are stored without an object (DESIGN.md, "Records without
+// objects"); values on either side of each implementation's size limit must behave alike.
+
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+type Move = union
+  Step(dx: Int, dy: Int)
+  Jump(dx: Int, dy: Int)
+  Turn(Int)
+  Stop
+end Move
+
+type Spot = record
+  at: Point
+  weight: Float
+end Spot
+
+// Ints around 2^27 (Go packs two fields below it), 2^31 (Rust), 2^55 (Go, one field) and the extremes.
+const edges = [0, 1, -1, 134_217_727, 134_217_728, -134_217_728, -134_217_729, 2_147_483_647, 2_147_483_648,
+  -2_147_483_648, -2_147_483_649, 36_028_797_018_963_967, 36_028_797_018_963_968, -36_028_797_018_963_968,
+  -36_028_797_018_963_969, 9_223_372_036_854_775_807, -9_223_372_036_854_775_807]
+
+def points() -> List[Point]
+body
+  edges.map(fn(e) => Point(e, -e))
+end points
+
+def sum_fields(ps: List[Point]) -> Int
+body
+  var total = 0
+  for p in ps do
+    match p
+      Point(x, y) -> do total += x - y + 1 end do
+    end match
+  end for
+  total
+end sum_fields
+
+test fields_and_display
+  let ps = points()
+  ps.map(_.x) == edges and ps.map(_.y) == edges.map(-_) and sum_fields([Point(3, -4), Point(-2, 2)]) == 5
+    and show(Point(134_217_728, -1)) == "Point { x: 134217728, y: -1 }"
+    and show(Point(-134_217_728, 2_147_483_648)) == "Point { x: -134217728, y: 2147483648 }"
+    and show(Turn(-36_028_797_018_963_969)) == "Turn(-36028797018963969)"
+end fields_and_display
+
+test equality_across_the_limits
+  let ps = points()
+  ps == edges.map(fn(e) => Point(e, -e)) and ps.all(fn(p) => p == Point(p.x, p.y))
+    and Point(134_217_727, 0) != Point(134_217_728, 0) and Point(0, -134_217_728) != Point(0, -134_217_729)
+    and Point(2_147_483_647, 1) != Point(2_147_483_648, 1) and Turn(36_028_797_018_963_967) != Turn(36_028_797_018_963_968)
+    and Step(1, 2) != Jump(1, 2) and Step(1, 2) == Step(1, 2) and Turn(5) == Turn(5) and Turn(5) != Stop
+    and Some(Point(1, 2)) == Some(Point(1, 2)) and Some(Point(1, 2)) != Some(Point(2, 1))
+    and Some(Some(Point(-1, 5))) == Some(Some(Point(-1, 5))) and Ok(3) == Ok(3) and Ok(3) != Ok(4)
+end equality_across_the_limits
+
+test set_and_map_keys
+  let ps = points()
+  var seen = set_of(ps)
+  let small = Point(1, -1)
+  let big = Point(2_147_483_648, -2_147_483_648)
+  seen.remove(small)
+  seen.remove(big)
+  let back = seen.contains(small) or seen.contains(big)
+  seen.add(big)
+  let index = map_of(ps.enumerate().map(fn(p) => pair(p.second, p.first)))
+  set_of(ps).length() == edges.length() and ps.all(fn(p) => set_of(ps).contains(Point(p.x, p.y)))
+    and not set_of(ps).contains(Point(2, -2)) and not back and seen.contains(big) and not seen.contains(small)
+    and seen.length() == edges.length() - 1
+    and ps.enumerate().all(fn(q) => index[Point(q.second.x, q.second.y)] == q.first)
+    and set_of([Step(1, 2), Jump(1, 2), Turn(1), Step(1, 2), Stop, Turn(36_028_797_018_963_968)]).length() == 5
+    and set_of([Jump(1, 2), Step(1, 2)]).contains(Step(1, 2)) and set_of([Jump(1, 2)]).contains(Jump(1, 2))
+    and not set_of([Jump(1, 2)]).contains(Step(1, 2))
+    and set_of([Some(Point(1, 2)), None]).contains(Some(Point(1, 2)))
+    and set_of([Ok(1), Err("x"), Ok(1)]).length() == 2
+end set_and_map_keys
+
+test order_is_lexicographic
+  let ps = points()
+  sort(ps).map(_.x) == sort(edges) and sort([Point(1, 5), Point(1, -5), Point(-1, 9)]) == [Point(-1, 9), Point(1, -5), Point(1, 5)]
+    and Point(134_217_727, 0) < Point(134_217_728, -9) and Point(-134_217_729, 0) < Point(-134_217_728, 0)
+    and Point(0, 2_147_483_647) < Point(0, 2_147_483_648) and min(ps).x == -9_223_372_036_854_775_807
+    and sort([Turn(2), Turn(-36_028_797_018_963_969), Turn(36_028_797_018_963_968)])
+      == [Turn(-36_028_797_018_963_969), Turn(2), Turn(36_028_797_018_963_968)]
+end order_is_lexicographic
+
+test with_and_pairs
+  let p = Point(1, 2)
+  let far = p with { x: 2_147_483_648 }
+  let near = far with { x: 1 }
+  let spot = Spot { at: p, weight: 0.5 }
+  far == Point(2_147_483_648, 2) and near == p and set_of([p]).contains(near) and (spot with { weight: 1.5 }).at == p
+    and enumerate([10, 20]) == [Pair(0, 10), Pair(1, 20)] and set_of(enumerate([10, 20])).contains(pair(1, 20))
+    and [1, 2, 3].pairs().map(fn(q) => q.first * 10 + q.second) == [12, 13, 23]
+    and zip([1, 2], [3, 4]) == [pair(1, 3), Pair(2, 4)] and pair(1, 2).second == 2
+end with_and_pairs

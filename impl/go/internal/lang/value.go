@@ -49,6 +49,7 @@ type hdr struct {
 	builtin bool  // functions: a *Builtin rather than a *Closure
 	someOf  Kind  // someScalar headers: 1 + the kind of the Unit, Bool, Int or Float inside the Some
 	nf      uint8 // data objects: the number of fields stored inline after the object, or bigData
+	packed  uint8 // packed constructor headers: the number of Int fields kept in N (see packData)
 }
 
 var (
@@ -261,15 +262,35 @@ func keepLive(xs []Value, h *holes) []Value {
 }
 
 // keyIndex maps a key to its position in a Map's or Set's slice. Int keys, the common case, live in
-// an intTable, which hashes a word instead of hkey's string-bearing struct.
+// an intTable, which hashes a word instead of hkey's string-bearing struct; so do the packed values of
+// one constructor (the first one added), keyed by their N.
 type keyIndex struct {
 	ints  intTable
+	pk    unsafe.Pointer // the packed header whose values live in packs
+	packs intTable
 	other map[hkey]int
 }
 
-func (x *keyIndex) get(v Value) (int, bool) {
+// table is the intTable that holds v and v's key in it, or nil for other. With put, a packed v claims
+// packs if no constructor has.
+func (x *keyIndex) table(v Value, put bool) (*intTable, int64) {
 	if v.IsInt() {
-		return x.ints.get(v.N)
+		return &x.ints, v.N
+	}
+	if v.isPacked() {
+		if x.pk == nil && put {
+			x.pk = v.p
+		}
+		if v.p == x.pk {
+			return &x.packs, v.N
+		}
+	}
+	return nil, 0
+}
+
+func (x *keyIndex) get(v Value) (int, bool) {
+	if t, k := x.table(v, false); t != nil {
+		return t.get(k)
 	}
 	i, ok := x.other[keyOf(v)]
 	return i, ok
@@ -277,8 +298,8 @@ func (x *keyIndex) get(v Value) (int, bool) {
 
 // getOrPut returns v's position if present; otherwise it records v at position at and reports false.
 func (x *keyIndex) getOrPut(v Value, at int) (int, bool) {
-	if v.IsInt() {
-		return x.ints.getOrPut(v.N, at)
+	if t, k := x.table(v, true); t != nil {
+		return t.getOrPut(k, at)
 	}
 	if x.other == nil {
 		x.other = map[hkey]int{}
@@ -292,8 +313,8 @@ func (x *keyIndex) getOrPut(v Value, at int) (int, bool) {
 }
 
 func (x *keyIndex) put(v Value, i int) {
-	if v.IsInt() {
-		x.ints.put(v.N, i)
+	if t, k := x.table(v, true); t != nil {
+		t.put(k, i)
 		return
 	}
 	if x.other == nil {
@@ -303,15 +324,15 @@ func (x *keyIndex) put(v Value, i int) {
 }
 
 func (x *keyIndex) del(v Value) {
-	if v.IsInt() {
-		x.ints.del(v.N)
+	if t, k := x.table(v, false); t != nil {
+		t.del(k)
 		return
 	}
 	delete(x.other, keyOf(v))
 }
 
 func (x *keyIndex) clone() keyIndex {
-	return keyIndex{ints: x.ints.clone(), other: maps.Clone(x.other)}
+	return keyIndex{ints: x.ints.clone(), pk: x.pk, packs: x.packs.clone(), other: maps.Clone(x.other)}
 }
 
 type HeapObj struct {
@@ -394,6 +415,80 @@ type CtorInfo struct {
 	Siblings []string // all constructors of the union, for exhaustiveness
 	// FieldTypes are the fields' annotated scalar types, checked whenever a value is built (nil: none).
 	FieldTypes []sType
+	// packed is the shared header of this constructor's values that keep their fields in N, or nil.
+	packed *DataObj
+}
+
+// Constructor values with one or two small Int fields need no object (AoC day 3 probes a Set with a
+// fresh `Point(r, c)` millions of times). Such a value points at its constructor's packed header and
+// keeps the fields in N, below someStep, so a Some can still be packed around it:
+//   - one field a, with -2^55 <= a < 2^55: N = a + 2^55;
+//   - two fields a, b, each in -2^27 <= x < 2^27: N = (a + 2^27) << 28 | (b + 2^27).
+//
+// Every constructor path packs when the fields allow it, so equal values look alike and one record
+// type's Set keys hash as a word (keyIndex). Other code reads fields only through field and nfields.
+const (
+	packBits = 28
+	packOff  = 1 << (packBits - 1)
+	packMask = 1<<packBits - 1
+	pack1Off = 1 << 55
+)
+
+// initPacked gives ci a packed header if its values can have one. Some has its own packing.
+func (ci *CtorInfo) initPacked() {
+	if n := len(ci.Fields); (n == 1 || n == 2) && ci.ID != someID {
+		ci.packed = &DataObj{hdr{kind: KData, packed: uint8(n)}, ci}
+	}
+}
+
+// pack1 is ci(a) without an object, when ci and a allow it.
+func (ci *CtorInfo) pack1(a Value) (Value, bool) {
+	if ci.packed != nil && a.IsInt() && uint64(a.N+pack1Off) < someStep {
+		return Value{p: unsafe.Pointer(ci.packed), N: a.N + pack1Off}, true
+	}
+	return Value{}, false
+}
+
+// pack2 is ci(a, b) without an object, when ci, a and b allow it.
+func (ci *CtorInfo) pack2(a, b Value) (Value, bool) {
+	if ci.packed != nil && a.IsInt() && b.IsInt() && uint64(a.N+packOff) <= packMask &&
+		uint64(b.N+packOff) <= packMask {
+		return Value{p: unsafe.Pointer(ci.packed), N: (a.N+packOff)<<packBits | (b.N + packOff)}, true
+	}
+	return Value{}, false
+}
+
+// makeData is ci(fields...), packed when it can be. The caller has checked the field types.
+func makeData(ci *CtorInfo, fields []Value) Value {
+	switch len(fields) {
+	case 1:
+		if v, ok := ci.pack1(fields[0]); ok {
+			return v
+		}
+	case 2:
+		if v, ok := ci.pack2(fields[0], fields[1]); ok {
+			return v
+		}
+	}
+	d := newData(ci, len(fields))
+	copy(d.fields(), fields)
+	return dataVal(d)
+}
+
+// packedField is field i of a packed value v (not wrapped in a Some).
+func packedField(v Value, n uint8, i int) Value {
+	if n == 1 {
+		return Int(v.N - pack1Off)
+	}
+	if i == 0 {
+		return Int(v.N>>packBits - packOff)
+	}
+	return Int(v.N&packMask - packOff)
+}
+
+// isPacked reports whether v is a constructor value kept in N (not wrapped in a Some).
+func (v Value) isPacked() bool {
+	return v.p != nil && (*hdr)(v.p).packed != 0 && uint64(v.N) < someStep
 }
 
 // Small lists keep their first elements in the same allocation as the ListObj (list4, list8), so a
@@ -422,6 +517,21 @@ func newListCap(n int) *ListObj {
 		return &l.ListObj
 	}
 	return &ListObj{items: make([]Value, 0, n)}
+}
+
+// fillValues sets every element of xs to x. Doubling copies are bulk moves, where a loop of stores
+// checks the GC's write barrier once per element.
+func fillValues(xs []Value, x Value) {
+	if len(xs) < 16 {
+		for i := range xs {
+			xs[i] = x
+		}
+		return
+	}
+	xs[0] = x
+	for k := 1; k < len(xs); k *= 2 {
+		copy(xs[k:], xs[:k])
+	}
 }
 
 // newListLen is a List of n Units for the caller to fill through the returned items.
@@ -472,6 +582,9 @@ func (v Value) nfields() int {
 		return 1
 	}
 	if d := v.data(); d.nf != bigData {
+		if d.packed != 0 {
+			return int(d.packed)
+		}
 		return int(d.nf)
 	}
 	return len((*dataBig)(v.p).f)
@@ -485,6 +598,9 @@ func (v Value) field(i int) Value {
 		return Value{p: v.p, N: v.N - someStep}
 	}
 	if d := v.data(); d.nf != bigData {
+		if d.packed != 0 && uint(i) < uint(d.packed) {
+			return packedField(v, d.packed, i)
+		}
 		if uint(i) >= uint(d.nf) {
 			panic("field index out of range")
 		}
@@ -906,6 +1022,9 @@ func equal(a, b Value) bool {
 		}
 		return true
 	case KData:
+		if a.p == b.p && a.isPacked() && b.isPacked() {
+			return a.N == b.N
+		}
 		if a.tag() != b.tag() {
 			return false
 		}
@@ -945,6 +1064,16 @@ func equal(a, b Value) bool {
 	return a.p == b.p
 }
 
+func cmpInt(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
 // compare orders values of the same kind; lists and records compare lexicographically.
 func compare(a, b Value) int {
 	if a.K() != b.K() {
@@ -952,13 +1081,7 @@ func compare(a, b Value) int {
 	}
 	switch a.K() {
 	case KInt, KBool:
-		switch {
-		case a.N < b.N:
-			return -1
-		case a.N > b.N:
-			return 1
-		}
-		return 0
+		return cmpInt(a.N, b.N)
 	case KFloat:
 		switch {
 		case a.F() < b.F():
@@ -980,6 +1103,9 @@ func compare(a, b Value) int {
 		}
 		return len(x) - len(y)
 	case KData:
+		if a.p == b.p && a.isPacked() && b.isPacked() { // packing keeps the fields' order
+			return cmpInt(a.N, b.N)
+		}
 		if a.tag() != b.tag() {
 			return a.tag() - b.tag()
 		}

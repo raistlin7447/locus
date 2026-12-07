@@ -20,6 +20,23 @@ pub struct SmallStr {
     buf: [u8; SMALL],
 }
 
+/// The bytes past `len` are always zero, so two SmallStrs are equal texts exactly when all 15 of their
+/// bytes are equal: two overlapping 8-byte compares, with no `memcmp` call.
+impl PartialEq for SmallStr {
+    #[inline(always)]
+    fn eq(&self, o: &SmallStr) -> bool {
+        // SAFETY: a SmallStr is 15 initialized bytes, so reads at 0..8 and 7..15 stay inside it.
+        let w = |s: &SmallStr, at: usize| unsafe {
+            std::ptr::read_unaligned((s as *const SmallStr as *const u8).add(at) as *const u64)
+        };
+        w(self, 0) == w(o, 0) && w(self, 7) == w(o, 7)
+    }
+}
+
+impl Eq for SmallStr {}
+
+const _: () = assert!(std::mem::size_of::<SmallStr>() == 1 + SMALL && SMALL + 1 == 15);
+
 pub struct TextObj {
     /// Length in code points, so `length` is O(1) and ASCII text (n == s.len()) slices by byte.
     pub n: usize,
@@ -28,7 +45,11 @@ pub struct TextObj {
 
 /// The variants that own nothing come first, so one comparison of the tag tells whether a value holds an
 /// `Rc` (see `holds_rc`): writing over or copying the others needs no drop or reference count.
+///
+/// `repr(u8)` fixes the layout: the tag is byte 0 and each variant's fields follow in order, so the VM
+/// can write an Int, Float or Bool as one 16-byte store (`set_int`).
 #[derive(Default)]
+#[repr(u8)]
 pub enum Value {
     #[default]
     Unit,
@@ -44,6 +65,12 @@ pub enum Value {
     /// `Value::some` always packs these two, so equal values have the same variant.
     SomeI(i64),
     SomeS(SmallStr),
+    /// A constructor value other than `Some` with two Int fields that fit an i32 (AoC day 3's
+    /// `Point(r, c)`, probed in a Set millions of times), or with one Int field: no object, and a Set
+    /// key hashes as two words. Every constructor path packs these (`Value::rec2`, `Value::rec1`), so
+    /// equal values have the same variant.
+    Rec2(u32, i32, i32),
+    Rec1(u32, i64),
     Text(Rc<TextObj>),
     List(Rc<Vec<Value>>),
     Map(Rc<MapObj>),
@@ -69,6 +96,8 @@ impl Value {
                 | Value::Builtin(_)
                 | Value::SomeI(_)
                 | Value::SomeS(_)
+                | Value::Rec2(..)
+                | Value::Rec1(..)
         )
     }
 
@@ -82,6 +111,57 @@ impl Value {
             // SAFETY: the old value owns nothing, so skipping its drop leaks nothing.
             unsafe { std::ptr::write(self, v) }
         }
+    }
+
+    /// Replaces the value with the one whose two 8-byte words are lo and hi, in one 16-byte store. A
+    /// handler that writes a fresh Int as a tag byte and a payload word, followed by one that copies the
+    /// register whole, stalls the CPU's store forwarding (a 16-byte load cannot take its bytes from two
+    /// stores): about 12 cycles a time on AoC day 4's loop.
+    #[inline(always)]
+    fn set_words(&mut self, lo: u64, hi: u64) {
+        if self.holds_rc() {
+            *self = Value::Unit;
+        }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: lo and hi are a valid Value without an Rc in the repr(u8) layout (the callers below),
+        // and the old value owns nothing now.
+        unsafe {
+            use std::arch::x86_64::{__m128i, _mm_set_epi64x, _mm_storeu_si128};
+            _mm_storeu_si128(self as *mut Value as *mut __m128i, _mm_set_epi64x(hi as i64, lo as i64));
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        // SAFETY: as above.
+        unsafe {
+            std::ptr::write(self as *mut Value as *mut [u64; 2], [lo, hi]);
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_int(&mut self, n: i64) {
+        self.set_words(TAG_INT as u64, n as u64);
+    }
+
+    #[inline(always)]
+    pub fn set_float(&mut self, f: f64) {
+        self.set_words(TAG_FLOAT as u64, f.to_bits());
+    }
+
+    #[inline(always)]
+    pub fn set_bool(&mut self, b: bool) {
+        self.set_words(TAG_BOOL as u64 | (b as u64) << 8, 0);
+    }
+
+    /// Replaces the value with Some(x) for a short Text x, in one 16-byte store: SomeS has SText's bytes
+    /// with another tag. False, with nothing written, when x is not a short Text.
+    #[inline(always)]
+    pub fn set_some_stext(&mut self, x: &Value) -> bool {
+        if !matches!(x, Value::SText(_)) {
+            return false;
+        }
+        // SAFETY: an SText has no padding: tag, len and buf fill its 16 bytes.
+        let [lo, hi] = unsafe { std::ptr::read(x as *const Value as *const [u64; 2]) };
+        self.set_words(lo & !0xFF | TAG_SOME_S as u64, hi);
+        true
     }
 
     #[inline(never)]
@@ -113,6 +193,12 @@ impl Clone for Value {
 }
 
 const _: () = assert!(std::mem::size_of::<Value>() == 16);
+
+/// Tags of the repr(u8) layout, in declaration order (checked by a test).
+pub const TAG_BOOL: u8 = 1;
+pub const TAG_INT: u8 = 2;
+pub const TAG_FLOAT: u8 = 3;
+pub const TAG_SOME_S: u8 = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -199,13 +285,6 @@ impl DataObj {
             Fields::Heap(v) => v,
         }
     }
-
-    pub fn fields_mut(&mut self) -> &mut [Value] {
-        match &mut self.f {
-            Fields::Inline(n, a) => &mut a[..*n as usize],
-            Fields::Heap(v) => v,
-        }
-    }
 }
 
 // ---- constructors ----
@@ -261,7 +340,34 @@ impl Value {
         if ctor == SOME_ID && fields.len() == 1 {
             return Value::some(fields.pop().unwrap());
         }
-        Value::Data(Rc::new(DataObj::new(ctor, fields)))
+        match fields.len() {
+            1 => Value::rec1(ctor, fields.pop().unwrap()),
+            2 => {
+                let b = fields.pop().unwrap();
+                Value::rec2(ctor, fields.pop().unwrap(), b)
+            }
+            _ => Value::Data(Rc::new(DataObj::new(ctor, fields))),
+        }
+    }
+
+    /// ctor(a, b) for any constructor but `Some`, packed when both fields are small Ints.
+    #[inline]
+    pub fn rec2(ctor: u32, a: Value, b: Value) -> Value {
+        if let (Value::Int(x), Value::Int(y)) = (&a, &b)
+            && let (Ok(x), Ok(y)) = (i32::try_from(*x), i32::try_from(*y))
+        {
+            return Value::Rec2(ctor, x, y);
+        }
+        Value::Data(Rc::new(DataObj::two(ctor, a, b)))
+    }
+
+    /// ctor(a) for any constructor but `Some`, packed when the field is an Int.
+    #[inline]
+    pub fn rec1(ctor: u32, a: Value) -> Value {
+        match a {
+            Value::Int(x) => Value::Rec1(ctor, x),
+            a => Value::Data(Rc::new(DataObj::one(ctor, a))),
+        }
     }
 
     #[inline]
@@ -278,7 +384,7 @@ impl Value {
     }
 
     pub fn pair(a: Value, b: Value) -> Value {
-        Value::Data(Rc::new(DataObj::two(crate::compiler::PAIR_ID, a, b)))
+        Value::rec2(crate::compiler::PAIR_ID, a, b)
     }
 
     pub fn range(lo: i64, hi: i64) -> Value {
@@ -299,7 +405,9 @@ impl Value {
             Value::Set(_) => Kind::Set,
             Value::Heap(_) => Kind::Heap,
             Value::Range(_) => Kind::Range,
-            Value::Tag(_) | Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) => Kind::Data,
+            Value::Tag(_) | Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) | Value::Rec2(..) | Value::Rec1(..) => {
+                Kind::Data
+            }
             Value::Func(_) | Value::Builtin(_) => Kind::Func,
         }
     }
@@ -347,6 +455,7 @@ impl Value {
             Value::Tag(t) => Some(*t),
             Value::Data(d) => Some(d.ctor),
             Value::SomeI(_) | Value::SomeS(_) => Some(SOME_ID),
+            Value::Rec2(c, ..) | Value::Rec1(c, _) => Some(*c),
             _ => None,
         }
     }
@@ -358,6 +467,8 @@ impl Value {
             Value::Data(d) => f(d.fields()),
             Value::SomeI(n) => f(&[Value::Int(*n)]),
             Value::SomeS(s) => f(&[Value::SText(*s)]),
+            Value::Rec2(_, a, b) => f(&[Value::Int(*a as i64), Value::Int(*b as i64)]),
+            Value::Rec1(_, a) => f(&[Value::Int(*a)]),
             _ => f(&[]),
         }
     }
@@ -369,6 +480,8 @@ impl Value {
             Value::Data(d) => d.fields()[i].clone(),
             Value::SomeI(n) => Value::Int(*n),
             Value::SomeS(s) => Value::SText(*s),
+            Value::Rec2(_, a, b) => Value::Int(if i == 0 { *a } else { *b } as i64),
+            Value::Rec1(_, a) => Value::Int(*a),
             _ => panic!("field of a value that is not data"),
         }
     }
@@ -872,7 +985,10 @@ pub fn key_hash(v: &Value) -> u64 {
             mix(h ^ s.len() as u64)
         }
         Value::Tag(t) => mix(*t as u64 + 0x7A6),
-        Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) => v.with_fields(|fs| {
+        Value::Rec2(c, a, b) => {
+            mix(((*a as u32 as u64) << 32 | *b as u32 as u64) ^ (*c as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        }
+        Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) | Value::Rec1(..) => v.with_fields(|fs| {
             let mut h = v.tag().unwrap() as u64 + 0xDA7A;
             for f in fs {
                 h = (h.rotate_left(17) ^ key_hash(f)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -912,6 +1028,7 @@ pub fn key_eq(a: &Value, b: &Value) -> bool {
             x.ctor == y.ctor && x.fields().iter().zip(y.fields()).all(|(p, q)| key_eq(p, q))
         }
         (Value::SomeI(x), Value::SomeI(y)) => x == y,
+        (Value::Rec2(c, x, y), Value::Rec2(d, p, q)) => c == d && x == p && y == q,
         (Value::List(x), Value::List(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| key_eq(p, q)),
         (Value::Set(x), Value::Set(y)) => x.len() == y.len() && x.iter().all(|i| y.has(i)),
         (Value::Map(x), Value::Map(y)) => {
@@ -923,13 +1040,23 @@ pub fn key_eq(a: &Value, b: &Value) -> bool {
 
 // ---- equality and ordering ----
 
+/// `==` on two Texts. Texts of up to SMALL bytes are always SText, so a short and a long text differ.
+#[inline(always)]
+pub fn text_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::SText(x), Value::SText(y)) => x == y,
+        (Value::Text(x), Value::Text(y)) => Rc::ptr_eq(x, y) || x.s == y.s,
+        _ => false,
+    }
+}
+
 pub fn equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Unit, Value::Unit) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Float(x), Value::Float(y)) => x == y,
-        (Value::SText(x), Value::SText(y)) => x.len == y.len && x.buf[..x.len as usize] == y.buf[..y.len as usize],
+        (Value::SText(x), Value::SText(y)) => x == y,
         (Value::Text(x), Value::Text(y)) => Rc::ptr_eq(x, y) || x.s == y.s,
         (Value::SText(_), Value::Text(_)) | (Value::Text(_), Value::SText(_)) => false,
         (Value::List(x), Value::List(y)) => {
@@ -937,7 +1064,9 @@ pub fn equal(a: &Value, b: &Value) -> bool {
         }
         (Value::Tag(x), Value::Tag(y)) => x == y,
         (Value::SomeI(x), Value::SomeI(y)) => x == y,
-        (Value::SomeS(x), Value::SomeS(y)) => x.len == y.len && x.buf[..x.len as usize] == y.buf[..y.len as usize],
+        (Value::SomeS(x), Value::SomeS(y)) => x == y,
+        (Value::Rec2(c, x, y), Value::Rec2(d, p, q)) => c == d && x == p && y == q,
+        (Value::Rec1(c, x), Value::Rec1(d, p)) => c == d && x == p,
         (Value::Data(x), Value::Data(y)) => {
             x.ctor == y.ctor && x.fields().iter().zip(y.fields()).all(|(p, q)| equal(p, q))
         }
@@ -961,6 +1090,7 @@ pub fn compare(a: &Value, b: &Value) -> Result<Ordering, String> {
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
         (Value::Unit, Value::Unit) => Ordering::Equal,
+        (Value::Rec2(c, x, y), Value::Rec2(d, p, q)) if c == d => (x, y).cmp(&(p, q)),
         _ if a.is_text() && b.is_text() => a.str().cmp(b.str()),
         (Value::List(x), Value::List(y)) => {
             for (p, q) in x.iter().zip(y.iter()) {
@@ -1068,7 +1198,7 @@ pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
             let _ = write!(sb, "{}..{}", r.0, r.1);
         }
         Value::Tag(t) => sb.push_str(&p.ctors[*t as usize].name),
-        Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) => v.with_fields(|fs| {
+        Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) | Value::Rec2(..) | Value::Rec1(..) => v.with_fields(|fs| {
             let ci = &p.ctors[v.tag().unwrap() as usize];
             sb.push_str(&ci.name);
             if ci.is_record {
