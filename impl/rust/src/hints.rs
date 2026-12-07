@@ -1,0 +1,114 @@
+//! Hints for code written with another language's habits. Each entry gives the Locus spelling as a
+//! diagnostic's fix, instead of the nearest name by edit distance.
+
+use crate::lexer::{TokKind, Token};
+
+const FOREIGN_NAMES: &[(&str, &str)] = &[
+    ("len", "use `length(x)` or `x.length()`"),
+    ("size", "use `length(x)` or `x.length()`"),
+    (
+        "append",
+        "use `push(xs, x)` (on a var) to add one element, or `xs ++ ys` to join lists",
+    ),
+    ("push_back", "use `push(xs, x)` (on a var)"),
+    (
+        "insert",
+        "use `add(s, x)` for a set, `m[k] = v` for a map, or `push(xs, x)` for a list",
+    ),
+    ("has", "use `contains(c, x)`"),
+    ("has_key", "use `contains(m, k)`"),
+    ("contains_key", "use `contains(m, k)`"),
+    ("includes", "use `contains(c, x)`"),
+    ("items", "use `entries(m)`, or loop with `for k, v in m do ... end for`"),
+    ("sorted", "use `sort(xs)` (or `sort_desc`, `sort_by`)"),
+    ("reversed", "use `reverse(xs)`"),
+    ("reduce", "use `fold(xs, init, fn(acc, x) => ...)`"),
+    ("foldl", "use `fold(xs, init, fn(acc, x) => ...)`"),
+    ("head", "use `first(xs)`"),
+    ("tail", "use `drop(xs, 1)`"),
+    ("nth", "use `xs[i]`, or `get(xs, i)` for an Option"),
+    ("concat", "join with `++`"),
+    ("strip", "use `trim(t)`"),
+    ("splitlines", "use `lines(t)`"),
+    ("split_lines", "use `lines(t)`"),
+    ("startswith", "use `starts_with(t, p)`"),
+    ("endswith", "use `ends_with(t, s)`"),
+    ("isdigit", "use `is_digit(t)`"),
+    ("to_lowercase", "use `lower(t)`"),
+    ("to_uppercase", "use `upper(t)`"),
+    (
+        "int",
+        "use `to_int(t)` for text (`parse_int` for an Option), or `floor`/`round`/`trunc` for a Float",
+    ),
+    ("float", "use `to_float(x)`"),
+    ("string", "use `str(x)`"),
+    ("to_string", "use `str(x)`"),
+    ("atoi", "use `to_int(t)`, or `parse_int(t)` for an Option"),
+    ("println", "use `print(x)` in a def that declares `effects [console]`"),
+    ("null", "there is no null: use an Option, `None` or `Some(x)`"),
+    ("nil", "there is no null: use an Option, `None` or `Some(x)`"),
+    ("undefined", "there is no null: use an Option, `None` or `Some(x)`"),
+    ("True", "write `true`"),
+    ("False", "write `false`"),
+    (
+        "lambda",
+        "a lambda is `fn(x) => ...`; for one parameter `_` also works: `xs.map(_ * 2)`",
+    ),
+    (
+        "self",
+        "there are no methods: `a.f(b)` means `f(a, b)`, so write the receiver as a parameter",
+    ),
+    (
+        "this",
+        "there are no methods: `a.f(b)` means `f(a, b)`, so write the receiver as a parameter",
+    ),
+    ("mut", "declare a mutable local with `var x = ...`"),
+    ("elsif", "write `elif`"),
+    ("elseif", "write `elif`"),
+    ("unwrap_or_else", "use `unwrap_or(o, default)`"),
+    (
+        "oct",
+        "use `to_base(n, 8)` (Text; `to_int(to_base(n, 8))` reads the digits as decimal)",
+    ),
+    ("bin", "use `to_base(n, 2)`"),
+    ("hex", "use `to_base(n, 16)`"),
+    ("radix", "use `to_base(n, b)` or `from_base(t, b)`"),
+    ("to_string_radix", "use `to_base(n, b)`"),
+    ("from_str_radix", "use `from_base(t, b)`"),
+    ("parse_int_base", "use `from_base(t, b)`"),
+];
+
+/// The fix for a name another language uses, or "".
+pub fn foreign_hint(name: &str) -> &'static str {
+    FOREIGN_NAMES.iter().find(|(n, _)| *n == name).map_or("", |(_, h)| h)
+}
+
+/// The fix for `x.name` without a call, when name is a function: `xs.length`.
+pub fn field_hint(name: &str) -> String {
+    if crate::builtins::lookup(name).is_some() {
+        return format!("`{name}` is a function: write `x.{name}()`");
+    }
+    foreign_hint(name).to_string()
+}
+
+/// The fix for a parse error at t, when t is another language's syntax.
+pub fn token_hint(prev: Option<&Token>, t: &Token) -> &'static str {
+    if let Some(p) = prev
+        && p.kind == TokKind::Ident
+        && p.text == "lambda"
+    {
+        return foreign_hint("lambda");
+    }
+    if t.kind != TokKind::Punct {
+        return "";
+    }
+    match t.text.as_str() {
+        "=>" => "a lambda is `fn(x) => ...`; for one parameter `_` also works: `xs.map(_ * 2)`",
+        "|" => "write `or` for logical or; a lambda is `fn(x) => ...`",
+        "{" | "}" => {
+            "blocks use keywords: `if c then ... end if`, `for x in xs do ... end for`, `def ... body ... end f`"
+        }
+        ":" => "blocks use keywords, not `:`: `if c then ... end if`, `for x in xs do ... end for`",
+        _ => "",
+    }
+}

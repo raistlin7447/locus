@@ -1,0 +1,1527 @@
+//! The standard library. Each builtin has an arity range, an optional effect, and either a pure
+//! implementation (which may call back into Locus through the VM) or a mutating one, which the VM hands
+//! a unique `&mut` to its first argument (a var or an element path inside one).
+
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::io::Write;
+use std::rc::Rc;
+
+use crate::bytecode::Program;
+use crate::compiler::{ERR_ID, NONE_ID, OK_ID, PAIR_ID, SOME_ID};
+use crate::value::*;
+use crate::vm::{R, Vm, index_error, list_index, mul_int, rt};
+
+pub type PureFn = fn(&mut Vm, &mut [Value]) -> R<Value>;
+pub type MutFn = fn(&Program, &mut Value, &mut [Value]) -> R<Value>;
+
+#[derive(Clone, Copy)]
+pub enum BFn {
+    Pure(PureFn),
+    Mut(MutFn),
+}
+
+pub struct Builtin {
+    pub name: &'static str,
+    pub min: u8,
+    pub max: u8,
+    pub effect: &'static str,
+    pub mutates: bool,
+    pub f: BFn,
+}
+
+const fn p(name: &'static str, min: u8, max: u8, f: PureFn) -> Builtin {
+    Builtin {
+        name,
+        min,
+        max,
+        effect: "",
+        mutates: false,
+        f: BFn::Pure(f),
+    }
+}
+
+const fn m(name: &'static str, min: u8, max: u8, f: MutFn) -> Builtin {
+    Builtin {
+        name,
+        min,
+        max,
+        effect: "",
+        mutates: true,
+        f: BFn::Mut(f),
+    }
+}
+
+const fn e(name: &'static str, effect: &'static str, f: PureFn) -> Builtin {
+    Builtin {
+        name,
+        min: 1,
+        max: 1,
+        effect,
+        mutates: false,
+        f: BFn::Pure(f),
+    }
+}
+
+pub static BUILTINS: &[Builtin] = &[
+    e("print", "console", b_print),
+    e("read_file", "io.fs.read", b_read_file),
+    p("trace", 2, 2, b_trace),
+    p("str", 1, 1, b_str),
+    p("show", 1, 1, b_show),
+    p("assert", 1, 2, b_assert),
+    p("fail", 1, 1, b_fail),
+    p("pair", 2, 2, b_pair),
+    p("unwrap", 1, 1, b_unwrap),
+    p("unwrap_or", 2, 2, b_unwrap_or),
+    p("is_some", 1, 1, |_, a| Ok(Value::Bool(a[0].tag() == Some(SOME_ID)))),
+    p("is_none", 1, 1, |_, a| Ok(Value::Bool(a[0].tag() == Some(NONE_ID)))),
+    p("is_ok", 1, 1, |_, a| Ok(Value::Bool(a[0].tag() == Some(OK_ID)))),
+    p("is_err", 1, 1, |_, a| Ok(Value::Bool(a[0].tag() == Some(ERR_ID)))),
+    p("lines", 1, 1, b_lines),
+    p("split", 2, 2, b_split),
+    p("words", 1, 1, |vm, a| {
+        Ok(text_list(arg_text(vm, "words", &a[0])?.split_ascii_whitespace_go()))
+    }),
+    p("trim", 1, 1, |vm, a| {
+        Ok(Value::text(arg_text(vm, "trim", &a[0])?.trim()))
+    }),
+    p("chars", 1, 1, b_chars),
+    p("to_int", 1, 1, b_to_int),
+    p("parse_int", 1, 1, b_parse_int),
+    p("to_float", 1, 1, b_to_float),
+    p("ints", 1, 1, b_ints),
+    p("starts_with", 2, 2, |vm, a| {
+        Ok(Value::Bool(arg_text(vm, "starts_with", &a[0])?.starts_with(a[1].str())))
+    }),
+    p("ends_with", 2, 2, |vm, a| {
+        Ok(Value::Bool(arg_text(vm, "ends_with", &a[0])?.ends_with(a[1].str())))
+    }),
+    p("replace", 3, 3, b_replace),
+    p("join", 2, 2, b_join),
+    p("upper", 1, 1, |vm, a| {
+        Ok(Value::string(arg_text(vm, "upper", &a[0])?.to_uppercase()))
+    }),
+    p("lower", 1, 1, |vm, a| {
+        Ok(Value::string(arg_text(vm, "lower", &a[0])?.to_lowercase()))
+    }),
+    p("repeat", 2, 2, b_repeat),
+    p("char_code", 1, 1, |vm, a| {
+        Ok(Value::Int(
+            arg_text(vm, "char_code", &a[0])?
+                .chars()
+                .next()
+                .map_or(0xFFFD, |c| c as i64),
+        ))
+    }),
+    p("from_char_code", 1, 1, b_from_char_code),
+    p("is_digit", 1, 1, |vm, a| {
+        let s = arg_text(vm, "is_digit", &a[0])?;
+        Ok(Value::Bool(!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())))
+    }),
+    p("length", 1, 1, b_length),
+    p("is_empty", 1, 1, |vm, a| {
+        Ok(Value::Bool(matches!(b_length(vm, a)?, Value::Int(0))))
+    }),
+    p("contains", 2, 2, b_contains),
+    p("get", 2, 2, b_get),
+    p("get_or", 3, 3, b_get_or),
+    p("first", 1, 1, b_first),
+    p("last", 1, 1, b_last),
+    p("slice", 3, 3, b_slice),
+    p("take", 2, 2, b_take),
+    p("drop", 2, 2, b_drop),
+    p("reverse", 1, 1, b_reverse),
+    p("sort", 1, 1, |vm, a| sort(vm, "sort", a, false)),
+    p("sort_by", 2, 2, |vm, a| sort_by(vm, "sort_by", a, false)),
+    p("sort_desc", 1, 1, |vm, a| sort(vm, "sort_desc", a, true)),
+    p("sort_by_desc", 2, 2, |vm, a| sort_by(vm, "sort_by_desc", a, true)),
+    p("map", 2, 2, b_map),
+    p("flat_map", 2, 2, b_flat_map),
+    p("filter", 2, 2, b_filter),
+    p("fold", 3, 3, b_fold),
+    p("any", 2, 2, b_any),
+    p("all", 2, 2, b_all),
+    p("count", 2, 2, b_count),
+    p("find", 2, 2, b_find),
+    p("index_of", 2, 2, b_index_of),
+    p("sum", 1, 1, b_sum),
+    p("__fsum", 1, 1, b_fsum),
+    p("product", 1, 1, b_product),
+    p("min", 1, 2, |vm, a| minmax(vm, "min", a, -1)),
+    p("min_by", 2, 2, |vm, a| minmax_by(vm, "min", a, -1)),
+    p("max", 1, 2, |vm, a| minmax(vm, "max", a, 1)),
+    p("max_by", 2, 2, |vm, a| minmax_by(vm, "max", a, 1)),
+    p("zip", 2, 2, b_zip),
+    p("enumerate", 1, 1, b_enumerate),
+    p("to_list", 1, 1, |vm, a| {
+        Ok(Value::list(seq(vm, "to_list", &a[0])?.into_owned()))
+    }),
+    p("flatten", 1, 1, b_flatten),
+    p("unique", 1, 1, b_unique),
+    p("windows", 2, 2, b_windows),
+    p("pairs", 1, 1, b_pairs),
+    p("chunks", 2, 2, b_chunks),
+    p("transpose", 1, 1, b_transpose),
+    p("bfs", 2, 3, b_bfs),
+    p("__bfs_many", 2, 3, b_bfs_many),
+    p("counts", 1, 1, b_counts),
+    p("range", 2, 3, b_range),
+    m("push", 2, 3, m_push),
+    m("pop", 1, 1, m_pop),
+    m("extend", 2, 2, m_extend),
+    m("swap", 3, 3, m_swap),
+    m("sort_in_place", 1, 1, m_sort_in_place),
+    m("__set_index", 3, 3, m_set_index),
+    p("empty_map", 0, 1, b_empty_map),
+    p("empty_set", 0, 0, |_, _| Ok(Value::Set(Rc::new(SetObj::default())))),
+    p("empty_heap", 0, 0, |_, _| Ok(Value::Heap(Rc::new(HeapObj::default())))),
+    p("set_of", 1, 1, b_set_of),
+    p("map_of", 1, 1, b_map_of),
+    p("keys", 1, 1, |vm, a| {
+        map_part(vm, "keys", &a[0], |m| Value::list(m.keys.clone()))
+    }),
+    p("values", 1, 1, |vm, a| {
+        map_part(vm, "values", &a[0], |m| Value::list(m.vals.clone()))
+    }),
+    p("entries", 1, 1, |vm, a| {
+        map_part(vm, "entries", &a[0], |m| {
+            Value::list(
+                (0..m.keys.len())
+                    .map(|i| Value::pair(m.keys[i].clone(), m.vals[i].clone()))
+                    .collect(),
+            )
+        })
+    }),
+    p("union", 2, 2, |vm, a| set_op(vm, "union", a, |_, _| true)),
+    p("intersect", 2, 2, |vm, a| set_op(vm, "intersect", a, |x, y| x && y)),
+    p("difference", 2, 2, |vm, a| set_op(vm, "difference", a, |x, y| x && !y)),
+    m("add", 2, 2, m_add),
+    m("remove", 2, 2, m_remove),
+    m("clear", 1, 1, m_clear),
+    p("abs", 1, 1, b_abs),
+    p("sign", 1, 1, |vm, a| {
+        Ok(Value::Int(arg_int(vm, "sign", &a[0])?.signum()))
+    }),
+    p("pow", 2, 2, b_pow),
+    p("to_base", 2, 2, b_to_base),
+    p("from_base", 2, 2, b_from_base),
+    p("gcd", 2, 2, |vm, a| {
+        Ok(Value::Int(gcd(arg_int(vm, "gcd", &a[0])?, arg_int(vm, "gcd", &a[1])?)))
+    }),
+    p("lcm", 2, 2, b_lcm),
+    p("sqrt", 1, 1, b_sqrt),
+    p("isqrt", 1, 1, b_isqrt),
+    p("floor", 1, 1, |vm, a| to_int_f(vm, "floor", &a[0], f64::floor)),
+    p("ceil", 1, 1, |vm, a| to_int_f(vm, "ceil", &a[0], f64::ceil)),
+    p("round", 1, 1, |vm, a| to_int_f(vm, "round", &a[0], f64::round)),
+    p("trunc", 1, 1, |vm, a| to_int_f(vm, "trunc", &a[0], f64::trunc)),
+];
+
+pub fn lookup(name: &str) -> Option<usize> {
+    BUILTINS.iter().position(|b| b.name == name)
+}
+
+/// A public (not internal) builtin by name.
+pub fn public(name: &str) -> Option<&'static Builtin> {
+    if name.starts_with("__") {
+        return None;
+    }
+    BUILTINS.iter().find(|b| b.name == name)
+}
+
+pub fn public_names() -> impl Iterator<Item = &'static str> {
+    BUILTINS.iter().map(|b| b.name).filter(|n| !n.starts_with("__"))
+}
+
+// ---- argument helpers ----
+
+fn type_err(vm: &Vm, f: &str, want: &str, got: &Value) -> Box<crate::vm::RtErr> {
+    rt("E-RT-TYPE", format!("{f} expects {want}, got {}", vm.show(got)))
+}
+
+fn arg_int(vm: &Vm, f: &str, v: &Value) -> R<i64> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        _ => Err(type_err(vm, f, "an Int", v)),
+    }
+}
+
+fn arg_text<'v>(vm: &Vm, f: &str, v: &'v Value) -> R<&'v str> {
+    v.as_str().ok_or_else(|| type_err(vm, f, "a Text", v))
+}
+
+fn arg_fn(vm: &Vm, f: &str, v: &Value) -> R<()> {
+    match v {
+        Value::Func(_) | Value::Builtin(_) => Ok(()),
+        _ => Err(type_err(vm, f, "a function", v)),
+    }
+}
+
+fn truthy(vm: &Vm, f: &str, v: Value) -> R<bool> {
+    match v {
+        Value::Bool(b) => Ok(b),
+        v => Err(rt(
+            "E-RT-TYPE",
+            format!("the function passed to {f} must return a Bool, got {}", vm.show(&v)),
+        )),
+    }
+}
+
+/// The elements of any iterable: a List's or Set's items, a Map's keys, a Range's Ints.
+pub fn seq<'v>(vm: &Vm, f: &str, v: &'v Value) -> R<Cow<'v, [Value]>> {
+    match v {
+        Value::List(l) => Ok(Cow::Borrowed(&l[..])),
+        Value::Set(s) => Ok(Cow::Borrowed(&s.items[..])),
+        Value::Map(m) => Ok(Cow::Borrowed(&m.keys[..])),
+        Value::Range(r) => {
+            if r.1.saturating_sub(r.0) > 100_000_000 {
+                return Err(rt(
+                    "E-RT-RANGE",
+                    format!("{f}: range {}..{} is too large to materialize", r.0, r.1),
+                ));
+            }
+            Ok(Cow::Owned((r.0..r.1).map(Value::Int).collect()))
+        }
+        _ => Err(type_err(vm, f, "a List, Set, Map or Range", v)),
+    }
+}
+
+fn text_list<'s>(parts: impl Iterator<Item = &'s str>) -> Value {
+    Value::list(parts.map(text_of).collect())
+}
+
+fn text_of(s: &str) -> Value {
+    if s.len() == 1 && s.as_bytes()[0] < 128 {
+        return Value::ascii(s.as_bytes()[0]);
+    }
+    Value::text(s)
+}
+
+trait GoFields {
+    fn split_ascii_whitespace_go(&self) -> std::str::SplitWhitespace<'_>;
+}
+
+impl GoFields for str {
+    fn split_ascii_whitespace_go(&self) -> std::str::SplitWhitespace<'_> {
+        self.split_whitespace()
+    }
+}
+
+fn cmp_err(m: String) -> Box<crate::vm::RtErr> {
+    rt("E-RT-TYPE", m)
+}
+
+// ---- core ----
+
+fn b_print(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let s = display(vm.prog, &a[0]);
+    vm.out.extend_from_slice(s.as_bytes());
+    vm.out.push(b'\n');
+    if vm.out.len() > 1 << 16 {
+        let mut o = std::io::stdout().lock();
+        let _ = o.write_all(&vm.out);
+        vm.out.clear();
+    }
+    Ok(Value::Unit)
+}
+
+fn b_read_file(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let path = arg_text(vm, "read_file", &a[0])?;
+    Ok(match std::fs::read(path) {
+        Ok(b) => Value::data(OK_ID, vec![Value::string(String::from_utf8_lossy(&b).into_owned())]),
+        Err(e) => Value::data(ERR_ID, vec![Value::string(format!("open {path}: {e}"))]),
+    })
+}
+
+fn b_trace(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if !vm.release {
+        eprintln!("trace {}: {}", display(vm.prog, &a[0]), vm.show(&a[1]));
+    }
+    Ok(std::mem::take(&mut a[1]))
+}
+
+fn b_str(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    Ok(match &a[0] {
+        Value::Int(n) => Value::string(n.to_string()),
+        v if v.is_text() => std::mem::take(&mut a[0]),
+        v => Value::string(display(vm.prog, v)),
+    })
+}
+
+fn b_show(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    Ok(Value::string(vm.show(&a[0])))
+}
+
+fn b_assert(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    match &a[0] {
+        Value::Bool(true) => Ok(Value::Unit),
+        Value::Bool(false) => {
+            let mut msg = "assertion failed".to_string();
+            if a.len() > 1 {
+                msg.push_str(": ");
+                msg.push_str(&display(vm.prog, &a[1]));
+            }
+            Err(rt("E-RT-ASSERT", msg))
+        }
+        v => Err(type_err(vm, "assert", "a Bool", v)),
+    }
+}
+
+fn b_fail(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    Err(rt("E-RT-FAIL", display(vm.prog, &a[0])))
+}
+
+fn b_pair(_: &mut Vm, a: &mut [Value]) -> R<Value> {
+    Ok(Value::pair(std::mem::take(&mut a[0]), std::mem::take(&mut a[1])))
+}
+
+fn b_unwrap(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    match a[0].tag() {
+        Some(SOME_ID) | Some(OK_ID) => Ok(a[0].field(0).clone()),
+        Some(NONE_ID) => Err(rt("E-RT-UNWRAP", "unwrap called on None".into())),
+        Some(ERR_ID) => Err(rt(
+            "E-RT-UNWRAP",
+            format!("unwrap called on Err({})", vm.show(a[0].field(0))),
+        )),
+        _ => Err(type_err(vm, "unwrap", "an Option or Result", &a[0])),
+    }
+}
+
+fn b_unwrap_or(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    match a[0].tag() {
+        Some(SOME_ID) | Some(OK_ID) => Ok(a[0].field(0).clone()),
+        Some(NONE_ID) | Some(ERR_ID) => Ok(std::mem::take(&mut a[1])),
+        _ => Err(type_err(vm, "unwrap_or", "an Option or Result", &a[0])),
+    }
+}
+
+// ---- text ----
+
+fn b_lines(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let s = arg_text(vm, "lines", &a[0])?;
+    let owned;
+    let mut s = if s.contains("\r\n") {
+        owned = s.replace("\r\n", "\n");
+        owned.as_str()
+    } else {
+        s
+    };
+    s = s.strip_suffix('\n').unwrap_or(s);
+    if s.is_empty() {
+        return Ok(Value::list(vec![]));
+    }
+    Ok(text_list(s.split('\n')))
+}
+
+fn b_split(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let s = arg_text(vm, "split", &a[0])?;
+    let sep = arg_text(vm, "split", &a[1])?;
+    if sep.is_empty() {
+        return Err(rt("E-RT-ARG", "split separator is empty; use chars(t)".into()));
+    }
+    Ok(text_list(s.split(sep)))
+}
+
+fn b_chars(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let s = arg_text(vm, "chars", &a[0])?;
+    let mut out = Vec::with_capacity(a[0].text_len());
+    if s.is_ascii() {
+        for &c in s.as_bytes() {
+            out.push(Value::ascii(c));
+        }
+    } else {
+        let mut buf = [0u8; 4];
+        for c in s.chars() {
+            out.push(text_of(c.encode_utf8(&mut buf)));
+        }
+    }
+    Ok(Value::list(out))
+}
+
+/// Go's strconv.ParseInt(s, 10, 64) after trimming a leading '+'.
+fn parse_i64(s: &str, base: u32) -> Option<i64> {
+    let s = s.strip_prefix('+').unwrap_or(s);
+    if s.is_empty() || s.starts_with('+') {
+        return None;
+    }
+    i64::from_str_radix(s, base).ok()
+}
+
+fn b_to_int(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let s = arg_text(vm, "to_int", &a[0])?;
+    if let Some(n) = parse_i64(s, 10) {
+        return Ok(Value::Int(n));
+    }
+    let t = s.trim();
+    match parse_i64(t, 10) {
+        Some(n) => Ok(Value::Int(n)),
+        None => {
+            let mut q = String::new();
+            go_quote(t, &mut q);
+            Err(rt(
+                "E-RT-PARSE",
+                format!("to_int: {q} is not an integer (parse_int returns an Option)"),
+            ))
+        }
+    }
+}
+
+fn b_parse_int(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let s = arg_text(vm, "parse_int", &a[0])?.trim();
+    Ok(match parse_i64(s, 10) {
+        Some(n) => Value::some(Value::Int(n)),
+        None => Value::none(),
+    })
+}
+
+fn b_to_float(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    match &a[0] {
+        Value::Int(n) => Ok(Value::Float(*n as f64)),
+        Value::Float(_) => Ok(std::mem::take(&mut a[0])),
+        v if v.is_text() => {
+            let t = v.str().trim();
+            match parse_go_float(t) {
+                Some(f) => Ok(Value::Float(f)),
+                None => {
+                    let mut q = String::new();
+                    go_quote(v.str(), &mut q);
+                    Err(rt("E-RT-PARSE", format!("to_float: {q} is not a number")))
+                }
+            }
+        }
+        v => Err(type_err(vm, "to_float", "an Int or Text", v)),
+    }
+}
+
+fn parse_go_float(t: &str) -> Option<f64> {
+    let l = t.to_ascii_lowercase();
+    let body = l.trim_start_matches(['+', '-']);
+    match body {
+        "inf" | "infinity" => {
+            return Some(if l.starts_with('-') {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            });
+        }
+        "nan" => return Some(f64::NAN),
+        _ => {}
+    }
+    if body.is_empty()
+        || !body
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'_' | b'+' | b'-'))
+    {
+        return None;
+    }
+    t.replace('_', "").parse().ok()
+}
+
+fn b_ints(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let s = arg_text(vm, "ints", &a[0])?.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < s.len() {
+        let mut neg = false;
+        if s[i] == b'-' && i + 1 < s.len() && s[i + 1].is_ascii_digit() && (i == 0 || !s[i - 1].is_ascii_digit()) {
+            neg = true;
+            i += 1;
+        }
+        if !s[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < s.len() && s[j].is_ascii_digit() {
+            j += 1;
+        }
+        let digits = std::str::from_utf8(&s[i..j]).unwrap();
+        let Ok(mut n) = digits.parse::<i64>() else {
+            return Err(rt("E-RT-OVERFLOW", format!("ints: {digits} does not fit in Int")));
+        };
+        if neg {
+            n = -n;
+        }
+        out.push(Value::Int(n));
+        i = j;
+    }
+    Ok(Value::list(out))
+}
+
+fn b_replace(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let t = arg_text(vm, "replace", &a[0])?;
+    let old = arg_text(vm, "replace", &a[1])?;
+    let new = arg_text(vm, "replace", &a[2])?;
+    if !t.contains(old) {
+        return Ok(std::mem::take(&mut a[0]));
+    }
+    if old.is_empty() {
+        // Go inserts `new` before every code point and at the end.
+        let mut s = String::new();
+        for c in t.chars() {
+            s.push_str(new);
+            s.push(c);
+        }
+        s.push_str(new);
+        return Ok(Value::string(s));
+    }
+    Ok(Value::string(t.replace(old, new)))
+}
+
+fn b_join(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let sep = arg_text(vm, "join", &a[1])?.to_string();
+    let xs = seq(vm, "join", &a[0])?;
+    let parts: Vec<String> = xs.iter().map(|x| display(vm.prog, x)).collect();
+    Ok(Value::string(parts.join(&sep)))
+}
+
+fn b_repeat(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let n = arg_int(vm, "repeat", &a[1])?;
+    if n < 0 {
+        return Err(rt("E-RT-ARG", format!("repeat count {n} is negative")));
+    }
+    if a[0].is_text() {
+        return Ok(Value::string(a[0].str().repeat(n as usize)));
+    }
+    Ok(Value::list(vec![std::mem::take(&mut a[0]); n as usize]))
+}
+
+fn b_from_char_code(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let n = arg_int(vm, "from_char_code", &a[0])?;
+    let c = u32::try_from(n).ok().and_then(char::from_u32).unwrap_or('\u{FFFD}');
+    let mut buf = [0u8; 4];
+    Ok(text_of(c.encode_utf8(&mut buf)))
+}
+
+// ---- lists and sequences ----
+
+fn b_length(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    Ok(Value::Int(match &a[0] {
+        v if v.is_text() => v.text_len() as i64,
+        Value::List(l) => l.len() as i64,
+        Value::Map(m) => m.keys.len() as i64,
+        Value::Set(s) => s.items.len() as i64,
+        Value::Heap(h) => h.prios.len() as i64,
+        Value::Range(r) => (r.1 - r.0).max(0),
+        v => return Err(type_err(vm, "length", "a Text or collection", v)),
+    }))
+}
+
+fn b_contains(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    Ok(Value::Bool(match &a[0] {
+        v if v.is_text() => v.str().contains(arg_text(vm, "contains", &a[1])?),
+        Value::Set(s) => s.has(&a[1]),
+        Value::Map(m) => m.contains(&a[1]),
+        Value::Range(r) => matches!(a[1], Value::Int(n) if n >= r.0 && n < r.1),
+        v => seq(vm, "contains", v)?.iter().any(|x| equal(x, &a[1])),
+    }))
+}
+
+fn b_get(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    match &a[0] {
+        Value::Map(m) => Ok(match m.get(&a[1]) {
+            Some(v) => Value::some(v.clone()),
+            None => Value::none(),
+        }),
+        Value::List(l) => {
+            let i = arg_int(vm, "get", &a[1])?;
+            Ok(if i < 0 || i as usize >= l.len() {
+                Value::none()
+            } else {
+                Value::some(l[i as usize].clone())
+            })
+        }
+        v => Err(type_err(vm, "get", "a List or Map", v)),
+    }
+}
+
+fn b_get_or(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    match &a[0] {
+        Value::Map(m) => Ok(match m.get(&a[1]) {
+            Some(v) => v.clone(),
+            None => std::mem::take(&mut a[2]),
+        }),
+        Value::List(l) => {
+            let i = arg_int(vm, "get", &a[1])?;
+            Ok(if i < 0 || i as usize >= l.len() {
+                std::mem::take(&mut a[2])
+            } else {
+                l[i as usize].clone()
+            })
+        }
+        v => Err(type_err(vm, "get", "a List or Map", v)),
+    }
+}
+
+fn b_first(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if let Value::Range(r) = &a[0] {
+        return if r.0 < r.1 {
+            Ok(Value::Int(r.0))
+        } else {
+            Err(rt("E-RT-EMPTY", "first of an empty collection".into()))
+        };
+    }
+    let xs = seq(vm, "first", &a[0])?;
+    xs.first()
+        .cloned()
+        .ok_or_else(|| rt("E-RT-EMPTY", "first of an empty collection".into()))
+}
+
+fn b_last(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if let Value::Range(r) = &a[0] {
+        return if r.0 < r.1 {
+            Ok(Value::Int(r.1 - 1))
+        } else {
+            Err(rt("E-RT-EMPTY", "last of an empty collection".into()))
+        };
+    }
+    let xs = seq(vm, "last", &a[0])?;
+    xs.last()
+        .cloned()
+        .ok_or_else(|| rt("E-RT-EMPTY", "last of an empty collection".into()))
+}
+
+fn clamp_slice(n: i64, mut a: i64, mut b: i64) -> (usize, usize) {
+    if a < 0 {
+        a += n;
+    }
+    if b < 0 {
+        b += n;
+    }
+    let a = a.clamp(0, n);
+    let mut b = b.clamp(0, n);
+    if b < a {
+        b = a;
+    }
+    (a as usize, b as usize)
+}
+
+fn b_slice(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let lo = arg_int(vm, "slice", &a[1])?;
+    let hi = arg_int(vm, "slice", &a[2])?;
+    if a[0].is_text() {
+        let s = a[0].str();
+        let n = a[0].text_len();
+        if n == s.len() {
+            let (i, j) = clamp_slice(n as i64, lo, hi);
+            return Ok(text_of(&s[i..j]));
+        }
+        let cs: Vec<char> = s.chars().collect();
+        let (i, j) = clamp_slice(cs.len() as i64, lo, hi);
+        return Ok(Value::string(cs[i..j].iter().collect()));
+    }
+    match &a[0] {
+        Value::List(l) => {
+            let (i, j) = clamp_slice(l.len() as i64, lo, hi);
+            Ok(Value::list(l[i..j].to_vec()))
+        }
+        v => Err(type_err(vm, "slice", "a List", v)),
+    }
+}
+
+fn b_take(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let n = arg_int(vm, "take", &a[1])?;
+    let xs = seq(vm, "take", &a[0])?;
+    let (_, j) = clamp_slice(xs.len() as i64, 0, n);
+    Ok(Value::list(xs[..j].to_vec()))
+}
+
+fn b_drop(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let n = arg_int(vm, "drop", &a[1])?;
+    let xs = seq(vm, "drop", &a[0])?;
+    let (i, _) = clamp_slice(xs.len() as i64, n, xs.len() as i64);
+    Ok(Value::list(xs[i..].to_vec()))
+}
+
+fn b_reverse(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if a[0].is_text() {
+        return Ok(Value::string(a[0].str().chars().rev().collect()));
+    }
+    let xs = seq(vm, "reverse", &a[0])?;
+    Ok(Value::list(xs.iter().rev().cloned().collect()))
+}
+
+/// Sorts stably by `cmp`, reporting the first comparison error.
+fn stable_sort<T>(xs: &mut [T], cmp: impl Fn(&T, &T) -> Result<Ordering, String>) -> R<()> {
+    let mut err = None;
+    xs.sort_by(|x, y| match cmp(x, y) {
+        Ok(o) => o,
+        Err(m) => {
+            err.get_or_insert(m);
+            Ordering::Equal
+        }
+    });
+    match err {
+        Some(m) => Err(cmp_err(m)),
+        None => Ok(()),
+    }
+}
+
+fn sort(vm: &mut Vm, f: &str, a: &mut [Value], desc: bool) -> R<Value> {
+    let mut out = seq(vm, f, &a[0])?.into_owned();
+    stable_sort(&mut out, |x, y| {
+        compare(x, y).map(|o| if desc { o.reverse() } else { o })
+    })?;
+    Ok(Value::list(out))
+}
+
+fn sort_by(vm: &mut Vm, f: &str, a: &mut [Value], desc: bool) -> R<Value> {
+    arg_fn(vm, f, &a[1])?;
+    let xs = seq(vm, f, &a[0])?.into_owned();
+    let mut keyed = Vec::with_capacity(xs.len());
+    for x in xs {
+        let k = vm.call1(&a[1], x.clone())?;
+        keyed.push((k, x));
+    }
+    stable_sort(&mut keyed, |x, y| {
+        compare(&x.0, &y.0).map(|o| if desc { o.reverse() } else { o })
+    })?;
+    Ok(Value::list(keyed.into_iter().map(|(_, x)| x).collect()))
+}
+
+fn b_map(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "map", &a[1])?;
+    let f = a[1].clone();
+    let xs = seq(vm, "map", &a[0])?.into_owned();
+    let mut out = Vec::with_capacity(xs.len());
+    for x in xs {
+        out.push(vm.call1(&f, x)?);
+    }
+    Ok(Value::list(out))
+}
+
+fn b_flat_map(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "flat_map", &a[1])?;
+    let f = a[1].clone();
+    let xs = seq(vm, "flat_map", &a[0])?.into_owned();
+    let mut out = vec![];
+    for x in xs {
+        let ys = vm.call1(&f, x)?;
+        out.extend(seq(vm, "flat_map", &ys)?.iter().cloned());
+    }
+    Ok(Value::list(out))
+}
+
+fn b_filter(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "filter", &a[1])?;
+    let f = a[1].clone();
+    let xs = seq(vm, "filter", &a[0])?.into_owned();
+    let mut out = vec![];
+    for x in xs {
+        let r = vm.call1(&f, x.clone())?;
+        if truthy(vm, "filter", r)? {
+            out.push(x);
+        }
+    }
+    Ok(Value::list(out))
+}
+
+fn b_fold(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "fold", &a[2])?;
+    let f = a[2].clone();
+    let mut acc = std::mem::take(&mut a[1]);
+    let xs = seq(vm, "fold", &a[0])?.into_owned();
+    for x in xs {
+        acc = vm.call2(&f, acc, x)?;
+    }
+    Ok(acc)
+}
+
+fn b_any(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "any", &a[1])?;
+    let f = a[1].clone();
+    let xs = seq(vm, "any", &a[0])?.into_owned();
+    for x in xs {
+        let r = vm.call1(&f, x)?;
+        if truthy(vm, "any", r)? {
+            return Ok(Value::Bool(true));
+        }
+    }
+    Ok(Value::Bool(false))
+}
+
+fn b_all(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "all", &a[1])?;
+    let f = a[1].clone();
+    let xs = seq(vm, "all", &a[0])?.into_owned();
+    for x in xs {
+        let r = vm.call1(&f, x)?;
+        if !truthy(vm, "all", r)? {
+            return Ok(Value::Bool(false));
+        }
+    }
+    Ok(Value::Bool(true))
+}
+
+fn b_count(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "count", &a[1])?;
+    let f = a[1].clone();
+    let xs = seq(vm, "count", &a[0])?.into_owned();
+    let mut n = 0;
+    for x in xs {
+        let r = vm.call1(&f, x)?;
+        if truthy(vm, "count", r)? {
+            n += 1;
+        }
+    }
+    Ok(Value::Int(n))
+}
+
+fn b_find(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "find", &a[1])?;
+    let f = a[1].clone();
+    let xs = seq(vm, "find", &a[0])?.into_owned();
+    for x in xs {
+        let r = vm.call1(&f, x.clone())?;
+        if truthy(vm, "find", r)? {
+            return Ok(Value::some(x));
+        }
+    }
+    Ok(Value::none())
+}
+
+fn b_index_of(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if a[0].is_text() {
+        let s = a[0].str();
+        let sub = arg_text(vm, "index_of", &a[1])?;
+        return Ok(match s.find(sub) {
+            Some(i) => Value::some(Value::Int(s[..i].chars().count() as i64)),
+            None => Value::none(),
+        });
+    }
+    let xs = seq(vm, "index_of", &a[0])?;
+    Ok(match xs.iter().position(|x| equal(x, &a[1])) {
+        Some(i) => Value::some(Value::Int(i as i64)),
+        None => Value::none(),
+    })
+}
+
+fn b_sum(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if let Value::Range(r) = &a[0] {
+        let mut acc: i64 = 0;
+        for i in r.0..r.1 {
+            acc = acc
+                .checked_add(i)
+                .ok_or_else(|| rt("E-RT-OVERFLOW", format!("integer overflow: {acc} + {i}")))?;
+        }
+        return Ok(Value::Int(acc));
+    }
+    let xs = seq(vm, "sum", &a[0])?;
+    if let Some(Value::Float(_)) = xs.first() {
+        return fsum(vm, &xs);
+    }
+    let mut acc = Value::Int(0);
+    for x in xs.iter() {
+        acc = crate::vm::arith(vm.prog, crate::ast::BinOp::Add, &acc, x)?;
+    }
+    Ok(acc)
+}
+
+fn fsum(vm: &Vm, xs: &[Value]) -> R<Value> {
+    let mut s = 0.0;
+    for x in xs {
+        match x {
+            Value::Float(f) => s += f,
+            v => return Err(type_err(vm, "sum", "all Floats", v)),
+        }
+    }
+    Ok(Value::Float(s))
+}
+
+fn b_fsum(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "sum", &a[0])?;
+    fsum(vm, &xs)
+}
+
+fn b_product(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "product", &a[0])?;
+    let mut acc = Value::Int(1);
+    for x in xs.iter() {
+        acc = crate::vm::arith(vm.prog, crate::ast::BinOp::Mul, &acc, x)?;
+    }
+    Ok(acc)
+}
+
+fn better(x: &Value, best: &Value, sign: i32) -> R<bool> {
+    let c = compare(x, best).map_err(cmp_err)?;
+    Ok(if sign > 0 {
+        c == Ordering::Greater
+    } else {
+        c == Ordering::Less
+    })
+}
+
+fn minmax(vm: &mut Vm, name: &str, a: &mut [Value], sign: i32) -> R<Value> {
+    if a.len() == 2 {
+        return Ok(if better(&a[1], &a[0], sign)? {
+            std::mem::take(&mut a[1])
+        } else {
+            std::mem::take(&mut a[0])
+        });
+    }
+    let xs = seq(vm, name, &a[0])?;
+    let Some(mut best) = xs.first() else {
+        return Err(rt("E-RT-EMPTY", format!("{name} of an empty collection")));
+    };
+    for x in &xs[1..] {
+        if better(x, best, sign)? {
+            best = x;
+        }
+    }
+    Ok(best.clone())
+}
+
+fn minmax_by(vm: &mut Vm, name: &str, a: &mut [Value], sign: i32) -> R<Value> {
+    let xs = seq(vm, &format!("{name}_by"), &a[0])?.into_owned();
+    if xs.is_empty() {
+        return Err(rt("E-RT-EMPTY", format!("{name}_by of an empty collection")));
+    }
+    arg_fn(vm, &format!("{name}_by"), &a[1])?;
+    let f = a[1].clone();
+    let mut bi = 0;
+    let mut bk = vm.call1(&f, xs[0].clone())?;
+    for (i, x) in xs.iter().enumerate().skip(1) {
+        let k = vm.call1(&f, x.clone())?;
+        if better(&k, &bk, sign)? {
+            bi = i;
+            bk = k;
+        }
+    }
+    Ok(xs[bi].clone())
+}
+
+fn b_zip(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "zip", &a[0])?;
+    let ys = seq(vm, "zip", &a[1])?;
+    Ok(Value::list(
+        xs.iter()
+            .zip(ys.iter())
+            .map(|(x, y)| Value::pair(x.clone(), y.clone()))
+            .collect(),
+    ))
+}
+
+fn b_enumerate(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "enumerate", &a[0])?;
+    Ok(Value::list(
+        xs.iter()
+            .enumerate()
+            .map(|(i, x)| Value::pair(Value::Int(i as i64), x.clone()))
+            .collect(),
+    ))
+}
+
+fn b_flatten(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "flatten", &a[0])?;
+    let mut out = vec![];
+    for x in xs.iter() {
+        out.extend(seq(vm, "flatten", x)?.iter().cloned());
+    }
+    Ok(Value::list(out))
+}
+
+fn b_unique(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "unique", &a[0])?;
+    let mut s = SetObj::default();
+    let mut out = vec![];
+    for x in xs.iter() {
+        if s.add(x.clone()) {
+            out.push(x.clone());
+        }
+    }
+    Ok(Value::list(out))
+}
+
+fn b_windows(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let n = arg_int(vm, "windows", &a[1])?;
+    if n <= 0 {
+        return Err(rt("E-RT-ARG", "windows size must be positive".into()));
+    }
+    let xs = seq(vm, "windows", &a[0])?;
+    let n = n as usize;
+    let mut out = vec![];
+    let mut i = 0;
+    while i + n <= xs.len() {
+        out.push(Value::list(xs[i..i + n].to_vec()));
+        i += 1;
+    }
+    Ok(Value::list(out))
+}
+
+fn b_pairs(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "pairs", &a[0])?;
+    let n = xs.len();
+    if n > 1 && n / 2 * (n - 1) > 100_000_000 {
+        return Err(rt(
+            "E-RT-RANGE",
+            format!("pairs: {n} elements make too many pairs to materialize"),
+        ));
+    }
+    let mut out = Vec::with_capacity(if n > 1 { n * (n - 1) / 2 } else { 0 });
+    for i in 0..n {
+        for j in i + 1..n {
+            out.push(Value::pair(xs[i].clone(), xs[j].clone()));
+        }
+    }
+    Ok(Value::list(out))
+}
+
+fn b_chunks(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let n = arg_int(vm, "chunks", &a[1])?;
+    if n <= 0 {
+        return Err(rt("E-RT-ARG", "chunks size must be positive".into()));
+    }
+    let xs = seq(vm, "chunks", &a[0])?;
+    Ok(Value::list(
+        xs.chunks(n as usize).map(|c| Value::list(c.to_vec())).collect(),
+    ))
+}
+
+fn b_transpose(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let rows = seq(vm, "transpose", &a[0])?;
+    if rows.is_empty() {
+        return Ok(Value::list(vec![]));
+    }
+    let w = seq(vm, "transpose", &rows[0])?.len();
+    let mut cols: Vec<Vec<Value>> = (0..w).map(|_| Vec::with_capacity(rows.len())).collect();
+    for row in rows.iter() {
+        let items = seq(vm, "transpose", row)?;
+        if items.len() != w {
+            return Err(rt("E-RT-ARG", "transpose needs rows of equal length".into()));
+        }
+        for (c, x) in items.iter().enumerate() {
+            cols[c].push(x.clone());
+        }
+    }
+    Ok(Value::list(cols.into_iter().map(Value::list).collect()))
+}
+
+fn b_bfs(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let mut m = MapObj::default();
+    m.set(a[0].clone(), Value::Int(0));
+    bfs_from(vm, m, a)
+}
+
+fn b_bfs_many(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let mut m = MapObj::default();
+    for s in seq(vm, "bfs", &a[0])?.iter() {
+        m.set(s.clone(), Value::Int(0));
+    }
+    bfs_from(vm, m, a)
+}
+
+/// Breadth-first search from the states already in m (at distance 0). The map's keys after `lo` are the
+/// frontier, so no separate queue is kept.
+fn bfs_from(vm: &mut Vm, mut m: MapObj, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "bfs", &a[1])?;
+    let f = a[1].clone();
+    let mut limit = -1;
+    if a.len() == 3 {
+        limit = arg_int(vm, "bfs", &a[2])?;
+        if limit < 0 {
+            return Err(rt("E-RT-ARG", format!("bfs: the step limit is negative ({limit})")));
+        }
+    }
+    let mut d = 1;
+    let mut lo = 0;
+    while lo < m.keys.len() && (limit < 0 || d <= limit) {
+        let hi = m.keys.len();
+        for i in lo..hi {
+            let k = m.keys[i].clone();
+            let next = vm.call1(&f, k)?;
+            for y in seq(vm, "bfs", &next)?.iter() {
+                let n = m.keys.len();
+                m.entry(y, || Value::Int(d));
+                let _ = n;
+            }
+        }
+        lo = hi;
+        d += 1;
+    }
+    Ok(Value::Map(Rc::new(m)))
+}
+
+fn b_counts(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "counts", &a[0])?;
+    let mut m = MapObj::default();
+    for x in xs.iter() {
+        let i = m.entry(x, || Value::Int(0));
+        if let Value::Int(n) = &mut m.vals[i] {
+            *n += 1;
+        }
+    }
+    Ok(Value::Map(Rc::new(m)))
+}
+
+fn b_range(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let lo = arg_int(vm, "range", &a[0])?;
+    let hi = arg_int(vm, "range", &a[1])?;
+    let step = if a.len() == 3 { arg_int(vm, "range", &a[2])? } else { 1 };
+    if step == 0 {
+        return Err(rt("E-RT-ARG", "range step is 0".into()));
+    }
+    let mut out = vec![];
+    let mut i = lo;
+    while (step > 0 && i < hi) || (step < 0 && i > hi) {
+        out.push(Value::Int(i));
+        match i.checked_add(step) {
+            Some(n) => i = n,
+            None => break,
+        }
+    }
+    Ok(Value::list(out))
+}
+
+// ---- mutating ----
+
+fn m_push(p: &Program, t: &mut Value, a: &mut [Value]) -> R<Value> {
+    match t {
+        Value::List(l) => {
+            if a.len() != 1 {
+                return Err(rt("E-RT-ARITY", "push on a List takes one value".into()));
+            }
+            Rc::make_mut(l).push(std::mem::take(&mut a[0]));
+        }
+        Value::Heap(h) => {
+            if a.len() != 2 {
+                return Err(rt("E-RT-ARITY", "push on a Heap takes a priority and a value".into()));
+            }
+            let (pr, v) = (std::mem::take(&mut a[0]), std::mem::take(&mut a[1]));
+            Rc::make_mut(h).push(pr, v).map_err(cmp_err)?;
+        }
+        v => {
+            return Err(rt(
+                "E-RT-TYPE",
+                format!("push expects a List or Heap, got {}", show(p, v)),
+            ));
+        }
+    }
+    Ok(Value::Unit)
+}
+
+fn m_pop(p: &Program, t: &mut Value, _: &mut [Value]) -> R<Value> {
+    match t {
+        Value::List(l) => Rc::make_mut(l)
+            .pop()
+            .ok_or_else(|| rt("E-RT-EMPTY", "pop from an empty list".into())),
+        Value::Heap(h) => {
+            if h.prios.is_empty() {
+                return Err(rt("E-RT-EMPTY", "pop from an empty heap".into()));
+            }
+            let (pr, v) = Rc::make_mut(h).pop().map_err(cmp_err)?;
+            Ok(Value::pair(pr, v))
+        }
+        v => Err(rt(
+            "E-RT-TYPE",
+            format!("pop expects a List or Heap, got {}", show(p, v)),
+        )),
+    }
+}
+
+fn m_extend(p: &Program, t: &mut Value, a: &mut [Value]) -> R<Value> {
+    let items: Vec<Value> = match &a[0] {
+        Value::List(l) => l.to_vec(),
+        Value::Set(s) => s.items.clone(),
+        Value::Map(m) => m.keys.clone(),
+        Value::Range(r) => (r.0..r.1).map(Value::Int).collect(),
+        v => {
+            return Err(rt(
+                "E-RT-TYPE",
+                format!("extend expects a List, Set, Map or Range, got {}", show(p, v)),
+            ));
+        }
+    };
+    match t {
+        Value::List(l) => Rc::make_mut(l).extend(items),
+        v => return Err(rt("E-RT-TYPE", format!("extend expects a List, got {}", show(p, v)))),
+    }
+    Ok(Value::Unit)
+}
+
+fn m_swap(p: &Program, t: &mut Value, a: &mut [Value]) -> R<Value> {
+    match t {
+        Value::List(l) => {
+            let i = list_index(p, l.len(), &a[0])?;
+            let j = list_index(p, l.len(), &a[1])?;
+            Rc::make_mut(l).swap(i, j);
+            Ok(Value::Unit)
+        }
+        v => Err(rt("E-RT-TYPE", format!("swap expects a List, got {}", show(p, v)))),
+    }
+}
+
+fn m_sort_in_place(p: &Program, t: &mut Value, _: &mut [Value]) -> R<Value> {
+    match t {
+        Value::List(l) => {
+            stable_sort(Rc::make_mut(l).as_mut_slice(), compare)?;
+            Ok(Value::Unit)
+        }
+        v => Err(rt(
+            "E-RT-TYPE",
+            format!("sort_in_place expects a List, got {}", show(p, v)),
+        )),
+    }
+}
+
+fn m_set_index(p: &Program, t: &mut Value, a: &mut [Value]) -> R<Value> {
+    let (i, v) = (std::mem::take(&mut a[0]), std::mem::take(&mut a[1]));
+    crate::vm::set_index(p, t, i, v)
+}
+
+fn m_add(p: &Program, t: &mut Value, a: &mut [Value]) -> R<Value> {
+    match t {
+        Value::Set(s) => {
+            if s.has(&a[0]) {
+                return Ok(Value::Bool(false));
+            }
+            Ok(Value::Bool(Rc::make_mut(s).add(std::mem::take(&mut a[0]))))
+        }
+        v => Err(rt(
+            "E-RT-TYPE",
+            format!(
+                "add expects a Set (use push for lists, m[k] = v for maps), got {}",
+                show(p, v)
+            ),
+        )),
+    }
+}
+
+fn m_remove(p: &Program, t: &mut Value, a: &mut [Value]) -> R<Value> {
+    match t {
+        Value::Set(s) => {
+            if !s.has(&a[0]) {
+                return Ok(Value::Bool(false));
+            }
+            Ok(Value::Bool(Rc::make_mut(s).remove(&a[0])))
+        }
+        Value::Map(m) => {
+            if !m.contains(&a[0]) {
+                return Ok(Value::Bool(false));
+            }
+            Ok(Value::Bool(Rc::make_mut(m).remove(&a[0])))
+        }
+        v => Err(rt(
+            "E-RT-TYPE",
+            format!("remove expects a Set or Map, got {}", show(p, v)),
+        )),
+    }
+}
+
+fn m_clear(p: &Program, t: &mut Value, _: &mut [Value]) -> R<Value> {
+    match t {
+        Value::List(l) => *l = Rc::new(vec![]),
+        Value::Map(m) => *m = Rc::new(MapObj::default()),
+        Value::Set(s) => *s = Rc::new(SetObj::default()),
+        Value::Heap(h) => *h = Rc::new(HeapObj::default()),
+        v => {
+            return Err(rt(
+                "E-RT-TYPE",
+                format!("clear expects a collection, got {}", show(p, v)),
+            ));
+        }
+    }
+    Ok(Value::Unit)
+}
+
+// ---- maps and sets ----
+
+fn b_empty_map(_: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let mut m = MapObj::default();
+    if a.len() == 1 {
+        m.dflt = Some(std::mem::take(&mut a[0]));
+    }
+    Ok(Value::Map(Rc::new(m)))
+}
+
+fn b_set_of(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if a[0].is_text() {
+        let mut buf = [0u8; 4];
+        let s = SetObj::from_items(a[0].str().chars().map(|c| text_of(c.encode_utf8(&mut buf))));
+        return Ok(Value::Set(Rc::new(s)));
+    }
+    let xs = seq(vm, "set_of", &a[0])?;
+    Ok(Value::Set(Rc::new(SetObj::from_items(xs.iter().cloned()))))
+}
+
+fn b_map_of(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let xs = seq(vm, "map_of", &a[0])?;
+    let mut m = MapObj::default();
+    for x in xs.iter() {
+        if x.tag() != Some(PAIR_ID) {
+            return Err(type_err(vm, "map_of", "a List of Pair", x));
+        }
+        m.set(x.field(0).clone(), x.field(1).clone());
+    }
+    Ok(Value::Map(Rc::new(m)))
+}
+
+fn map_part(vm: &Vm, f: &str, v: &Value, g: impl Fn(&MapObj) -> Value) -> R<Value> {
+    match v {
+        Value::Map(m) => Ok(g(m)),
+        v => Err(type_err(vm, f, "a Map", v)),
+    }
+}
+
+fn set_op(vm: &mut Vm, name: &str, a: &mut [Value], keep: fn(bool, bool) -> bool) -> R<Value> {
+    let (Value::Set(x), Value::Set(y)) = (&a[0], &a[1]) else {
+        return Err(rt(
+            "E-RT-TYPE",
+            format!(
+                "{name} expects two Sets, got {} and {}",
+                a[0].kind().name(),
+                a[1].kind().name()
+            ),
+        ));
+    };
+    let _ = vm;
+    let mut out = SetObj::default();
+    for v in &x.items {
+        if keep(true, y.has(v)) {
+            out.add(v.clone());
+        }
+    }
+    for v in &y.items {
+        if keep(x.has(v), true) {
+            out.add(v.clone());
+        }
+    }
+    Ok(Value::Set(Rc::new(out)))
+}
+
+// ---- math ----
+
+fn b_abs(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if let Value::Float(f) = a[0] {
+        return Ok(Value::Float(f.abs()));
+    }
+    let n = arg_int(vm, "abs", &a[0])?;
+    n.checked_abs()
+        .map(Value::Int)
+        .ok_or_else(|| rt("E-RT-OVERFLOW", "abs overflows".into()))
+}
+
+fn b_pow(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if let (Value::Float(b), Value::Float(e)) = (&a[0], &a[1]) {
+        return Ok(Value::Float(b.powf(*e)));
+    }
+    let b = arg_int(vm, "pow", &a[0])?;
+    let mut e = arg_int(vm, "pow", &a[1])?;
+    if e < 0 {
+        return Err(rt("E-RT-ARG", "pow with a negative exponent; use Floats".into()));
+    }
+    let mut r: i64 = 1;
+    while e > 0 {
+        r = mul_int(r, b)?;
+        e -= 1;
+    }
+    Ok(Value::Int(r))
+}
+
+fn gcd(x: i64, y: i64) -> i64 {
+    let (mut x, mut y) = (x.wrapping_abs(), y.wrapping_abs());
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    x
+}
+
+fn base_arg(vm: &Vm, f: &str, v: &Value) -> R<u32> {
+    let b = arg_int(vm, f, v)?;
+    if !(2..=36).contains(&b) {
+        return Err(rt("E-RT-ARG", format!("{f}: base must be 2 to 36, got {b}")));
+    }
+    Ok(b as u32)
+}
+
+fn b_to_base(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let n = arg_int(vm, "to_base", &a[0])?;
+    let b = base_arg(vm, "to_base", &a[1])? as u64;
+    if n == 0 {
+        return Ok(Value::ascii(b'0'));
+    }
+    let neg = n < 0;
+    let mut u = n.unsigned_abs();
+    let mut digits = vec![];
+    while u > 0 {
+        let d = (u % b) as u8;
+        digits.push(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+        u /= b;
+    }
+    if neg {
+        digits.push(b'-');
+    }
+    digits.reverse();
+    Ok(Value::string(String::from_utf8(digits).unwrap()))
+}
+
+fn b_from_base(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let s = arg_text(vm, "from_base", &a[0])?.trim();
+    let b = base_arg(vm, "from_base", &a[1])?;
+    match parse_i64(s, b) {
+        Some(n) => Ok(Value::Int(n)),
+        None => {
+            let mut q = String::new();
+            go_quote(s, &mut q);
+            Err(rt(
+                "E-RT-PARSE",
+                format!("from_base: {q} is not an integer in base {b}"),
+            ))
+        }
+    }
+}
+
+fn b_lcm(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let x = arg_int(vm, "lcm", &a[0])?;
+    let y = arg_int(vm, "lcm", &a[1])?;
+    if x == 0 || y == 0 {
+        return Ok(Value::Int(0));
+    }
+    let r = mul_int(x / gcd(x, y), y)?;
+    Ok(Value::Int(r.wrapping_abs()))
+}
+
+fn b_sqrt(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    match a[0] {
+        Value::Int(n) => Ok(Value::Float((n as f64).sqrt())),
+        Value::Float(f) => Ok(Value::Float(f.sqrt())),
+        ref v => Err(type_err(vm, "sqrt", "a Float", v)),
+    }
+}
+
+fn b_isqrt(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let n = arg_int(vm, "isqrt", &a[0])?;
+    if n < 0 {
+        return Err(rt("E-RT-ARG", "isqrt of a negative number".into()));
+    }
+    let mut r = (n as f64).sqrt() as i64;
+    while r.checked_mul(r).is_none_or(|x| x > n) {
+        r -= 1;
+    }
+    while (r + 1).checked_mul(r + 1).is_some_and(|x| x <= n) {
+        r += 1;
+    }
+    Ok(Value::Int(r))
+}
+
+fn to_int_f(vm: &mut Vm, name: &str, v: &Value, f: fn(f64) -> f64) -> R<Value> {
+    match v {
+        Value::Int(n) => Ok(Value::Int(*n)),
+        Value::Float(x) => {
+            let r = f(*x);
+            if r.is_nan() || r >= 9.223_372_036_854_775_807e18 || r < -9.223_372_036_854_775_808e18 {
+                return Err(rt(
+                    "E-RT-OVERFLOW",
+                    format!("{name}({}) does not fit in Int", format_float(*x)),
+                ));
+            }
+            Ok(Value::Int(r as i64))
+        }
+        v => Err(type_err(vm, name, "a Float", v)),
+    }
+}
+
+#[allow(dead_code)]
+fn unused(_: i64, n: usize) -> Box<crate::vm::RtErr> {
+    index_error(0, n)
+}

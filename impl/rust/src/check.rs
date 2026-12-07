@@ -1,0 +1,1141 @@
+//! The static checker infers a type for every expression, one top-level definition at a time, by
+//! unification: signatures are annotated, so inference only fills in locals, lambdas, empty collections
+//! and the type arguments of generic calls. Builtins are overloaded, so a call whose argument types are
+//! not known yet waits in `pending` until they are; at the end of the definition anything still unknown
+//! stays unknown. Name resolution mirrors codegen's exactly.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::builtins;
+use crate::compiler::{Compiler, Sym, SymKind, uses};
+use crate::diag::Pos;
+use crate::hints::field_hint;
+use crate::sigs::{BSig, fit, is_custom, is_tvar_te, sig_list, sig_ty};
+use crate::types::{BOOL, FLOAT, INT, RANGE, TEXT, Ty, UNIT};
+
+/// A check that waits until a type's outermost form is known.
+#[derive(Clone)]
+enum Task {
+    Numeric {
+        pos: Pos,
+        what: String,
+    },
+    Elem {
+        pos: Pos,
+        e: Ty,
+        what: String,
+    },
+    Field {
+        pos: Pos,
+        name: String,
+        r: Ty,
+        use_: &'static str,
+    },
+    Index {
+        pos: Pos,
+        idx_pos: Pos,
+        it: Ty,
+        r: Ty,
+    },
+    Try {
+        pos: Pos,
+        r: Ty,
+        ret: Ty,
+        try_free: bool,
+    },
+    Concat {
+        pos: Pos,
+    },
+    Apply {
+        pos: Pos,
+        args: Vec<Ty>,
+        arg_pos: Vec<Pos>,
+        r: Ty,
+    },
+    For {
+        pos: Pos,
+        elems: Vec<Ty>,
+    },
+}
+
+#[derive(Clone)]
+enum Pending {
+    WhenKnown(Ty, Task),
+    BuiltinValue {
+        pos: Pos,
+        name: &'static str,
+        min: usize,
+        max: usize,
+        f: Ty,
+    },
+    Builtin {
+        pos: Pos,
+        name: String,
+        args: Vec<Ty>,
+        r: Ty,
+        alts: Rc<Vec<BSig>>,
+    },
+    Bfs {
+        pos: Pos,
+        args: Vec<Ty>,
+        s: Ty,
+    },
+}
+
+/// A def, const, test or lambda body being checked.
+struct TFn {
+    scopes: Vec<HashMap<String, Ty>>,
+    /// What `return` and a failing `?` leave with.
+    ret: Ty,
+    /// A test: `?` may leave with anything (the test then fails).
+    try_free: bool,
+}
+
+struct Checker<'a, 'm> {
+    c: &'a mut Compiler<'m>,
+    owner: String,
+    from: Sym,
+    fns: Vec<TFn>,
+    tenv: HashMap<String, Ty>,
+    pending: Vec<Pending>,
+}
+
+impl<'m> Compiler<'m> {
+    /// Types every const, def and test; codegen reads the results from expr_ty.
+    pub fn check_program(&mut self) {
+        let m = self.m;
+        for (i, k) in m.consts.iter().enumerate() {
+            self.const_decl.entry(k.name.clone()).or_insert(i);
+        }
+        for (i, k) in m.consts.iter().enumerate() {
+            if self.const_decl.get(&k.name) == Some(&i) {
+                self.const_type(&k.name);
+            }
+        }
+        for (i, d) in m.defs.iter().enumerate() {
+            if self.defs.get(&d.name) == Some(&i) {
+                self.check_def(d);
+            }
+        }
+        for t in &m.tests {
+            let mut k = Checker::new(self, &t.name, BOOL, Sym::new(SymKind::Test, &t.name));
+            k.fns[0].try_free = true;
+            k.push();
+            let bt = k.block(&t.body, true);
+            k.pop();
+            k.expect(t.body.last_pos(t.pos), bt, BOOL, "a test must end in a Bool");
+            k.solve();
+        }
+    }
+
+    /// The type of a constant, checked on first use. A constant that depends on itself gets an unknown
+    /// type here; codegen reports the cycle at run time.
+    pub fn const_type(&mut self, name: &str) -> Ty {
+        if let Some(t) = self.const_ty.get(name) {
+            return *t;
+        }
+        let m = self.m;
+        let Some(&di) = self.const_decl.get(name) else {
+            return self.ty.var();
+        };
+        if self.const_busy.contains(name) {
+            return self.ty.var();
+        }
+        let decl = &m.consts[di];
+        self.const_busy.insert(name.to_string());
+        let t = self.ty.var();
+        let mut k = Checker::new(self, name, t, Sym::new(SymKind::Const, name));
+        if let Some(te) = &decl.ty {
+            k.type_refs(Some(te));
+            let owner = k.owner.clone();
+            let at = k.c.ty_of(Some(te), &HashMap::new(), Some(&owner));
+            k.expect(decl.pos, at, t, &format!("constant `{name}`"));
+        }
+        let xt = k.expr(&decl.x);
+        k.expect(decl.x.pos, xt, t, &format!("constant `{name}`"));
+        k.solve();
+        self.const_ty.insert(name.to_string(), t);
+        self.const_busy.remove(name);
+        t
+    }
+
+    /// Instantiates d's signature; env maps its type parameters (rigid inside d, fresh at a call).
+    fn def_sig(&mut self, d: &Def, env: &HashMap<String, Ty>, owner: Option<&str>) -> (Vec<Ty>, Ty) {
+        let params = d.params.iter().map(|p| self.ty_of(p.ty.as_ref(), env, owner)).collect();
+        (params, self.ty_of(Some(&d.ret), env, owner))
+    }
+
+    fn inst_def(&mut self, d: &Def) -> (Vec<Ty>, Ty) {
+        let mut env = HashMap::new();
+        for tp in &d.tparams {
+            let v = self.ty.var();
+            env.insert(tp.clone(), v);
+        }
+        self.def_sig(d, &env, None)
+    }
+
+    fn check_def(&mut self, d: &'m Def) {
+        let mut tenv = HashMap::new();
+        for tp in &d.tparams {
+            let r = self.ty.rigid(tp);
+            tenv.insert(tp.clone(), r);
+        }
+        let (params, ret) = self.def_sig(d, &tenv, Some(&d.name));
+        let mut k = Checker::new(self, &d.name, ret, Sym::new(SymKind::Def, &d.name));
+        k.tenv = tenv;
+        for (i, p) in d.params.iter().enumerate() {
+            k.type_refs(p.ty.as_ref());
+            k.declare(&p.name, params[i]);
+        }
+        k.type_refs(Some(&d.ret));
+        for r in &d.requires {
+            let t = k.expr(r);
+            k.expect(r.pos, t, BOOL, "a `requires` clause");
+        }
+        k.push();
+        let bt = k.block(&d.body, true);
+        k.pop();
+        k.expect(d.body.last_pos(d.pos), bt, ret, &format!("the result of `{}`", d.name));
+        k.push();
+        k.declare("result", ret);
+        for e in &d.ensures {
+            let t = k.expr(e);
+            k.expect(e.pos, t, BOOL, "an `ensures` clause");
+        }
+        k.pop();
+        k.solve();
+    }
+}
+
+impl<'a, 'm> Checker<'a, 'm> {
+    fn new(c: &'a mut Compiler<'m>, owner: &str, ret: Ty, from: Sym) -> Checker<'a, 'm> {
+        Checker {
+            c,
+            owner: owner.to_string(),
+            from,
+            fns: vec![TFn {
+                scopes: vec![HashMap::new()],
+                ret,
+                try_free: false,
+            }],
+            tenv: HashMap::new(),
+            pending: vec![],
+        }
+    }
+
+    fn err(&mut self, pos: Pos, code: &str, fix: &str, msg: String) {
+        let owner = self.owner.clone();
+        self.c.err_at(pos, &owner, code, fix, msg);
+    }
+
+    fn show(&self, t: Ty) -> String {
+        self.c.ty.show(t)
+    }
+
+    fn rf(&mut self, to: Sym, pos: Pos, use_: &'static str) {
+        let from = self.from.clone();
+        self.c.add_ref(&from, to, pos, use_);
+    }
+
+    fn type_refs(&mut self, te: Option<&TypeExpr>) {
+        if !self.c.want_refs {
+            return;
+        }
+        let from = self.from.clone();
+        let tenv: Vec<String> = self.tenv.keys().cloned().collect();
+        self.c.type_refs(&from, te, &|n| tenv.iter().any(|p| p == n));
+    }
+
+    /// Unifies got with want, reporting E-TYPE-MISMATCH (what names the place) when they differ.
+    fn expect(&mut self, pos: Pos, got: Ty, want: Ty, what: &str) -> bool {
+        if self.c.ty.unify(got, want) {
+            return true;
+        }
+        let (g, w) = (self.c.ty.name(got).to_string(), self.c.ty.name(want).to_string());
+        let fix = if g == "Int" && w == "Float" || g == "Float" && w == "Int" {
+            "there are no implicit conversions: use to_float(x), or floor/round/trunc"
+        } else {
+            ""
+        };
+        let msg = format!("{what}: expected {}, got {}", self.show(want), self.show(got));
+        self.err(pos, "E-TYPE-MISMATCH", fix, msg);
+        false
+    }
+
+    /// Runs the task with t's outermost form as soon as that is known: now, or later in the definition.
+    /// The task never runs if t stays unknown.
+    fn when_known(&mut self, t: Ty, task: Task) {
+        if !self.c.ty.is_var(t) {
+            let p = self.c.ty.prune(t);
+            self.run_task(p, task);
+            return;
+        }
+        self.pending.push(Pending::WhenKnown(t, task));
+    }
+
+    /// Settles the pending checks. When none can make progress, the oldest is told it is final (it gives
+    /// up, or takes a default), which may unblock the others.
+    fn solve(&mut self) {
+        while !self.pending.is_empty() {
+            let mut progress = false;
+            let mut i = 0;
+            while i < self.pending.len() {
+                let p = self.pending[i].clone();
+                if self.try_pending(p, false) {
+                    self.pending.remove(i);
+                    progress = true;
+                } else {
+                    i += 1;
+                }
+            }
+            if !progress {
+                let p = self.pending.remove(0);
+                self.try_pending(p, true);
+            }
+        }
+    }
+
+    fn try_pending(&mut self, p: Pending, fin: bool) -> bool {
+        match p {
+            Pending::WhenKnown(t, task) => {
+                if !self.c.ty.is_var(t) {
+                    let p = self.c.ty.prune(t);
+                    self.run_task(p, task);
+                    return true;
+                }
+                fin
+            }
+            Pending::BuiltinValue { pos, name, min, max, f } => {
+                let isvar = self.c.ty.is_var(f);
+                if isvar && !fin {
+                    return false;
+                }
+                let mut n = min;
+                if !isvar && self.c.ty.name(f) == "Fn" {
+                    let k = self.c.ty.nargs(f) - 1;
+                    if k >= min && k <= max {
+                        n = k;
+                    }
+                }
+                let mk = self.builtin_fn_ty(pos, name, n);
+                self.expect(pos, f, mk, &format!("`{name}` used as a value"));
+                true
+            }
+            Pending::Builtin {
+                pos,
+                name,
+                args,
+                r,
+                alts,
+            } => self.try_builtin(pos, &name, &args, r, &alts, fin),
+            Pending::Bfs { pos, args, s } => {
+                let a = self.c.ty.prune(args[0]);
+                let one = self.c.ty.may_equal(a, s);
+                let t = &self.c.ty;
+                let many = !t.is_var(a)
+                    && !t.is_rigid(a)
+                    && (t.name(a) == "List" || t.name(a) == "Set")
+                    && t.may_equal(t.arg(a, 0), s);
+                if one && many && !fin || t.is_var(a) && !fin {
+                    return false;
+                }
+                if many && !one {
+                    let e = self.c.ty.arg(a, 0);
+                    self.expect(pos, e, s, "a start of `bfs`");
+                } else {
+                    self.expect(pos, args[0], s, "argument 1 of `bfs`");
+                }
+                true
+            }
+        }
+    }
+
+    fn run_task(&mut self, t: Ty, task: Task) {
+        match task {
+            Task::Numeric { pos, what } => {
+                if !self.is_num(t) {
+                    let fix = if self.c.ty.name(t) == "Text" && what == "`+`" {
+                        "join text with ++"
+                    } else {
+                        ""
+                    };
+                    let msg = format!("{what} needs Int or Float, got {}", self.show(t));
+                    self.err(pos, "E-TYPE-OPERAND", fix, msg);
+                }
+            }
+            Task::Elem { pos, e, what } => {
+                let ty = &self.c.ty;
+                if ty.is_rigid(t) {
+                } else if matches!(ty.name(t), "List" | "Set" | "Map") {
+                    let a = ty.arg(t, 0);
+                    self.c.ty.unify(e, a);
+                    return;
+                } else if ty.name(t) == "Range" {
+                    self.c.ty.unify(e, INT);
+                    return;
+                }
+                let msg = format!("{what} needs a List, Set, Map or Range, got {}", self.show(t));
+                self.err(pos, "E-TYPE-OPERAND", "", msg);
+            }
+            Task::Field { pos, name, r, use_ } => self.field(pos, t, &name, r, use_),
+            Task::Index { pos, idx_pos, it, r } => {
+                if self.c.ty.is(t, "List") {
+                    self.expect(idx_pos, it, INT, "list index");
+                    let a = self.c.ty.arg(t, 0);
+                    self.c.ty.unify(r, a);
+                } else if self.c.ty.is(t, "Map") {
+                    let (k, v) = (self.c.ty.arg(t, 0), self.c.ty.arg(t, 1));
+                    self.expect(idx_pos, it, k, "map key");
+                    self.c.ty.unify(r, v);
+                } else {
+                    let fix = if self.c.ty.name(t) == "Text" {
+                        "use chars(t)[i] or slice(t, a, b)"
+                    } else {
+                        ""
+                    };
+                    let msg = format!("only a List or Map can be indexed, got {}", self.show(t));
+                    self.err(pos, "E-TYPE-OPERAND", fix, msg);
+                }
+            }
+            Task::Try { pos, r, ret, try_free } => {
+                if self.c.ty.is(t, "Option") {
+                    let a = self.c.ty.arg(t, 0);
+                    self.c.ty.unify(r, a);
+                    if !try_free {
+                        let v = self.c.ty.var();
+                        let want = self.c.ty.con("Option", &[v]);
+                        self.expect(pos, ret, want, "`?` on an Option leaves with None, so the result");
+                    }
+                } else if self.c.ty.is(t, "Result") {
+                    let a = self.c.ty.arg(t, 0);
+                    self.c.ty.unify(r, a);
+                    if !try_free {
+                        let v = self.c.ty.var();
+                        let e = self.c.ty.arg(t, 1);
+                        let want = self.c.ty.con("Result", &[v, e]);
+                        self.expect(pos, ret, want, "`?` on a Result leaves with its Err, so the result");
+                    }
+                } else {
+                    let msg = format!("`?` needs an Option or Result, got {}", self.show(t));
+                    self.err(pos, "E-TYPE-OPERAND", "", msg);
+                }
+            }
+            Task::Concat { pos } => {
+                if self.c.ty.is_rigid(t) || self.c.ty.name(t) != "Text" && self.c.ty.name(t) != "List" {
+                    let msg = format!("`++` joins two Texts or two Lists, got {}", self.show(t));
+                    self.err(pos, "E-TYPE-OPERAND", "convert with str(x)", msg);
+                }
+            }
+            Task::Apply { pos, args, arg_pos, r } => {
+                if self.c.ty.name(t) != "Fn" || self.c.ty.is_rigid(t) {
+                    let msg = format!("only a function can be called, got {}", self.show(t));
+                    self.err(pos, "E-TYPE-OPERAND", "", msg);
+                    return;
+                }
+                let n = self.c.ty.nargs(t) - 1;
+                if n != args.len() {
+                    let msg = format!("this function takes {n} arguments, got {}", args.len());
+                    self.err(pos, "E-TYPE-MISMATCH", "", msg);
+                    return;
+                }
+                for (i, a) in args.iter().enumerate() {
+                    let p = self.c.ty.arg(t, i);
+                    self.expect(arg_pos[i], *a, p, &format!("argument {}", i + 1));
+                }
+                let res = self.c.ty.arg(t, n);
+                self.c.ty.unify(r, res);
+            }
+            Task::For { pos, elems } => {
+                let ty = &self.c.ty;
+                let got: Option<(Ty, Ty)> = if ty.is_rigid(t) {
+                    None
+                } else {
+                    match ty.name(t) {
+                        "List" | "Set" => Some((INT, ty.arg(t, 0))),
+                        "Map" => Some((ty.arg(t, 0), ty.arg(t, 1))),
+                        "Range" => Some((INT, INT)),
+                        _ => None,
+                    }
+                };
+                let Some(got) = got else {
+                    let msg = format!("`for` iterates over a List, Set, Map or Range, got {}", self.show(t));
+                    self.err(pos, "E-TYPE-OPERAND", "", msg);
+                    return;
+                };
+                if elems.len() == 1 {
+                    if self.c.ty.name(t) == "Map" {
+                        self.c.ty.unify(elems[0], got.0); // a Map iterates by key
+                    } else {
+                        self.c.ty.unify(elems[0], got.1);
+                    }
+                    return;
+                }
+                self.c.ty.unify(elems[0], got.0);
+                self.c.ty.unify(elems[1], got.1);
+            }
+        }
+    }
+
+    fn push(&mut self) {
+        self.fns.last_mut().unwrap().scopes.push(HashMap::new());
+    }
+
+    fn pop(&mut self) {
+        self.fns.last_mut().unwrap().scopes.pop();
+    }
+
+    fn declare(&mut self, name: &str, t: Ty) {
+        self.fns
+            .last_mut()
+            .unwrap()
+            .scopes
+            .last_mut()
+            .unwrap()
+            .insert(name.to_string(), t);
+    }
+
+    /// A local of this function or of an enclosing one (a capture).
+    fn lookup(&self, name: &str) -> Option<Ty> {
+        for f in self.fns.iter().rev() {
+            for s in f.scopes.iter().rev() {
+                if let Some(t) = s.get(name) {
+                    return Some(*t);
+                }
+            }
+        }
+        None
+    }
+
+    fn is_num(&self, t: Ty) -> bool {
+        !self.c.ty.is_rigid(t) && matches!(self.c.ty.name(t), "Int" | "Float")
+    }
+
+    /// Requires t to be Int or Float, for the operator or builtin named by what.
+    fn numeric(&mut self, pos: Pos, t: Ty, what: &str) {
+        self.when_known(t, Task::Numeric { pos, what: what.into() });
+    }
+
+    /// The element type of a sequence (List, Set, Map keys, Range), for the builtin named by what.
+    fn elem_of(&mut self, pos: Pos, t: Ty, what: &str) -> Ty {
+        let e = self.c.ty.var();
+        self.when_known(
+            t,
+            Task::Elem {
+                pos,
+                e,
+                what: what.into(),
+            },
+        );
+        e
+    }
+
+    // ---- statements ----
+
+    /// Checks statements (the caller pushes a scope). With want, the block's value is used: it is its
+    /// final expression's, or Unit.
+    fn block(&mut self, b: &Block, want: bool) -> Ty {
+        let mut result = UNIT;
+        let n = b.stmts.len();
+        for (i, s) in b.stmts.iter().enumerate() {
+            let last = i + 1 == n;
+            match s {
+                Stmt::Let { pat, ty, x, .. } => {
+                    let mut xt = self.expr(x);
+                    if let Some(te) = ty {
+                        self.type_refs(Some(te));
+                        let owner = self.owner.clone();
+                        let tenv = self.tenv.clone();
+                        let at = self.c.ty_of(Some(te), &tenv, Some(&owner));
+                        self.expect(x.pos, xt, at, "the value of this `let`");
+                        xt = at;
+                    }
+                    self.pattern(pat, xt);
+                }
+                Stmt::Assign { pos, target, x, op } => self.assign(*pos, target, x, *op),
+                Stmt::Expr { x, .. } => {
+                    let t = self.expr_w(x, last && want);
+                    if last {
+                        result = t;
+                    }
+                }
+            }
+            if last && !matches!(s, Stmt::Expr { .. }) {
+                result = UNIT;
+            }
+        }
+        result
+    }
+
+    fn assign(&mut self, pos: Pos, target: &Expr, x: &Expr, op: Option<BinOp>) {
+        let tt = self.expr(target);
+        let vt = self.expr(x);
+        match op {
+            None => {
+                self.expect(x.pos, vt, tt, "assigned value");
+            }
+            Some(op) => {
+                let r = self.binop(pos, op, tt, vt);
+                self.expect(x.pos, r, tt, &format!("`{}=` result", op.as_str()));
+            }
+        }
+    }
+
+    fn pattern(&mut self, p: &Pattern, t: Ty) {
+        match &p.kind {
+            PatKind::Wild => {}
+            PatKind::Bind(name) => self.declare(name, t),
+            PatKind::Lit(x) => {
+                let lt = self.expr(x);
+                self.expect(p.pos, t, lt, "pattern");
+            }
+            PatKind::Text(parts) => {
+                self.expect(p.pos, t, TEXT, "text pattern");
+                for part in parts {
+                    if let PatKind::Bind(n) = &part.kind {
+                        self.declare(n, TEXT);
+                    }
+                }
+            }
+            PatKind::Ctor { name, args } => {
+                if self.c.ctor(name).is_none() {
+                    return;
+                }
+                self.rf(Sym::new(SymKind::Ctor, name), p.pos, uses::PATTERN);
+                let (res, fields) = self.c.ctor_type(name);
+                self.expect(p.pos, t, res, &format!("pattern `{name}`"));
+                if args.len() == fields.len() {
+                    for (i, a) in args.iter().enumerate() {
+                        self.pattern(a, fields[i]);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- expressions ----
+
+    fn expr(&mut self, e: &Expr) -> Ty {
+        self.expr_w(e, true)
+    }
+
+    /// Checks e and records its type. want is false when e's value is discarded, so the branches of an
+    /// `if` or `match` need not agree.
+    fn expr_w(&mut self, e: &Expr, want: bool) -> Ty {
+        let t = self.infer(e, want);
+        self.c.expr_ty[e.id as usize] = t;
+        t
+    }
+
+    fn infer(&mut self, e: &Expr, want: bool) -> Ty {
+        match &e.kind {
+            ExprKind::Int(_) => INT,
+            ExprKind::Float(_) => FLOAT,
+            ExprKind::Text(_) => TEXT,
+            ExprKind::Bool(_) => BOOL,
+            ExprKind::Ident(name) => self.ident(e.pos, name),
+            ExprKind::List(elems) => {
+                let el = self.c.ty.var();
+                for x in elems {
+                    let t = self.expr(x);
+                    self.expect(x.pos, t, el, "list elements must have one type");
+                }
+                self.c.ty.con("List", &[el])
+            }
+            ExprKind::Record { ty, fields } => {
+                let Some(ci) = self.c.records.get(ty).copied() else {
+                    for f in fields {
+                        self.expr(&f.x);
+                    }
+                    return self.c.ty.var();
+                };
+                self.rf(Sym::new(SymKind::Ctor, ty), e.pos, uses::RECORD);
+                let (res, ftys) = self.c.ctor_type(ty);
+                let names = self.c.ctors[ci as usize].fields.clone();
+                for f in fields {
+                    let ft = self.expr(&f.x);
+                    for (i, n) in names.iter().enumerate() {
+                        if *n == f.name && i < ftys.len() {
+                            self.rf(Sym::field(ty, &f.name), f.pos, uses::FIELD_INIT);
+                            self.expect(f.x.pos, ft, ftys[i], &format!("field `{}` of {ty}", f.name));
+                        }
+                    }
+                }
+                res
+            }
+            ExprKind::Call { func, args, method } => self.call(e, func, args, *method),
+            ExprKind::Field { x, name } => {
+                let xt = self.expr(x);
+                let r = self.c.ty.var();
+                self.when_known(
+                    xt,
+                    Task::Field {
+                        pos: e.pos,
+                        name: name.clone(),
+                        r,
+                        use_: uses::FIELD,
+                    },
+                );
+                r
+            }
+            ExprKind::Index { x, idx } => {
+                let ct = self.expr(x);
+                let it = self.expr(idx);
+                let r = self.c.ty.var();
+                self.when_known(
+                    ct,
+                    Task::Index {
+                        pos: e.pos,
+                        idx_pos: idx.pos,
+                        it,
+                        r,
+                    },
+                );
+                r
+            }
+            ExprKind::Unary { op, x } => {
+                let xt = self.expr(x);
+                if *op == UnOp::Not {
+                    self.expect(x.pos, xt, BOOL, "`not`");
+                    return BOOL;
+                }
+                self.numeric(e.pos, xt, "unary `-`");
+                xt
+            }
+            ExprKind::Binary { op, l, r } => {
+                let lt = self.expr(l);
+                let rt = self.expr(r);
+                self.binop(e.pos, *op, lt, rt)
+            }
+            ExprKind::Range { lo, hi, .. } => {
+                let t = self.expr(lo);
+                self.expect(lo.pos, t, INT, "range bound");
+                let t = self.expr(hi);
+                self.expect(hi.pos, t, INT, "range bound");
+                RANGE
+            }
+            ExprKind::If { conds, thens, els } => {
+                let r = self.c.ty.var();
+                for (i, cond) in conds.iter().enumerate() {
+                    let t = self.expr(cond);
+                    self.expect(cond.pos, t, BOOL, "`if` condition");
+                    self.branch(&thens[i], want && els.is_some(), r);
+                }
+                let Some(els) = els else { return UNIT };
+                self.branch(els, want, r);
+                if !want { UNIT } else { r }
+            }
+            ExprKind::Match { scrut, arms } => {
+                let st = self.expr(scrut);
+                let r = self.c.ty.var();
+                for arm in arms {
+                    self.push();
+                    self.pattern(&arm.pat, st);
+                    if let Some(g) = &arm.guard {
+                        let t = self.expr(g);
+                        self.expect(g.pos, t, BOOL, "guard");
+                    }
+                    let bt = self.expr_w(&arm.body, want);
+                    if want {
+                        self.expect(arm.body.pos, bt, r, "`match` arms must have one type");
+                    }
+                    self.pop();
+                }
+                if !want { UNIT } else { r }
+            }
+            ExprKind::Block(b) => {
+                self.push();
+                let t = self.block(b, want);
+                self.pop();
+                t
+            }
+            ExprKind::For { pats, iter, body } => {
+                let it = self.expr(iter);
+                let elems: Vec<Ty> = pats.iter().map(|_| self.c.ty.var()).collect();
+                self.when_known(
+                    it,
+                    Task::For {
+                        pos: iter.pos,
+                        elems: elems.clone(),
+                    },
+                );
+                self.push();
+                for (i, p) in pats.iter().enumerate() {
+                    self.pattern(p, elems[i]);
+                }
+                self.push();
+                self.block(body, false);
+                self.pop();
+                self.pop();
+                UNIT
+            }
+            ExprKind::While { cond, body } => {
+                let t = self.expr(cond);
+                self.expect(cond.pos, t, BOOL, "`while` condition");
+                self.push();
+                self.block(body, false);
+                self.pop();
+                UNIT
+            }
+            ExprKind::Break | ExprKind::Continue => self.c.ty.var(),
+            ExprKind::Lambda { params, body } => self.lambda(params, body),
+            ExprKind::With { x, fields } => {
+                let xt = self.expr(x);
+                for f in fields {
+                    let ft = self.expr(&f.x);
+                    self.when_known(
+                        xt,
+                        Task::Field {
+                            pos: f.pos,
+                            name: f.name.clone(),
+                            r: ft,
+                            use_: uses::FIELD_INIT,
+                        },
+                    );
+                }
+                xt
+            }
+            ExprKind::Try(x) => {
+                let xt = self.expr(x);
+                let r = self.c.ty.var();
+                let f = self.fns.last().unwrap();
+                let task = Task::Try {
+                    pos: e.pos,
+                    r,
+                    ret: f.ret,
+                    try_free: f.try_free,
+                };
+                self.when_known(xt, task);
+                r
+            }
+            ExprKind::Return(x) => {
+                let xt = self.expr(x);
+                let ret = self.fns.last().unwrap().ret;
+                self.expect(x.pos, xt, ret, "`return` value");
+                self.c.ty.var()
+            }
+        }
+    }
+
+    /// One branch of an `if`; with want, its value must have type r.
+    fn branch(&mut self, b: &Block, want: bool, r: Ty) {
+        self.push();
+        let t = self.block(b, want);
+        self.pop();
+        if want {
+            self.expect(b.last_pos(b.pos), t, r, "`if` branches must have one type");
+        }
+    }
+
+    /// Unifies r with the type of field name of a value of type t; use_ says how the field is named.
+    fn field(&mut self, pos: Pos, t: Ty, name: &str, r: Ty, use_: &'static str) {
+        let (ft, consistent) = self.c.field_of(t, name);
+        let Some(ft) = ft else {
+            let msg = format!("{} has no field `{name}`", self.show(t));
+            self.err(pos, "E-TYPE-FIELD", &field_hint(name), msg);
+            return;
+        };
+        let tn = self.c.ty.name(t).to_string();
+        self.rf(Sym::field(&tn, name), pos, use_);
+        if !consistent {
+            self.err(
+                pos,
+                "E-TYPE-FIELD",
+                "",
+                format!("the constructors of {tn} give field `{name}` different types"),
+            );
+        }
+        self.expect(pos, r, ft, &format!("field `{name}`"));
+    }
+
+    fn binop(&mut self, pos: Pos, op: BinOp, l: Ty, r: Ty) -> Ty {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            let what = format!("`{}`", op.as_str());
+            self.expect(pos, l, BOOL, &what);
+            self.expect(pos, r, BOOL, &what);
+            return BOOL;
+        }
+        self.expect(
+            pos,
+            r,
+            l,
+            &format!("both sides of `{}` must have one type", op.as_str()),
+        );
+        if op.is_arith() {
+            self.numeric(pos, l, &format!("`{}`", op.as_str()));
+            return l;
+        }
+        if op == BinOp::Concat {
+            self.when_known(l, Task::Concat { pos });
+            return l;
+        }
+        BOOL
+    }
+
+    fn ident(&mut self, pos: Pos, name: &str) -> Ty {
+        if let Some(t) = self.lookup(name) {
+            return t;
+        }
+        if self.c.globals.contains_key(name) {
+            self.rf(Sym::new(SymKind::Const, name), pos, uses::VALUE);
+            return self.c.const_type(name);
+        }
+        if let Some(d) = self.c.def(name) {
+            self.rf(Sym::new(SymKind::Def, name), pos, uses::VALUE);
+            let (params, ret) = self.c.inst_def(d);
+            return self.c.ty.func(&params, ret);
+        }
+        if let Some(ci) = self.c.ctor(name) {
+            let nf = ci.fields.len();
+            self.rf(Sym::new(SymKind::Ctor, name), pos, uses::VALUE);
+            if nf == 0 {
+                return self.c.ctor_type(name).0;
+            }
+            return self.c.ty.var();
+        }
+        if let Some(b) = builtins::public(name) {
+            self.rf(Sym::new(SymKind::Builtin, name), pos, uses::VALUE);
+            return self.builtin_value(pos, b.name, b.min as usize, b.max as usize);
+        }
+        self.c.ty.var()
+    }
+
+    fn args(&mut self, args: &[Expr]) -> Vec<Ty> {
+        args.iter().map(|a| self.expr(a)).collect()
+    }
+
+    fn call(&mut self, e: &Expr, func: &Expr, args: &[Expr], method: bool) -> Ty {
+        let Some(name) = func.ident() else {
+            let ft = self.expr(func);
+            let ats = self.args(args);
+            return self.apply(e.pos, ft, ats, args);
+        };
+        if !method && let Some(t) = self.lookup(name) {
+            self.c.expr_ty[func.id as usize] = t;
+            let ats = self.args(args);
+            return self.apply(e.pos, t, ats, args);
+        }
+        if let Some(d) = self.c.def(name) {
+            self.rf(Sym::new(SymKind::Def, name), func.pos, uses::CALL);
+            let (params, ret) = self.c.inst_def(d);
+            let ats = self.args(args);
+            if ats.len() == params.len() {
+                for (i, a) in ats.iter().enumerate() {
+                    let what = format!("argument `{}` of `{name}`", d.params[i].name);
+                    self.expect(args[i].pos, *a, params[i], &what);
+                }
+            }
+            return ret;
+        }
+        if let Some(ci) = self.c.ctor(name) {
+            let fnames = ci.fields.clone();
+            self.rf(Sym::new(SymKind::Ctor, name), func.pos, uses::CALL);
+            let (res, fields) = self.c.ctor_type(name);
+            let ats = self.args(args);
+            if ats.len() == fields.len() {
+                for (i, a) in ats.iter().enumerate() {
+                    let what = if fnames[i].is_empty() {
+                        format!("field {} of `{name}`", i + 1)
+                    } else {
+                        format!("field `{}` of `{name}`", fnames[i])
+                    };
+                    self.expect(args[i].pos, *a, fields[i], &what);
+                }
+            }
+            return res;
+        }
+        let ats = self.args(args);
+        if let Some(b) = builtins::public(name) {
+            self.rf(Sym::new(SymKind::Builtin, name), func.pos, uses::CALL);
+            let r = self.c.ty.var();
+            if ats.len() >= b.min as usize && ats.len() <= b.max as usize {
+                self.builtin(e.pos, b.name, ats, r);
+            }
+            return r;
+        }
+        self.c.ty.var()
+    }
+
+    /// Calls a function value of type ft.
+    fn apply(&mut self, pos: Pos, ft: Ty, args: Vec<Ty>, arg_exprs: &[Expr]) -> Ty {
+        let r = self.c.ty.var();
+        if self.c.ty.is_var(ft) {
+            let f = self.c.ty.func(&args, r);
+            self.c.ty.unify(ft, f);
+            return r;
+        }
+        let arg_pos = arg_exprs.iter().map(|a| a.pos).collect();
+        self.when_known(ft, Task::Apply { pos, args, arg_pos, r });
+        r
+    }
+
+    /// The type of a builtin used as a function value taking n arguments.
+    fn builtin_fn_ty(&mut self, pos: Pos, name: &'static str, n: usize) -> Ty {
+        let params: Vec<Ty> = (0..n).map(|_| self.c.ty.var()).collect();
+        let r = self.c.ty.var();
+        self.builtin(pos, name, params.clone(), r);
+        self.c.ty.func(&params, r)
+    }
+
+    /// Types a builtin used as a value. Its arity, when it has a choice, comes from how it is used.
+    fn builtin_value(&mut self, pos: Pos, name: &'static str, min: usize, max: usize) -> Ty {
+        if min == max {
+            return self.builtin_fn_ty(pos, name, min);
+        }
+        let f = self.c.ty.var();
+        self.pending.push(Pending::BuiltinValue { pos, name, min, max, f });
+        f
+    }
+
+    /// Types a call of a builtin with arguments of types args, unifying its result with r. The
+    /// alternative is chosen as soon as the argument types single one out.
+    fn builtin(&mut self, pos: Pos, name: &str, args: Vec<Ty>, r: Ty) {
+        if is_custom(name) {
+            self.custom_builtin(pos, name, args, r);
+            return;
+        }
+        let all = self.c.sigs.get(name);
+        let alts: Rc<Vec<BSig>> = Rc::new(all.iter().filter(|s| s.params.len() == args.len()).cloned().collect());
+        if !self.try_builtin(pos, name, &args, r, &alts, false) {
+            self.pending.push(Pending::Builtin {
+                pos,
+                name: name.to_string(),
+                args,
+                r,
+                alts,
+            });
+        }
+    }
+
+    fn try_builtin(&mut self, pos: Pos, name: &str, args: &[Ty], r: Ty, alts: &Rc<Vec<BSig>>, fin: bool) -> bool {
+        let mut cands: Vec<&BSig> = vec![];
+        let mut all_sure = true;
+        let mut best: Option<usize> = None;
+        let mut best_loose = 0;
+        for s in alts.iter() {
+            let (mut ok, mut sure, mut loose) = (true, true, 0);
+            for (i, p) in s.params.iter().enumerate() {
+                let (o, su, l) = fit(&self.c.ty, p, args[i]);
+                ok = ok && o;
+                sure = sure && su;
+                loose += l;
+            }
+            if !ok {
+                continue;
+            }
+            cands.push(s);
+            all_sure = all_sure && sure;
+            if best.is_none() || loose < best_loose {
+                best = Some(cands.len() - 1);
+                best_loose = loose;
+            }
+        }
+        if cands.is_empty() {
+            let got: Vec<String> = args.iter().map(|a| self.show(*a)).collect();
+            let msg = format!("`{name}` does not take ({})", got.join(", "));
+            self.err(pos, "E-TYPE-OPERAND", &format!("it takes {}", sig_list(name)), msg);
+            return true;
+        }
+        if cands.len() > 1 && !all_sure {
+            return fin;
+        }
+        let s = cands[best.unwrap()].clone();
+        // A type parameter can stand for any type at run time, so it cannot pick the catch-all
+        // alternative over a specific one: `repeat(x, n)` with `x: T` would repeat text when T is Text.
+        for (i, p) in s.params.iter().enumerate() {
+            if !self.c.ty.is_rigid(args[i]) || !is_tvar_te(p) {
+                continue;
+            }
+            for o in alts.iter() {
+                if !is_tvar_te(&o.params[i]) {
+                    let msg = format!(
+                        "`{name}` does different things for different types, so its argument {} cannot be the type \
+                         parameter {}",
+                        i + 1,
+                        self.show(args[i])
+                    );
+                    self.err(pos, "E-TYPE-OPERAND", &format!("it takes {}", sig_list(name)), msg);
+                    return true;
+                }
+            }
+        }
+        let mut env = HashMap::new();
+        for (i, p) in s.params.iter().enumerate() {
+            let pt = sig_ty(&mut self.c.ty, p, &mut env);
+            self.expect(pos, args[i], pt, &format!("argument {} of `{name}`", i + 1));
+        }
+        let rt = sig_ty(&mut self.c.ty, &s.ret, &mut env);
+        self.c.ty.unify(r, rt);
+        if let Some(n) = env.get("N").copied() {
+            self.numeric(pos, n, &format!("`{name}`"));
+        }
+        true
+    }
+
+    fn custom_builtin(&mut self, pos: Pos, name: &str, args: Vec<Ty>, r: Ty) {
+        let what = format!("`{name}`");
+        match name {
+            "flat_map" => {
+                let t = self.elem_of(pos, args[0], &what);
+                let res = self.c.ty.var();
+                let f = self.c.ty.func(&[t], res);
+                self.expect(pos, args[1], f, "argument 2 of `flat_map`");
+                let e = self.elem_of(pos, res, "the function passed to `flat_map`");
+                let l = self.c.ty.con("List", &[e]);
+                self.c.ty.unify(r, l);
+            }
+            "flatten" => {
+                let inner = self.elem_of(pos, args[0], &what);
+                let e = self.elem_of(pos, inner, &what);
+                let l = self.c.ty.con("List", &[e]);
+                self.c.ty.unify(r, l);
+            }
+            "transpose" => {
+                let inner = self.elem_of(pos, args[0], &what);
+                let e = self.elem_of(pos, inner, &what);
+                let l = self.c.ty.con("List", &[e]);
+                let ll = self.c.ty.con("List", &[l]);
+                self.c.ty.unify(r, ll);
+            }
+            "bfs" => {
+                let s = self.c.ty.var();
+                let ls = self.c.ty.con("List", &[s]);
+                let f = self.c.ty.func(&[s], ls);
+                self.expect(pos, args[1], f, "argument 2 of `bfs`");
+                if args.len() == 3 {
+                    self.expect(pos, args[2], INT, "argument 3 of `bfs`");
+                }
+                let m = self.c.ty.con("Map", &[s, INT]);
+                self.c.ty.unify(r, m);
+                self.pending.push(Pending::Bfs { pos, args, s });
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn lambda(&mut self, params: &[Param], body: &Expr) -> Ty {
+        let ret = self.c.ty.var();
+        self.fns.push(TFn {
+            scopes: vec![HashMap::new()],
+            ret,
+            try_free: false,
+        });
+        let mut ps = vec![];
+        for p in params {
+            let mut t = self.c.ty.var();
+            if let Some(te) = &p.ty {
+                self.type_refs(Some(te));
+                let owner = self.owner.clone();
+                let tenv = self.tenv.clone();
+                t = self.c.ty_of(Some(te), &tenv, Some(&owner));
+            }
+            self.declare(&p.name, t);
+            ps.push(t);
+        }
+        let bt = self.expr(body);
+        self.expect(body.pos, bt, ret, "the result of this `fn`");
+        self.fns.pop();
+        self.c.ty.func(&ps, ret)
+    }
+}

@@ -1,0 +1,484 @@
+//! The compiled program: register-based bytecode, one `Proto` per def, constant, test and lambda.
+//!
+//! Each frame has `nregs` registers; locals and temporaries are registers, so an instruction names its
+//! operands and destination directly (`AddI dst a b`) instead of moving them through a stack. Operands
+//! are register numbers; one with the `TAKE` bit set is a temporary that dies with this use, so the
+//! instruction moves the value out instead of cloning it (which would leave an extra reference behind
+//! and make a later mutation copy the collection). The checker's types choose typed instructions
+//! (`AddI`, `JmpCmpIK`, `IndexL`) that skip kind dispatch.
+//!
+//! This is also the IR a native tier will translate: registers map to Cranelift variables, typed
+//! instructions to machine operations, and everything else to calls into the same runtime functions the
+//! VM uses (see DESIGN.md, "Rust implementation").
+
+use std::collections::HashMap;
+
+use crate::ast::BinOp;
+use crate::compiler::CtorInfo;
+use crate::value::Value;
+
+pub type Reg = u32;
+
+/// Marks an operand register whose value is moved out rather than cloned.
+pub const TAKE: Reg = 1 << 31;
+
+#[inline]
+pub fn reg(r: Reg) -> usize {
+    (r & !TAKE) as usize
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Op {
+    Const {
+        dst: Reg,
+        k: u32,
+    },
+    IntK {
+        dst: Reg,
+        v: i32,
+    },
+    Unit {
+        dst: Reg,
+    },
+    Bool {
+        dst: Reg,
+        v: bool,
+    },
+    Move {
+        dst: Reg,
+        src: Reg,
+    },
+    /// Drops a register's value (a loop's source, a match's scrutinee) so it holds no reference.
+    Clear {
+        r: Reg,
+    },
+    Global {
+        dst: Reg,
+        g: u32,
+    },
+    Cap {
+        dst: Reg,
+        i: u32,
+    },
+    Func {
+        dst: Reg,
+        proto: u32,
+    },
+    BuiltinV {
+        dst: Reg,
+        b: u32,
+    },
+    /// A closure capturing the values in registers start..start+n.
+    Closure {
+        dst: Reg,
+        proto: u32,
+        start: Reg,
+        n: u32,
+    },
+
+    /// `+ - * / % ++ == != < <= > >=` on operands of any kind.
+    Bin {
+        op: BinOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    Neg {
+        dst: Reg,
+        a: Reg,
+    },
+    Not {
+        dst: Reg,
+        a: Reg,
+    },
+    AddI {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    SubI {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    MulI {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    DivI {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    ModI {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    AddIK {
+        dst: Reg,
+        a: Reg,
+        k: i32,
+    },
+    SubIK {
+        dst: Reg,
+        a: Reg,
+        k: i32,
+    },
+    MulIK {
+        dst: Reg,
+        a: Reg,
+        k: i32,
+    },
+    DivIK {
+        dst: Reg,
+        a: Reg,
+        k: i32,
+    },
+    ModIK {
+        dst: Reg,
+        a: Reg,
+        k: i32,
+    },
+    ArithF {
+        op: BinOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    CmpI {
+        op: BinOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    CmpF {
+        op: BinOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    EqT {
+        neg: bool,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    ConcatT {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+
+    Jmp {
+        t: u32,
+    },
+    JmpF {
+        c: Reg,
+        t: u32,
+    },
+    JmpT {
+        c: Reg,
+        t: u32,
+    },
+    /// Jumps unless `a op b` holds (any kinds).
+    JmpCmp {
+        op: BinOp,
+        a: Reg,
+        b: Reg,
+        t: u32,
+    },
+    JmpCmpI {
+        op: BinOp,
+        a: Reg,
+        b: Reg,
+        t: u32,
+    },
+    JmpCmpIK {
+        op: BinOp,
+        a: Reg,
+        k: i32,
+        t: u32,
+    },
+    JmpCmpF {
+        op: BinOp,
+        a: Reg,
+        b: Reg,
+        t: u32,
+    },
+    JmpEqT {
+        neg: bool,
+        a: Reg,
+        b: Reg,
+        t: u32,
+    },
+    JmpNotTag {
+        r: Reg,
+        tag: u32,
+        t: u32,
+    },
+    /// Aborts with proto.fails[fail] unless r has the tag.
+    CheckTag {
+        r: Reg,
+        tag: u32,
+        fail: u32,
+    },
+    SwitchTag {
+        r: Reg,
+        table: u32,
+    },
+    TestTag {
+        dst: Reg,
+        r: Reg,
+        tag: u32,
+    },
+    /// Matches proto.text_pats[pat] against the text in r, binding its names; jumps to t if it fails.
+    TextPat {
+        r: Reg,
+        pat: u32,
+        t: u32,
+    },
+    JmpRelease {
+        t: u32,
+    },
+
+    List {
+        dst: Reg,
+        start: Reg,
+        n: u32,
+    },
+    Data {
+        dst: Reg,
+        ctor: u32,
+        start: Reg,
+        n: u32,
+    },
+    Range {
+        dst: Reg,
+        lo: Reg,
+        hi: Reg,
+        incl: bool,
+    },
+    /// Field by name (field id), for a value whose type the checker did not pin down.
+    Field {
+        dst: Reg,
+        x: Reg,
+        field: u32,
+    },
+    FieldAt {
+        dst: Reg,
+        x: Reg,
+        i: u32,
+    },
+    Index {
+        dst: Reg,
+        x: Reg,
+        i: Reg,
+    },
+    IndexL {
+        dst: Reg,
+        x: Reg,
+        i: Reg,
+    },
+    With {
+        dst: Reg,
+        x: Reg,
+        spec: u32,
+    },
+    /// Some/Ok: dst gets the inside. None/Err: ret gets x and control jumps to t.
+    Try {
+        dst: Reg,
+        x: Reg,
+        ret: Reg,
+        t: u32,
+    },
+
+    /// Calls the function value in f with the arguments in start..start+n (the callee's frame begins at
+    /// start).
+    Call {
+        dst: Reg,
+        f: Reg,
+        start: Reg,
+        n: u32,
+    },
+    CallDef {
+        dst: Reg,
+        proto: u32,
+        start: Reg,
+        n: u32,
+    },
+    CallB {
+        dst: Reg,
+        b: u16,
+        n: u8,
+        a: [Reg; 3],
+    },
+    /// A mutating builtin on a var or an element path inside it (proto.muts[spec]).
+    Mut {
+        dst: Reg,
+        spec: u32,
+    },
+    /// `x[i] = v` on a var.
+    SetIndex {
+        root: Reg,
+        i: Reg,
+        v: Reg,
+    },
+    Ret {
+        r: Reg,
+    },
+
+    Require {
+        c: Reg,
+        i: u32,
+    },
+    Ensure {
+        c: Reg,
+        i: u32,
+        result: Reg,
+    },
+    Fail {
+        fail: u32,
+    },
+    TestEq {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    CheckInts {
+        a: Reg,
+        b: Reg,
+    },
+
+    /// Jumps to t unless c < end (both Ints).
+    ForRange {
+        c: Reg,
+        end: Reg,
+        t: u32,
+    },
+    /// c += 1; jumps to top while c < end.
+    RangeNext {
+        c: Reg,
+        end: Reg,
+        top: u32,
+    },
+    /// The next element of the List, Set, Map or Range in src at position idx (then idx += 1) into a
+    /// (with b: the index or key, then the element or value); jumps to t when done.
+    IterNext {
+        src: Reg,
+        idx: Reg,
+        a: Reg,
+        b: Reg,
+        t: u32,
+    },
+}
+
+pub const NO_REG: Reg = u32::MAX & !TAKE;
+
+#[derive(Clone, Debug)]
+pub struct TextPat {
+    pub lits: Vec<String>,
+    /// The register each name binds, or NO_REG for `_`.
+    pub slots: Vec<Reg>,
+}
+
+impl TextPat {
+    /// Splits t by the pattern: a name ends at the first occurrence of the literal after it; the last
+    /// literal must end t. Returns the captures, or None.
+    pub fn split<'t>(&self, t: &'t str) -> Option<Vec<&'t str>> {
+        let k = self.slots.len();
+        if !t.starts_with(self.lits[0].as_str()) {
+            return None;
+        }
+        let pos0 = self.lits[0].len();
+        if t.len() < self.lits[k].len() || !t.ends_with(self.lits[k].as_str()) {
+            return None;
+        }
+        let end = t.len() - self.lits[k].len();
+        if end < pos0 {
+            return None;
+        }
+        let mut pos = pos0;
+        let mut caps = Vec::with_capacity(k);
+        for i in 1..k {
+            let j = t[pos..end].find(self.lits[i].as_str())?;
+            caps.push(&t[pos..pos + j]);
+            pos += j + self.lits[i].len();
+        }
+        caps.push(&t[pos..end]);
+        Some(caps)
+    }
+}
+
+/// A match's constructor jump table: pcs[tag - lo] is the arm's code index, or `def`.
+#[derive(Clone, Debug)]
+pub struct TagSwitch {
+    pub lo: u32,
+    pub pcs: Vec<u32>,
+    pub def: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct MutSpec {
+    pub b: u32,
+    pub root: Reg,
+    /// Registers of the index path below the root (`grid[r][c].push(x)`: r and c).
+    pub path: Vec<Reg>,
+    pub args: Vec<Reg>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WithSpec {
+    pub fields: Vec<String>,
+    /// The new values, in registers start..start+fields.len().
+    pub start: Reg,
+}
+
+#[derive(Default)]
+pub struct Proto {
+    pub name: String,
+    pub code: Vec<Op>,
+    pub lines: Vec<u32>,
+    pub consts: Vec<Value>,
+    pub nregs: u32,
+    pub nparams: u32,
+    /// A def's parameter names, for contract failures.
+    pub params: Vec<String>,
+    /// Parameter kinds the CLI checks when it calls part1/part2/main (Int, Float, Bool, Text or none).
+    pub param_kinds: Vec<Option<crate::value::Kind>>,
+    pub is_def: bool,
+    pub text_pats: Vec<TextPat>,
+    pub switches: Vec<TagSwitch>,
+    pub muts: Vec<MutSpec>,
+    pub withs: Vec<WithSpec>,
+    /// (message, code) of failures: a pattern that does not match, a match with no arm.
+    pub fails: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TestInfo {
+    pub name: String,
+    pub proto: u32,
+}
+
+#[derive(Default)]
+pub struct Program {
+    pub file: String,
+    pub protos: Vec<Proto>,
+    /// Defs by name: their proto.
+    pub defs: HashMap<String, u32>,
+    pub ctors: Vec<CtorInfo>,
+    /// Constants: name and proto, by global index.
+    pub globals: Vec<(String, u32)>,
+    pub tests: Vec<TestInfo>,
+    /// [field id][constructor id]: the field's index in that constructor, or -1.
+    pub field_pos: Vec<Vec<i16>>,
+    pub field_names: Vec<String>,
+}
+
+impl Program {
+    pub fn field_index(&self, ctor: u32, name: &str) -> Option<usize> {
+        self.ctors[ctor as usize].fields.iter().position(|f| f == name)
+    }
+}

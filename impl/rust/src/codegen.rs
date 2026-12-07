@@ -1,0 +1,2317 @@
+//! Code generation: the checked AST to register bytecode (bytecode.rs). This pass also reports the
+//! diagnostics that depend on name resolution: undefined names, naming, mutation rules, effects, arity,
+//! record literals, exhaustiveness and loops.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::*;
+use crate::builtins;
+use crate::bytecode::*;
+use crate::compiler::{Compiler, PAIR_ID, closest};
+use crate::diag::Pos;
+use crate::hints::foreign_hint;
+use crate::types::Scalar;
+use crate::value::{Kind, Value};
+
+#[derive(Clone, Copy)]
+struct Local {
+    reg: Reg,
+    mutable: bool,
+}
+
+struct Capture {
+    from_local: bool,
+    idx: u32,
+}
+
+#[derive(Default)]
+struct LoopCtx {
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+}
+
+struct FuncState {
+    proto: Proto,
+    scopes: Vec<HashMap<String, Local>>,
+    caps: Vec<Capture>,
+    cap_idx: HashMap<String, u32>,
+    loops: Vec<LoopCtx>,
+    /// Declared effects of the enclosing def (None: consts and tests, which must be pure).
+    effects: Option<HashSet<String>>,
+    owner: String,
+    /// `?` and `return` jumps to the epilogue.
+    exits: Vec<usize>,
+    /// Where the body's value, `return` and a failing `?` leave the result.
+    ret: Reg,
+    next: Reg,
+    /// A failed constructor test aborts with this failure (let and for patterns).
+    pat_fail: Option<u32>,
+    /// The next constructor pattern needs no tag test.
+    trust_tag: bool,
+}
+
+struct Gen<'a, 'm> {
+    c: &'a mut Compiler<'m>,
+    protos: Vec<Proto>,
+    fs: Vec<FuncState>,
+    field_ids: HashMap<String, u32>,
+    def_protos: HashMap<String, u32>,
+}
+
+/// Generates the program; diagnostics go to c.diags.
+pub fn generate(c: &mut Compiler) -> Program {
+    let m = c.m;
+    let mut g = Gen {
+        c,
+        protos: vec![],
+        fs: vec![],
+        field_ids: HashMap::new(),
+        def_protos: HashMap::new(),
+    };
+    let mut prog = Program {
+        file: m.file.clone(),
+        ..Default::default()
+    };
+    // Field ids and positions.
+    for ci in &g.c.ctors {
+        for f in &ci.fields {
+            if !f.is_empty() && !g.field_ids.contains_key(f) {
+                g.field_ids.insert(f.clone(), prog.field_names.len() as u32);
+                prog.field_names.push(f.clone());
+            }
+        }
+    }
+    prog.field_pos = vec![vec![-1i16; g.c.ctors.len()]; prog.field_names.len()];
+    for ci in &g.c.ctors {
+        for (i, f) in ci.fields.iter().enumerate() {
+            if !f.is_empty() {
+                prog.field_pos[g.field_ids[f] as usize][ci.id as usize] = i as i16;
+            }
+        }
+    }
+    // Protos: registered defs, then constants, then tests and lambdas as they are compiled.
+    let mut def_order: Vec<usize> = g.c.defs.values().copied().collect();
+    def_order.sort();
+    for &di in &def_order {
+        let d = &m.defs[di];
+        prog.defs.insert(d.name.clone(), g.protos.len() as u32);
+        g.def_protos.insert(d.name.clone(), g.protos.len() as u32);
+        g.protos.push(Proto::default());
+    }
+    let const_base = g.protos.len();
+    for name in g.c.global_names.clone() {
+        prog.globals.push((name, g.protos.len() as u32));
+        g.protos.push(Proto::default());
+    }
+    for (i, &di) in def_order.iter().enumerate() {
+        let p = g.compile_def(&m.defs[di]);
+        g.protos[i] = p;
+    }
+    for k in &m.consts {
+        if let Some(&gi) = g.c.globals.get(&k.name)
+            && g.protos[const_base + gi].code.is_empty()
+        {
+            let p = g.compile_const(k);
+            g.protos[const_base + gi] = p;
+        }
+    }
+    for t in &m.tests {
+        let idx = g.protos.len();
+        g.protos.push(Proto::default());
+        prog.tests.push(TestInfo {
+            name: t.name.clone(),
+            proto: idx as u32,
+        });
+        let p = g.compile_test(t);
+        g.protos[idx] = p;
+    }
+    prog.protos = std::mem::take(&mut g.protos);
+    prog.ctors = g.c.ctors.clone();
+    prog
+}
+
+fn may_mutate(e: &Expr) -> bool {
+    fn block(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            Stmt::Assign { .. } => true,
+            Stmt::Let { x, .. } => may_mutate(x),
+            Stmt::Expr { x, .. } => may_mutate(x),
+        })
+    }
+    match &e.kind {
+        ExprKind::Call { func, args, .. } => {
+            func.ident()
+                .is_some_and(|n| builtins::public(n).is_some_and(|b| b.mutates))
+                || may_mutate(func)
+                || args.iter().any(may_mutate)
+        }
+        ExprKind::Block(b) => block(b),
+        ExprKind::If { conds, thens, els } => {
+            conds.iter().any(may_mutate) || thens.iter().any(block) || els.as_ref().is_some_and(block)
+        }
+        ExprKind::Match { scrut, arms } => {
+            may_mutate(scrut)
+                || arms
+                    .iter()
+                    .any(|a| may_mutate(&a.body) || a.guard.as_ref().is_some_and(may_mutate))
+        }
+        ExprKind::For { iter, body, .. } => may_mutate(iter) || block(body),
+        ExprKind::While { cond, body } => may_mutate(cond) || block(body),
+        ExprKind::List(xs) => xs.iter().any(may_mutate),
+        ExprKind::Record { fields, .. } | ExprKind::With { fields, .. } => fields.iter().any(|f| may_mutate(&f.x)),
+        ExprKind::Field { x, .. } | ExprKind::Unary { x, .. } | ExprKind::Try(x) | ExprKind::Return(x) => may_mutate(x),
+        ExprKind::Index { x, idx } => may_mutate(x) || may_mutate(idx),
+        ExprKind::Binary { l, r, .. } => may_mutate(l) || may_mutate(r),
+        ExprKind::Range { lo, hi, .. } => may_mutate(lo) || may_mutate(hi),
+        _ => false,
+    }
+}
+
+/// Whether compiling e straight into a var's register is safe: e reads all its operands before its one
+/// final write.
+fn writes_last(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Binary { op, .. } => !matches!(op, BinOp::And | BinOp::Or),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Text(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Ident(_)
+        | ExprKind::Unary { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::Index { .. }
+        | ExprKind::Range { .. }
+        | ExprKind::List(_)
+        | ExprKind::Record { .. }
+        | ExprKind::Call { .. }
+        | ExprKind::With { .. } => true,
+        _ => false,
+    }
+}
+
+fn irrefutable(p: &Pattern) -> bool {
+    p.irrefutable()
+}
+
+impl<'a, 'm> Gen<'a, 'm> {
+    // ---- function state ----
+
+    fn f(&mut self) -> &mut FuncState {
+        self.fs.last_mut().unwrap()
+    }
+
+    fn new_func(&mut self, name: String, effects: Option<HashSet<String>>, owner: &str) {
+        self.fs.push(FuncState {
+            proto: Proto {
+                name,
+                ..Default::default()
+            },
+            scopes: vec![HashMap::new()],
+            caps: vec![],
+            cap_idx: HashMap::new(),
+            loops: vec![],
+            effects,
+            owner: owner.to_string(),
+            exits: vec![],
+            ret: 0,
+            next: 0,
+            pat_fail: None,
+            trust_tag: false,
+        });
+    }
+
+    fn end_func(&mut self) -> Proto {
+        self.fs.pop().unwrap().proto
+    }
+
+    fn emit(&mut self, pos: Pos, op: Op) -> usize {
+        let p = &mut self.f().proto;
+        p.code.push(op);
+        p.lines.push(pos.line);
+        p.code.len() - 1
+    }
+
+    fn here(&mut self) -> u32 {
+        self.f().proto.code.len() as u32
+    }
+
+    /// Points the jump at `at` to the current position.
+    fn patch(&mut self, at: usize) {
+        let h = self.here();
+        self.patch_to(at, h);
+    }
+
+    fn patch_to(&mut self, at: usize, to: u32) {
+        match &mut self.f().proto.code[at] {
+            Op::Jmp { t }
+            | Op::JmpF { t, .. }
+            | Op::JmpT { t, .. }
+            | Op::JmpCmp { t, .. }
+            | Op::JmpCmpI { t, .. }
+            | Op::JmpCmpIK { t, .. }
+            | Op::JmpCmpF { t, .. }
+            | Op::JmpEqT { t, .. }
+            | Op::JmpNotTag { t, .. }
+            | Op::TextPat { t, .. }
+            | Op::JmpRelease { t }
+            | Op::Try { t, .. }
+            | Op::ForRange { t, .. }
+            | Op::IterNext { t, .. } => *t = to,
+            Op::RangeNext { top, .. } => *top = to,
+            op => panic!("patch of {op:?}"),
+        }
+    }
+
+    fn const_idx(&mut self, v: Value) -> u32 {
+        let p = &mut self.f().proto;
+        for (i, k) in p.consts.iter().enumerate() {
+            let same = match (k, &v) {
+                (Value::Int(a), Value::Int(b)) => a == b,
+                (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+                (a, b) if a.is_text() && b.is_text() => a.str() == b.str(),
+                _ => false,
+            };
+            if same {
+                return i as u32;
+            }
+        }
+        p.consts.push(v);
+        (p.consts.len() - 1) as u32
+    }
+
+    fn fail_idx(&mut self, msg: &str, code: &str) -> u32 {
+        let p = &mut self.f().proto;
+        p.fails.push((msg.to_string(), code.to_string()));
+        (p.fails.len() - 1) as u32
+    }
+
+    fn alloc(&mut self) -> Reg {
+        let f = self.f();
+        let r = f.next;
+        f.next += 1;
+        if f.next > f.proto.nregs {
+            f.proto.nregs = f.next;
+        }
+        r
+    }
+
+    fn alloc_n(&mut self, n: u32) -> Reg {
+        let f = self.f();
+        let r = f.next;
+        f.next += n;
+        if f.next > f.proto.nregs {
+            f.proto.nregs = f.next;
+        }
+        r
+    }
+
+    fn mark(&mut self) -> Reg {
+        self.f().next
+    }
+
+    fn reset(&mut self, m: Reg) {
+        self.f().next = m;
+    }
+
+    fn owner(&self) -> String {
+        self.fs.last().unwrap().owner.clone()
+    }
+
+    fn err(&mut self, pos: Pos, code: &str, fix: &str, msg: String) {
+        let o = self.owner();
+        self.c.err_at(pos, &o, code, fix, msg);
+    }
+
+    fn declare(&mut self, pos: Pos, name: &str, mutable: bool) -> Reg {
+        if name != "_" && name != "result" && !crate::compiler::is_snake(name) {
+            let o = self.owner();
+            self.c.err_at(
+                pos,
+                &o,
+                "E-NAME-CASE",
+                &format!("rename to `{}`", crate::compiler::to_snake(name)),
+                format!("variable `{name}` must be snake_case"),
+            );
+        }
+        let r = self.alloc();
+        self.bind(name, r, mutable);
+        r
+    }
+
+    fn bind(&mut self, name: &str, reg: Reg, mutable: bool) {
+        self.f()
+            .scopes
+            .last_mut()
+            .unwrap()
+            .insert(name.to_string(), Local { reg, mutable });
+    }
+
+    fn push(&mut self) -> Reg {
+        let m = self.mark();
+        self.f().scopes.push(HashMap::new());
+        m
+    }
+
+    fn pop(&mut self, m: Reg) {
+        self.f().scopes.pop();
+        self.reset(m);
+    }
+
+    fn lookup_local_at(&self, level: usize, name: &str) -> Option<Local> {
+        self.fs[level].scopes.iter().rev().find_map(|s| s.get(name).copied())
+    }
+
+    fn lookup_local(&self, name: &str) -> Option<Local> {
+        self.lookup_local_at(self.fs.len() - 1, name)
+    }
+
+    /// Finds name in an enclosing function and threads a capture through every lambda between.
+    fn lookup_capture_at(&mut self, level: usize, name: &str) -> Option<u32> {
+        if let Some(&i) = self.fs[level].cap_idx.get(name) {
+            return Some(i);
+        }
+        if level == 0 {
+            return None;
+        }
+        let cap = if let Some(l) = self.lookup_local_at(level - 1, name) {
+            Capture {
+                from_local: true,
+                idx: l.reg,
+            }
+        } else {
+            let pi = self.lookup_capture_at(level - 1, name)?;
+            Capture {
+                from_local: false,
+                idx: pi,
+            }
+        };
+        let f = &mut self.fs[level];
+        f.caps.push(cap);
+        let i = (f.caps.len() - 1) as u32;
+        f.cap_idx.insert(name.to_string(), i);
+        Some(i)
+    }
+
+    fn lookup_capture(&mut self, name: &str) -> Option<u32> {
+        let l = self.fs.len() - 1;
+        self.lookup_capture_at(l, name)
+    }
+
+    fn is_capturable(&self, name: &str) -> bool {
+        (0..self.fs.len() - 1).any(|l| self.lookup_local_at(l, name).is_some())
+    }
+
+    fn scalar(&self, e: &Expr) -> Scalar {
+        match self.c.ty_at(e) {
+            Some(t) => self.c.ty.scalar(t),
+            None => Scalar::Any,
+        }
+    }
+
+    /// The static type's constructor name, when known and not rigid.
+    fn ty_name(&self, e: &Expr) -> Option<String> {
+        let t = self.c.ty_at(e)?;
+        if self.c.ty.is_var(t) || self.c.ty.is_rigid(t) {
+            return None;
+        }
+        Some(self.c.ty.name(t).to_string())
+    }
+
+    /// The register of e when it is a plain local of this function.
+    fn local_reg(&self, e: &Expr) -> Option<Reg> {
+        let n = e.ident()?;
+        self.lookup_local(n).map(|l| l.reg)
+    }
+
+    // ---- definitions ----
+
+    fn compile_def(&mut self, d: &'m Def) -> Proto {
+        let effects: HashSet<String> = d.effects.iter().cloned().collect();
+        self.new_func(d.name.clone(), Some(effects), &d.name);
+        for tp in &d.tparams {
+            if !crate::compiler::is_pascal(tp) {
+                self.err(
+                    d.pos,
+                    "E-NAME-CASE",
+                    "",
+                    format!("type parameter `{tp}` must be PascalCase"),
+                );
+            }
+        }
+        for prm in &d.params {
+            self.declare(prm.pos, &prm.name, false);
+            let kind = match prm.ty.as_ref() {
+                Some(t) if t.args.is_empty() && !d.tparams.contains(&t.name) => match t.name.as_str() {
+                    "Int" => Some(Kind::Int),
+                    "Float" => Some(Kind::Float),
+                    "Bool" => Some(Kind::Bool),
+                    "Text" => Some(Kind::Text),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let f = self.f();
+            f.proto.param_kinds.push(kind);
+            f.proto.params.push(prm.name.clone());
+        }
+        let f = self.f();
+        f.proto.nparams = d.params.len() as u32;
+        f.proto.is_def = true;
+        let ret = self.alloc();
+        self.f().ret = ret;
+        if !d.requires.is_empty() {
+            let skip = self.emit(d.pos, Op::JmpRelease { t: 0 });
+            for (i, r) in d.requires.iter().enumerate() {
+                let m = self.mark();
+                let c = self.expr_any(r);
+                self.emit(
+                    r.pos,
+                    Op::Require {
+                        c: c & !TAKE,
+                        i: i as u32,
+                    },
+                );
+                self.reset(m);
+            }
+            self.patch(skip);
+        }
+        let m = self.push();
+        self.block(&d.body, Some(ret));
+        self.pop(m);
+        self.epilogue(d.pos, &d.ensures);
+        self.end_func()
+    }
+
+    fn epilogue(&mut self, pos: Pos, ensures: &[Expr]) {
+        let exits = std::mem::take(&mut self.f().exits);
+        for j in exits {
+            self.patch(j);
+        }
+        let ret = self.f().ret;
+        if !ensures.is_empty() {
+            let m = self.push();
+            self.bind("result", ret, false);
+            let skip = self.emit(pos, Op::JmpRelease { t: 0 });
+            for (i, e) in ensures.iter().enumerate() {
+                let mk = self.mark();
+                let c = self.expr_any(e);
+                self.emit(
+                    e.pos,
+                    Op::Ensure {
+                        c: c & !TAKE,
+                        i: i as u32,
+                        result: ret,
+                    },
+                );
+                self.reset(mk);
+            }
+            self.patch(skip);
+            self.pop(m);
+        }
+        self.emit(pos, Op::Ret { r: ret });
+    }
+
+    fn compile_const(&mut self, k: &'m ConstDecl) -> Proto {
+        self.new_func(format!("const {}", k.name), None, &k.name);
+        let ret = self.alloc();
+        self.f().ret = ret;
+        self.expr_to(&k.x, ret);
+        self.finish(k.pos);
+        self.end_func()
+    }
+
+    fn compile_test(&mut self, t: &'m TestDecl) -> Proto {
+        self.new_func(format!("test {}", t.name), None, &t.name);
+        let ret = self.alloc();
+        self.f().ret = ret;
+        let m = self.push();
+        let n = t.body.stmts.len();
+        if let Some(Stmt::Expr { x, .. }) = t.body.stmts.last()
+            && let ExprKind::Binary { op: BinOp::Eq, l, r } = &x.kind
+        {
+            for s in &t.body.stmts[..n - 1] {
+                self.stmt(s, None);
+            }
+            let a = self.expr_any(l);
+            let b = self.expr_any(r);
+            if may_mutate(r) && self.local_reg(l).is_some() {
+                // Not reached in practice: an assignment inside the right side of a test's `==`.
+            }
+            self.emit(
+                x.pos,
+                Op::TestEq {
+                    dst: ret,
+                    a: a & !TAKE,
+                    b: b & !TAKE,
+                },
+            );
+        } else {
+            self.block(&t.body, Some(ret));
+        }
+        self.pop(m);
+        self.finish(t.pos);
+        self.end_func()
+    }
+
+    /// Ends a const or test body: `?` failures and `return` leave with their value directly.
+    fn finish(&mut self, pos: Pos) {
+        let exits = std::mem::take(&mut self.f().exits);
+        for j in exits {
+            self.patch(j);
+        }
+        let ret = self.f().ret;
+        self.emit(pos, Op::Ret { r: ret });
+    }
+
+    // ---- statements ----
+
+    /// Compiles statements; with dst, the block's value (or unit) goes there.
+    fn block(&mut self, b: &Block, dst: Option<Reg>) {
+        let n = b.stmts.len();
+        for (i, s) in b.stmts.iter().enumerate() {
+            let last = i + 1 == n;
+            self.stmt(s, if last { dst } else { None });
+        }
+        if let Some(d) = dst
+            && !matches!(b.stmts.last(), Some(Stmt::Expr { .. }))
+        {
+            self.emit(b.pos, Op::Unit { dst: d });
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt, keep: Option<Reg>) {
+        match s {
+            Stmt::Let {
+                pos, pat, x, mutable, ..
+            } => {
+                if let PatKind::Bind(name) = &pat.kind {
+                    // The new name is not in scope in its own value.
+                    let r = self.alloc();
+                    let m = self.mark();
+                    self.expr_to(x, r);
+                    self.reset(m);
+                    if name != "_" && name != "result" && !crate::compiler::is_snake(name) {
+                        let o = self.owner();
+                        self.c.err_at(
+                            pat.pos,
+                            &o,
+                            "E-NAME-CASE",
+                            &format!("rename to `{}`", crate::compiler::to_snake(name)),
+                            format!("variable `{name}` must be snake_case"),
+                        );
+                    }
+                    self.bind(name, r, *mutable);
+                    return;
+                }
+                let tmp = self.alloc();
+                let m = self.mark();
+                self.expr_to(x, tmp);
+                self.reset(m);
+                self.pattern_or_fail(
+                    *pos,
+                    tmp,
+                    pat,
+                    "value does not match the `let` pattern",
+                    "E-RT-LET-PATTERN",
+                );
+            }
+            Stmt::Assign { pos, target, x, op } => {
+                let m = self.mark();
+                self.assign(*pos, target, x, *op);
+                self.reset(m);
+            }
+            Stmt::Expr { x, .. } => {
+                let m = self.mark();
+                match keep {
+                    Some(d) => self.expr_to(x, d),
+                    None => self.discard(x),
+                }
+                self.reset(m);
+            }
+        }
+    }
+
+    /// Compiles e for its effects only.
+    fn discard(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::If { conds, thens, els } => self.if_expr(e.pos, conds, thens, els.as_ref(), None),
+            ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms, None),
+            ExprKind::Block(b) => {
+                let m = self.push();
+                self.block(b, None);
+                self.pop(m);
+            }
+            ExprKind::For { pats, iter, body } => self.for_expr(e.pos, pats, iter, body),
+            ExprKind::While { cond, body } => self.while_expr(e.pos, cond, body),
+            ExprKind::Break | ExprKind::Continue => self.jump_out(e),
+            _ => {
+                let t = self.alloc();
+                self.expr_to(e, t);
+            }
+        }
+    }
+
+    /// The var behind an assignable place (x, x[i], x[i][j]) and its index expressions.
+    fn place_root<'e>(&mut self, mut e: &'e Expr, what: &str) -> Option<(Local, Vec<&'e Expr>)> {
+        let mut idxs = vec![];
+        loop {
+            match &e.kind {
+                ExprKind::Index { x, idx } => {
+                    idxs.insert(0, &**idx);
+                    e = x;
+                }
+                ExprKind::Ident(name) => {
+                    let Some(l) = self.lookup_local(name) else {
+                        if self.lookup_capture(name).is_some() {
+                            self.err(
+                                e.pos,
+                                "E-MUT-CAPTURED",
+                                "",
+                                format!("`{name}` is captured by this fn and cannot be {what}"),
+                            );
+                        } else {
+                            self.err(
+                                e.pos,
+                                "E-MUT-NOT-VAR",
+                                "",
+                                format!("`{name}` is not a local variable and cannot be {what}"),
+                            );
+                        }
+                        return None;
+                    };
+                    if !l.mutable {
+                        self.err(
+                            e.pos,
+                            "E-MUT-NOT-VAR",
+                            &format!("declare it with `var {name} = ...`"),
+                            format!("`{name}` is bound with `let` and cannot be {what}"),
+                        );
+                        return None;
+                    }
+                    return Some((l, idxs));
+                }
+                ExprKind::Field { name, .. } => {
+                    self.err(
+                        e.pos,
+                        "E-MUT-FIELD",
+                        &format!("use `x = x with {{ {name}: ... }}`"),
+                        format!("records are immutable; field `{name}` cannot be {what}"),
+                    );
+                    return None;
+                }
+                _ => {
+                    self.err(
+                        e.pos,
+                        "E-MUT-NOT-VAR",
+                        "",
+                        format!("only a `var` (or an element of one) can be {what}"),
+                    );
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn assign(&mut self, pos: Pos, target: &Expr, x: &Expr, op: Option<BinOp>) {
+        let Some((l, idxs)) = self.place_root(target, "assigned") else {
+            return;
+        };
+        if idxs.is_empty() {
+            match op {
+                None => {
+                    if writes_last(x) {
+                        self.expr_to(x, l.reg);
+                    } else {
+                        let t = self.alloc();
+                        self.expr_to(x, t);
+                        self.emit(
+                            pos,
+                            Op::Move {
+                                dst: l.reg,
+                                src: t | TAKE,
+                            },
+                        );
+                    }
+                }
+                Some(op) => self.binary_to(pos, op, target, x, l.reg),
+            }
+            return;
+        }
+        if op.is_none() && idxs.len() == 1 {
+            let i = self.expr_any(idxs[0]);
+            let i = if may_mutate(x) && i & TAKE == 0 {
+                self.copy_to_temp(pos, i)
+            } else {
+                i
+            };
+            let v = self.expr_any(x);
+            self.emit(
+                pos,
+                Op::SetIndex {
+                    root: l.reg,
+                    i: i & !TAKE,
+                    v,
+                },
+            );
+            return;
+        }
+        let n = idxs.len();
+        let mut path = vec![];
+        for ix in &idxs {
+            let r = self.alloc();
+            self.expr_to(ix, r);
+            path.push(r);
+        }
+        let v = match op {
+            None => self.expr_any(x),
+            Some(op) => {
+                // The old element, read through the same evaluated indexes.
+                let mut cur = l.reg;
+                for &p in &path {
+                    let t = self.alloc();
+                    self.emit(pos, Op::Index { dst: t, x: cur, i: p });
+                    cur = t;
+                }
+                let r = self.expr_any(x);
+                let dst = self.alloc();
+                self.binop_regs(pos, op, self.scalar(target), self.scalar(x), cur, r, dst);
+                dst | TAKE
+            }
+        };
+        let b = builtins::lookup("__set_index").unwrap() as u32;
+        let spec = MutSpec {
+            b,
+            root: l.reg,
+            path: path[..n - 1].to_vec(),
+            args: vec![path[n - 1], v],
+        };
+        let f = &mut self.f().proto;
+        f.muts.push(spec);
+        let si = (f.muts.len() - 1) as u32;
+        let d = self.alloc();
+        self.emit(pos, Op::Mut { dst: d, spec: si });
+    }
+
+    fn copy_to_temp(&mut self, pos: Pos, r: Reg) -> Reg {
+        let t = self.alloc();
+        self.emit(pos, Op::Move { dst: t, src: r });
+        t | TAKE
+    }
+
+    // ---- patterns ----
+
+    fn pattern_or_fail(&mut self, pos: Pos, slot: Reg, pat: &Pattern, msg: &str, code: &str) {
+        let fi = self.fail_idx(msg, code);
+        let mut fails = vec![];
+        self.f().pat_fail = Some(fi);
+        self.pattern(slot, pat, &mut fails);
+        self.f().pat_fail = None;
+        if !fails.is_empty() {
+            let skip = self.emit(pos, Op::Jmp { t: 0 });
+            for j in fails {
+                self.patch(j);
+            }
+            self.emit(pos, Op::Fail { fail: fi });
+            self.patch(skip);
+        }
+    }
+
+    /// Tests the value in slot against pat, binding names; failed tests append jumps to fails.
+    fn pattern(&mut self, slot: Reg, pat: &Pattern, fails: &mut Vec<usize>) {
+        match &pat.kind {
+            PatKind::Wild => {}
+            PatKind::Bind(name) => {
+                let r = self.declare(pat.pos, name, false);
+                self.emit(pat.pos, Op::Move { dst: r, src: slot });
+            }
+            PatKind::Lit(x) => {
+                let j = match &x.kind {
+                    ExprKind::Int(v) if *v == *v as i32 as i64 => self.emit(
+                        pat.pos,
+                        Op::JmpCmpIK {
+                            op: BinOp::Eq,
+                            a: slot,
+                            k: *v as i32,
+                            t: 0,
+                        },
+                    ),
+                    ExprKind::Text(_) => {
+                        let r = self.expr_any(x) & !TAKE;
+                        self.emit(
+                            pat.pos,
+                            Op::JmpEqT {
+                                neg: false,
+                                a: slot,
+                                b: r,
+                                t: 0,
+                            },
+                        )
+                    }
+                    _ => {
+                        let r = self.expr_any(x) & !TAKE;
+                        self.emit(
+                            pat.pos,
+                            Op::JmpCmp {
+                                op: BinOp::Eq,
+                                a: slot,
+                                b: r,
+                                t: 0,
+                            },
+                        )
+                    }
+                };
+                fails.push(j);
+            }
+            PatKind::Text(parts) => {
+                let mut tp = TextPat {
+                    lits: vec![String::new()],
+                    slots: vec![],
+                };
+                for part in parts {
+                    match &part.kind {
+                        PatKind::Lit(x) => {
+                            if let ExprKind::Text(s) = &x.kind {
+                                tp.lits.last_mut().unwrap().push_str(s);
+                            }
+                        }
+                        PatKind::Bind(n) => {
+                            let r = self.declare(part.pos, n, false);
+                            tp.slots.push(r);
+                            tp.lits.push(String::new());
+                        }
+                        _ => {
+                            tp.slots.push(NO_REG);
+                            tp.lits.push(String::new());
+                        }
+                    }
+                }
+                let f = &mut self.f().proto;
+                f.text_pats.push(tp);
+                let pi = (f.text_pats.len() - 1) as u32;
+                fails.push(self.emit(pat.pos, Op::TextPat { r: slot, pat: pi, t: 0 }));
+            }
+            PatKind::Ctor { name, args } => {
+                let trusted = self.f().trust_tag;
+                self.f().trust_tag = false;
+                let Some(ci) = self.c.ctor(name).cloned() else {
+                    self.err(pat.pos, "E-NAME-UNDEFINED", "", format!("unknown constructor `{name}`"));
+                    return;
+                };
+                if args.len() != ci.fields.len() && !(args.is_empty() && ci.is_record) {
+                    self.err(
+                        pat.pos,
+                        "E-ARITY",
+                        "",
+                        format!(
+                            "constructor `{name}` has {} fields, pattern gives {}",
+                            ci.fields.len(),
+                            args.len()
+                        ),
+                    );
+                    return;
+                }
+                if !(ci.is_record || trusted) {
+                    match self.f().pat_fail {
+                        Some(fi) => {
+                            self.emit(
+                                pat.pos,
+                                Op::CheckTag {
+                                    r: slot,
+                                    tag: ci.id,
+                                    fail: fi,
+                                },
+                            );
+                        }
+                        None => fails.push(self.emit(
+                            pat.pos,
+                            Op::JmpNotTag {
+                                r: slot,
+                                tag: ci.id,
+                                t: 0,
+                            },
+                        )),
+                    }
+                }
+                for (i, a) in args.iter().enumerate() {
+                    match &a.kind {
+                        PatKind::Wild => {}
+                        PatKind::Bind(n) => {
+                            let r = self.declare(a.pos, n, false);
+                            self.emit(
+                                a.pos,
+                                Op::FieldAt {
+                                    dst: r,
+                                    x: slot,
+                                    i: i as u32,
+                                },
+                            );
+                        }
+                        _ => {
+                            let t = self.alloc();
+                            self.emit(
+                                a.pos,
+                                Op::FieldAt {
+                                    dst: t,
+                                    x: slot,
+                                    i: i as u32,
+                                },
+                            );
+                            self.pattern(t, a, fails);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- expressions ----
+
+    /// A register holding e's value: a local's own register, or a temporary (with the TAKE bit).
+    fn expr_any(&mut self, e: &Expr) -> Reg {
+        if let ExprKind::Ident(name) = &e.kind
+            && let Some(l) = self.lookup_local(name)
+        {
+            return l.reg;
+        }
+        let t = self.alloc();
+        self.expr_to(e, t);
+        t | TAKE
+    }
+
+    /// Operands for an instruction that reads several expressions, evaluated left to right. A local
+    /// read by an earlier operand is copied first when a later one may assign it.
+    fn operands(&mut self, es: &[&Expr]) -> Vec<Reg> {
+        let mut out = Vec::with_capacity(es.len());
+        for (i, e) in es.iter().enumerate() {
+            let mut r = self.expr_any(e);
+            if r & TAKE == 0 && es[i + 1..].iter().any(|x| may_mutate(x)) {
+                r = self.copy_to_temp(e.pos, r);
+            }
+            out.push(r);
+        }
+        out
+    }
+
+    fn expr_to(&mut self, e: &Expr, dst: Reg) {
+        match &e.kind {
+            ExprKind::Int(v) => {
+                if *v == *v as i32 as i64 {
+                    self.emit(e.pos, Op::IntK { dst, v: *v as i32 });
+                } else {
+                    let k = self.const_idx(Value::Int(*v));
+                    self.emit(e.pos, Op::Const { dst, k });
+                }
+            }
+            ExprKind::Float(v) => {
+                let k = self.const_idx(Value::Float(*v));
+                self.emit(e.pos, Op::Const { dst, k });
+            }
+            ExprKind::Text(s) => {
+                let k = self.const_idx(Value::text(s));
+                self.emit(e.pos, Op::Const { dst, k });
+            }
+            ExprKind::Bool(v) => {
+                self.emit(e.pos, Op::Bool { dst, v: *v });
+            }
+            ExprKind::Ident(name) => self.ident_to(e, name, dst),
+            ExprKind::List(elems) => {
+                let start = self.alloc_n(elems.len() as u32);
+                for (i, x) in elems.iter().enumerate() {
+                    let m = self.mark();
+                    self.expr_to(x, start + i as u32);
+                    self.reset(m);
+                }
+                self.emit(
+                    e.pos,
+                    Op::List {
+                        dst,
+                        start,
+                        n: elems.len() as u32,
+                    },
+                );
+            }
+            ExprKind::Record { ty, fields } => self.record_lit(e.pos, ty, fields, dst),
+            ExprKind::Call { func, args, method } => self.call(e, func, args, *method, dst),
+            ExprKind::Field { x, name } => {
+                if let Some(tn) = self.ty_name(x)
+                    && let Some(&ci) = self.c.records.get(&tn)
+                    && self.c.ctors[ci as usize].ty == tn
+                    && let Some(i) = self.c.ctors[ci as usize].fields.iter().position(|f| f == name)
+                {
+                    let xr = self.expr_any(x) & !TAKE;
+                    self.emit(
+                        e.pos,
+                        Op::FieldAt {
+                            dst,
+                            x: xr,
+                            i: i as u32,
+                        },
+                    );
+                    return;
+                }
+                let xr = self.expr_any(x) & !TAKE;
+                let field = self.field_ids.get(name).copied().unwrap_or(u32::MAX);
+                if field == u32::MAX {
+                    // A field no constructor has: the checker reported it.
+                    self.emit(e.pos, Op::Unit { dst });
+                    return;
+                }
+                self.emit(e.pos, Op::Field { dst, x: xr, field });
+            }
+            ExprKind::Index { x, idx } => {
+                let typed = self.ty_name(x).as_deref() == Some("List") && self.scalar(idx) == Scalar::Int;
+                let ops = self.operands(&[x, idx]);
+                let (xr, ir) = (ops[0] & !TAKE, ops[1] & !TAKE);
+                if typed {
+                    self.emit(e.pos, Op::IndexL { dst, x: xr, i: ir });
+                } else {
+                    self.emit(e.pos, Op::Index { dst, x: xr, i: ir });
+                }
+            }
+            ExprKind::Unary { op, x } => {
+                let a = self.expr_any(x) & !TAKE;
+                match op {
+                    UnOp::Not => self.emit(e.pos, Op::Not { dst, a }),
+                    UnOp::Neg => self.emit(e.pos, Op::Neg { dst, a }),
+                };
+            }
+            ExprKind::Binary { op, l, r } => self.binary_to(e.pos, *op, l, r, dst),
+            ExprKind::Range { lo, hi, inclusive } => {
+                let ops = self.operands(&[lo, hi]);
+                self.emit(
+                    e.pos,
+                    Op::Range {
+                        dst,
+                        lo: ops[0] & !TAKE,
+                        hi: ops[1] & !TAKE,
+                        incl: *inclusive,
+                    },
+                );
+            }
+            ExprKind::If { conds, thens, els } => self.if_expr(e.pos, conds, thens, els.as_ref(), Some(dst)),
+            ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms, Some(dst)),
+            ExprKind::Block(b) => {
+                let m = self.push();
+                self.block(b, Some(dst));
+                self.pop(m);
+            }
+            ExprKind::For { pats, iter, body } => {
+                self.for_expr(e.pos, pats, iter, body);
+                self.emit(e.pos, Op::Unit { dst });
+            }
+            ExprKind::While { cond, body } => {
+                self.while_expr(e.pos, cond, body);
+                self.emit(e.pos, Op::Unit { dst });
+            }
+            ExprKind::Break | ExprKind::Continue => self.jump_out(e),
+            ExprKind::Lambda { params, body } => self.lambda(e.pos, params, body, dst),
+            ExprKind::With { x, fields } => {
+                let xr = self.expr_any(x);
+                let xr = if xr & TAKE == 0 && fields.iter().any(|f| may_mutate(&f.x)) {
+                    self.copy_to_temp(e.pos, xr)
+                } else {
+                    xr
+                };
+                let start = self.alloc_n(fields.len() as u32);
+                for (i, f) in fields.iter().enumerate() {
+                    let m = self.mark();
+                    self.expr_to(&f.x, start + i as u32);
+                    self.reset(m);
+                }
+                let spec = WithSpec {
+                    fields: fields.iter().map(|f| f.name.clone()).collect(),
+                    start,
+                };
+                let p = &mut self.f().proto;
+                p.withs.push(spec);
+                let si = (p.withs.len() - 1) as u32;
+                self.emit(
+                    e.pos,
+                    Op::With {
+                        dst,
+                        x: xr & !TAKE,
+                        spec: si,
+                    },
+                );
+            }
+            ExprKind::Try(x) => {
+                let xr = self.expr_any(x) & !TAKE;
+                let ret = self.f().ret;
+                let j = self.emit(e.pos, Op::Try { dst, x: xr, ret, t: 0 });
+                self.f().exits.push(j);
+            }
+            ExprKind::Return(x) => {
+                let ret = self.f().ret;
+                self.expr_to(x, ret);
+                let j = self.emit(e.pos, Op::Jmp { t: 0 });
+                self.f().exits.push(j);
+            }
+        }
+    }
+
+    fn ident_to(&mut self, e: &Expr, name: &str, dst: Reg) {
+        if let Some(l) = self.lookup_local(name) {
+            if l.reg != dst {
+                self.emit(e.pos, Op::Move { dst, src: l.reg });
+            }
+            return;
+        }
+        if let Some(ci) = self.lookup_capture(name) {
+            self.emit(e.pos, Op::Cap { dst, i: ci });
+            return;
+        }
+        if let Some(&gi) = self.c.globals.get(name) {
+            self.emit(e.pos, Op::Global { dst, g: gi as u32 });
+            return;
+        }
+        if let Some(d) = self.c.def(name) {
+            let effs = d.effects.clone();
+            self.check_effects(e.pos, name, &effs);
+            let di = self.def_proto(name);
+            self.emit(e.pos, Op::Func { dst, proto: di });
+            return;
+        }
+        if let Some(ci) = self.c.ctor(name).cloned() {
+            if ci.fields.is_empty() {
+                let k = self.const_tag(ci.id);
+                self.emit(e.pos, Op::Const { dst, k });
+            } else {
+                self.err(
+                    e.pos,
+                    "E-CTOR-VALUE",
+                    &format!("wrap it: `fn(x) => {name}(x)`"),
+                    format!(
+                        "constructor `{name}` takes {} fields and cannot be used as a value",
+                        ci.fields.len()
+                    ),
+                );
+            }
+            return;
+        }
+        if let Some(b) = builtins::public(name) {
+            if b.mutates {
+                self.err(
+                    e.pos,
+                    "E-MUT-VALUE",
+                    "",
+                    format!("`{name}` mutates a var and cannot be used as a value"),
+                );
+            }
+            if !b.effect.is_empty() {
+                self.check_effects(e.pos, name, &[b.effect.to_string()]);
+            }
+            let mut bi = builtins::lookup(name).unwrap();
+            if name == "sum"
+                && let Some(t) = self.c.ty_at(e)
+                && self.c.ty.name(t) == "Fn"
+            {
+                let n = self.c.ty.nargs(t);
+                let r = self.c.ty.arg(t, n - 1);
+                if self.c.ty.scalar(r) == Scalar::Float {
+                    bi = builtins::lookup("__fsum").unwrap();
+                }
+            }
+            self.emit(e.pos, Op::BuiltinV { dst, b: bi as u32 });
+            return;
+        }
+        self.undefined(e.pos, name);
+    }
+
+    fn const_tag(&mut self, id: u32) -> u32 {
+        let p = &mut self.f().proto;
+        for (i, k) in p.consts.iter().enumerate() {
+            if let Value::Tag(t) = k
+                && *t == id
+            {
+                return i as u32;
+            }
+        }
+        p.consts.push(Value::Tag(id));
+        (p.consts.len() - 1) as u32
+    }
+
+    fn def_proto(&self, name: &str) -> u32 {
+        self.def_protos[name]
+    }
+
+    fn undefined(&mut self, pos: Pos, name: &str) {
+        let mut cands: Vec<String> = vec![];
+        for f in &self.fs {
+            for s in &f.scopes {
+                cands.extend(s.keys().cloned());
+            }
+        }
+        cands.extend(self.c.defs.keys().cloned());
+        cands.extend(self.c.globals.keys().cloned());
+        cands.extend(self.c.ctor_idx.keys().cloned());
+        cands.extend(builtins::public_names().map(|s| s.to_string()));
+        let best = closest(name, &mut cands);
+        let mut fix = foreign_hint(name).to_string();
+        if fix.is_empty() && !best.is_empty() {
+            fix = format!("did you mean `{best}`?");
+        }
+        self.err(pos, "E-NAME-UNDEFINED", &fix, format!("`{name}` is not defined"));
+    }
+
+    fn check_effects(&mut self, pos: Pos, callee: &str, needed: &[String]) {
+        for e in needed {
+            let f = self.fs.last().unwrap();
+            match &f.effects {
+                Some(es) if es.contains(e) => continue,
+                None => {
+                    self.err(
+                        pos,
+                        "E-EFFECT-UNDECLARED",
+                        "",
+                        format!("`{callee}` needs effect {e}, but constants and tests must be pure"),
+                    );
+                }
+                Some(_) => {
+                    let o = self.owner();
+                    self.err(
+                        pos,
+                        "E-EFFECT-UNDECLARED",
+                        &format!("add `effects [{e}]` to `{o}`"),
+                        format!("call to `{callee}` needs effect {e}, which `{o}` does not declare"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn record_lit(&mut self, pos: Pos, ty: &str, fields: &[FieldInit], dst: Reg) {
+        let Some(&ci) = self.c.records.get(ty) else {
+            if self.c.ctor(ty).is_some() {
+                self.err(
+                    pos,
+                    "E-RECORD-SYNTAX",
+                    &format!("use `{ty}(...)`"),
+                    format!("`{ty}` is a union constructor; braces are for records"),
+                );
+            } else {
+                self.err(pos, "E-NAME-UNDEFINED", "", format!("unknown record type `{ty}`"));
+            }
+            return;
+        };
+        let names = self.c.ctors[ci as usize].fields.clone();
+        let mut given: HashMap<&str, &Expr> = HashMap::new();
+        for f in fields {
+            if given.contains_key(f.name.as_str()) {
+                self.err(
+                    f.pos,
+                    "E-RECORD-FIELD",
+                    "",
+                    format!("field `{}` is given twice", f.name),
+                );
+            }
+            given.insert(&f.name, &f.x);
+        }
+        for f in fields {
+            if !names.contains(&f.name) {
+                self.err(
+                    f.pos,
+                    "E-RECORD-FIELD",
+                    "",
+                    format!("`{ty}` has no field `{}` (fields: {})", f.name, names.join(", ")),
+                );
+            }
+        }
+        let start = self.alloc_n(names.len() as u32);
+        for (i, n) in names.iter().enumerate() {
+            match given.get(n.as_str()) {
+                Some(x) => {
+                    let m = self.mark();
+                    self.expr_to(x, start + i as u32);
+                    self.reset(m);
+                }
+                None => {
+                    self.err(pos, "E-RECORD-FIELD", "", format!("`{ty}` is missing field `{n}`"));
+                    self.emit(pos, Op::Unit { dst: start + i as u32 });
+                }
+            }
+        }
+        self.emit(
+            pos,
+            Op::Data {
+                dst,
+                ctor: ci,
+                start,
+                n: names.len() as u32,
+            },
+        );
+    }
+
+    /// Evaluates the arguments into consecutive registers at the top of the frame.
+    fn args_consecutive(&mut self, args: &[Expr]) -> Reg {
+        let start = self.alloc_n(args.len() as u32);
+        for (i, a) in args.iter().enumerate() {
+            let m = self.mark();
+            self.expr_to(a, start + i as u32);
+            self.reset(m);
+        }
+        start
+    }
+
+    fn call(&mut self, e: &Expr, func: &Expr, args: &[Expr], method: bool, dst: Reg) {
+        let Some(name) = func.ident() else {
+            let f = self.expr_any(func);
+            let f = if f & TAKE == 0 && args.iter().any(may_mutate) {
+                self.copy_to_temp(e.pos, f)
+            } else {
+                f
+            };
+            let start = self.args_consecutive(args);
+            self.emit(
+                e.pos,
+                Op::Call {
+                    dst,
+                    f: f & !TAKE,
+                    start,
+                    n: args.len() as u32,
+                },
+            );
+            return;
+        };
+        // A local holding a function value shadows global names (not for method syntax).
+        if !method {
+            if let Some(l) = self.lookup_local(name) {
+                let f = if args.iter().any(may_mutate) {
+                    self.copy_to_temp(e.pos, l.reg)
+                } else {
+                    l.reg
+                };
+                let start = self.args_consecutive(args);
+                self.emit(
+                    e.pos,
+                    Op::Call {
+                        dst,
+                        f: f & !TAKE,
+                        start,
+                        n: args.len() as u32,
+                    },
+                );
+                return;
+            }
+            if self.fs.last().unwrap().cap_idx.contains_key(name) || self.is_capturable(name) {
+                let ci = self.lookup_capture(name).unwrap();
+                let f = self.alloc();
+                self.emit(func.pos, Op::Cap { dst: f, i: ci });
+                let start = self.args_consecutive(args);
+                self.emit(
+                    e.pos,
+                    Op::Call {
+                        dst,
+                        f,
+                        start,
+                        n: args.len() as u32,
+                    },
+                );
+                return;
+            }
+        }
+        if let Some(d) = self.c.def(name) {
+            if args.len() != d.params.len() {
+                self.err(
+                    e.pos,
+                    "E-ARITY",
+                    "",
+                    format!("`{name}` takes {} arguments, got {}", d.params.len(), args.len()),
+                );
+            }
+            let effs = d.effects.clone();
+            self.check_effects(e.pos, name, &effs);
+            let proto = self.def_proto(name);
+            let start = self.args_consecutive(args);
+            self.emit(
+                e.pos,
+                Op::CallDef {
+                    dst,
+                    proto,
+                    start,
+                    n: args.len() as u32,
+                },
+            );
+            return;
+        }
+        if let Some(ci) = self.c.ctor(name).cloned() {
+            if args.len() != ci.fields.len() {
+                self.err(
+                    e.pos,
+                    "E-ARITY",
+                    "",
+                    format!(
+                        "constructor `{name}` takes {} fields, got {}",
+                        ci.fields.len(),
+                        args.len()
+                    ),
+                );
+            }
+            let start = self.args_consecutive(args);
+            self.emit(
+                e.pos,
+                Op::Data {
+                    dst,
+                    ctor: ci.id,
+                    start,
+                    n: args.len() as u32,
+                },
+            );
+            return;
+        }
+        if let Some(b) = builtins::public(name) {
+            let (min, max) = (b.min as usize, b.max as usize);
+            if args.len() < min || args.len() > max {
+                let want = if min == max {
+                    format!("{min}")
+                } else {
+                    format!("{min} to {max}")
+                };
+                let fix = if name == "range" && args.len() == 1 {
+                    "for 0 up to n write `0..n` (or `range(0, n)` for a List)"
+                } else {
+                    ""
+                };
+                self.err(
+                    e.pos,
+                    "E-ARITY",
+                    fix,
+                    format!("`{name}` takes {want} arguments, got {}", args.len()),
+                );
+                return;
+            }
+            if !b.effect.is_empty() {
+                self.check_effects(e.pos, name, &[b.effect.to_string()]);
+            }
+            let mut bi = builtins::lookup(name).unwrap();
+            if b.mutates {
+                let Some((l, idxs)) = self.place_root(&args[0], &format!("changed by `{name}`")) else {
+                    return;
+                };
+                let mut path = vec![];
+                for ix in &idxs {
+                    let r = self.alloc();
+                    self.expr_to(ix, r);
+                    path.push(r);
+                }
+                let mut av = vec![];
+                for a in &args[1..] {
+                    let r = self.expr_any(a);
+                    let r = if r & TAKE == 0 && (r == l.reg) {
+                        self.copy_to_temp(a.pos, r)
+                    } else {
+                        r
+                    };
+                    av.push(r);
+                }
+                let p = &mut self.f().proto;
+                p.muts.push(MutSpec {
+                    b: bi as u32,
+                    root: l.reg,
+                    path,
+                    args: av,
+                });
+                let spec = (p.muts.len() - 1) as u32;
+                self.emit(e.pos, Op::Mut { dst, spec });
+                return;
+            }
+            if name == "sum" && self.scalar(e) == Scalar::Float {
+                bi = builtins::lookup("__fsum").unwrap();
+            }
+            if name == "bfs" && self.bfs_many(e, &args[0]) {
+                bi = builtins::lookup("__bfs_many").unwrap();
+            }
+            let refs: Vec<&Expr> = args.iter().collect();
+            let ops = self.operands(&refs);
+            let mut a = [NO_REG; 3];
+            a[..ops.len()].copy_from_slice(&ops);
+            self.emit(
+                e.pos,
+                Op::CallB {
+                    dst,
+                    b: bi as u16,
+                    n: ops.len() as u8,
+                    a,
+                },
+            );
+            return;
+        }
+        if method {
+            self.err(
+                func.pos,
+                "E-NAME-UNDEFINED",
+                foreign_hint(name),
+                format!("no function `{name}` for method call `.{name}(...)`"),
+            );
+            return;
+        }
+        self.undefined(func.pos, name);
+    }
+
+    /// Whether a `bfs` call starts from a List or Set of states rather than one state: the checker gave
+    /// its first argument a type other than the states'.
+    fn bfs_many(&self, e: &Expr, a0: &Expr) -> bool {
+        let (Some(r), Some(a)) = (self.c.ty_at(e), self.c.ty_at(a0)) else {
+            return false;
+        };
+        if self.c.ty.name(r) != "Map" || self.c.ty.nargs(r) != 2 {
+            return false;
+        }
+        !self.c.ty.same(a, self.c.ty.arg(r, 0))
+    }
+
+    /// `x == None` (either way round): equality with a constructor without fields is a tag test.
+    fn tag_comparison<'e>(&self, l: &'e Expr, r: &'e Expr) -> Option<(&'e Expr, u32)> {
+        if let Some(ci) = self.nullary_ctor(r) {
+            return Some((l, ci));
+        }
+        if let Some(ci) = self.nullary_ctor(l) {
+            return Some((r, ci));
+        }
+        None
+    }
+
+    fn nullary_ctor(&self, e: &Expr) -> Option<u32> {
+        let name = e.ident()?;
+        if self.lookup_local(name).is_some()
+            || self.is_capturable(name)
+            || self.fs.last().unwrap().cap_idx.contains_key(name)
+            || self.c.globals.contains_key(name)
+            || self.c.defs.contains_key(name)
+        {
+            return None;
+        }
+        let ci = self.c.ctor(name)?;
+        if ci.fields.is_empty() { Some(ci.id) } else { None }
+    }
+
+    fn binary_to(&mut self, pos: Pos, op: BinOp, l: &Expr, r: &Expr, dst: Reg) {
+        match op {
+            BinOp::And | BinOp::Or => {
+                self.expr_to(l, dst);
+                let j = if op == BinOp::And {
+                    self.emit(pos, Op::JmpF { c: dst, t: 0 })
+                } else {
+                    self.emit(pos, Op::JmpT { c: dst, t: 0 })
+                };
+                self.expr_to(r, dst);
+                self.patch(j);
+                return;
+            }
+            BinOp::Eq | BinOp::Ne => {
+                if let Some((x, tag)) = self.tag_comparison(l, r) {
+                    let xr = self.expr_any(x) & !TAKE;
+                    self.emit(pos, Op::TestTag { dst, r: xr, tag });
+                    if op == BinOp::Ne {
+                        self.emit(pos, Op::Not { dst, a: dst });
+                    }
+                    return;
+                }
+            }
+            _ => {}
+        }
+        let (ls, rs) = (self.scalar(l), self.scalar(r));
+        if ls == Scalar::Int && rs == Scalar::Int && op.is_arith() {
+            if let ExprKind::Int(k) = r.kind
+                && k == k as i32 as i64
+            {
+                let a = self.expr_any(l) & !TAKE;
+                self.emit(pos, int_k(op, dst, a, k as i32));
+                return;
+            }
+            if let ExprKind::Int(k) = l.kind
+                && k == k as i32 as i64
+                && matches!(op, BinOp::Add | BinOp::Mul)
+            {
+                let a = self.expr_any(r) & !TAKE;
+                self.emit(pos, int_k(op, dst, a, k as i32));
+                return;
+            }
+        }
+        let ops = self.operands(&[l, r]);
+        self.binop_regs(pos, op, ls, rs, ops[0] & !TAKE, ops[1] & !TAKE, dst);
+    }
+
+    /// Operator op on two registers, typed when both sides have the same known type.
+    #[allow(clippy::too_many_arguments)]
+    fn binop_regs(&mut self, pos: Pos, op: BinOp, ls: Scalar, rs: Scalar, a: Reg, b: Reg, dst: Reg) {
+        let (a, b) = (a & !TAKE, b & !TAKE);
+        if ls == rs {
+            let o = match (ls, op) {
+                (Scalar::Int, BinOp::Add) => Some(Op::AddI { dst, a, b }),
+                (Scalar::Int, BinOp::Sub) => Some(Op::SubI { dst, a, b }),
+                (Scalar::Int, BinOp::Mul) => Some(Op::MulI { dst, a, b }),
+                (Scalar::Int, BinOp::Div) => Some(Op::DivI { dst, a, b }),
+                (Scalar::Int, BinOp::Mod) => Some(Op::ModI { dst, a, b }),
+                (Scalar::Float, o) if o.is_arith() => Some(Op::ArithF { op, dst, a, b }),
+                (Scalar::Int, o) if o.is_cmp() => Some(Op::CmpI { op, dst, a, b }),
+                (Scalar::Float, o) if o.is_cmp() => Some(Op::CmpF { op, dst, a, b }),
+                (Scalar::Text, BinOp::Eq) => Some(Op::EqT { neg: false, dst, a, b }),
+                (Scalar::Text, BinOp::Ne) => Some(Op::EqT { neg: true, dst, a, b }),
+                (Scalar::Text, BinOp::Concat) => Some(Op::ConcatT { dst, a, b }),
+                _ => None,
+            };
+            if let Some(o) = o {
+                self.emit(pos, o);
+                return;
+            }
+        }
+        self.emit(pos, Op::Bin { op, dst, a, b });
+    }
+
+    /// Compiles a condition as branches: the returned jumps are taken when the condition's value is
+    /// `sense`; otherwise control falls through. Comparisons fuse with their jump.
+    fn jump_if(&mut self, cond: &Expr, sense: bool) -> Vec<usize> {
+        match &cond.kind {
+            ExprKind::Unary { op: UnOp::Not, x } => return self.jump_if(x, !sense),
+            ExprKind::Binary { op, l, r } => {
+                let op = *op;
+                if op == BinOp::And && !sense || op == BinOp::Or && sense {
+                    let mut js = self.jump_if(l, sense);
+                    js.extend(self.jump_if(r, sense));
+                    return js;
+                }
+                if op == BinOp::And || op == BinOp::Or {
+                    let skip = self.jump_if(l, !sense);
+                    let js = self.jump_if(r, sense);
+                    for j in skip {
+                        self.patch(j);
+                    }
+                    return js;
+                }
+                if op.is_cmp() && !sense && self.tag_comparison(l, r).is_none() {
+                    let m = self.mark();
+                    let (ls, rs) = (self.scalar(l), self.scalar(r));
+                    let j = if ls == Scalar::Int && rs == Scalar::Int {
+                        if let ExprKind::Int(k) = r.kind
+                            && k == k as i32 as i64
+                        {
+                            let a = self.expr_any(l) & !TAKE;
+                            self.emit(
+                                cond.pos,
+                                Op::JmpCmpIK {
+                                    op,
+                                    a,
+                                    k: k as i32,
+                                    t: 0,
+                                },
+                            )
+                        } else if let ExprKind::Int(k) = l.kind
+                            && k == k as i32 as i64
+                        {
+                            let a = self.expr_any(r) & !TAKE;
+                            self.emit(
+                                cond.pos,
+                                Op::JmpCmpIK {
+                                    op: op.flipped(),
+                                    a,
+                                    k: k as i32,
+                                    t: 0,
+                                },
+                            )
+                        } else {
+                            let ops = self.operands(&[l, r]);
+                            self.emit(
+                                cond.pos,
+                                Op::JmpCmpI {
+                                    op,
+                                    a: ops[0] & !TAKE,
+                                    b: ops[1] & !TAKE,
+                                    t: 0,
+                                },
+                            )
+                        }
+                    } else {
+                        let ops = self.operands(&[l, r]);
+                        let (a, b) = (ops[0] & !TAKE, ops[1] & !TAKE);
+                        if ls == rs && ls == Scalar::Float {
+                            self.emit(cond.pos, Op::JmpCmpF { op, a, b, t: 0 })
+                        } else if ls == rs && ls == Scalar::Text && matches!(op, BinOp::Eq | BinOp::Ne) {
+                            self.emit(
+                                cond.pos,
+                                Op::JmpEqT {
+                                    neg: op == BinOp::Ne,
+                                    a,
+                                    b,
+                                    t: 0,
+                                },
+                            )
+                        } else {
+                            self.emit(cond.pos, Op::JmpCmp { op, a, b, t: 0 })
+                        }
+                    };
+                    self.reset(m);
+                    return vec![j];
+                }
+            }
+            _ => {}
+        }
+        let m = self.mark();
+        let c = self.expr_any(cond) & !TAKE;
+        self.reset(m);
+        let j = if sense {
+            self.emit(cond.pos, Op::JmpT { c, t: 0 })
+        } else {
+            self.emit(cond.pos, Op::JmpF { c, t: 0 })
+        };
+        vec![j]
+    }
+
+    fn if_expr(&mut self, pos: Pos, conds: &[Expr], thens: &[Block], els: Option<&Block>, dst: Option<Reg>) {
+        if dst.is_some() && els.is_none() {
+            // An `if` without `else` is Unit, whichever branch runs.
+            self.if_expr(pos, conds, thens, None, None);
+            self.emit(pos, Op::Unit { dst: dst.unwrap() });
+            return;
+        }
+        let mut ends = vec![];
+        for (i, cond) in conds.iter().enumerate() {
+            let next = self.jump_if(cond, false);
+            let m = self.push();
+            self.block(&thens[i], dst);
+            self.pop(m);
+            if i + 1 < conds.len() || els.is_some() {
+                ends.push(self.emit(pos, Op::Jmp { t: 0 }));
+            }
+            for j in next {
+                self.patch(j);
+            }
+        }
+        if let Some(b) = els {
+            let m = self.push();
+            self.block(b, dst);
+            self.pop(m);
+        }
+        for j in ends {
+            self.patch(j);
+        }
+    }
+
+    fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm], dst: Option<Reg>) {
+        // A `let` or parameter is matched in place; anything else is evaluated once into a register.
+        let mut tmp = None;
+        if let Some(n) = scrut.ident()
+            && let Some(l) = self.lookup_local(n)
+            && !l.mutable
+        {
+            tmp = Some(l.reg);
+        }
+        let own = tmp.is_none();
+        let tmp = match tmp {
+            Some(t) => t,
+            None => {
+                let t = self.alloc();
+                self.expr_to(scrut, t);
+                t
+            }
+        };
+        let exhaustive = self.check_exhaustive(e.pos, arms);
+        if !self.switch_match(e.pos, arms, tmp, dst) {
+            let mut ends = vec![];
+            for (i, arm) in arms.iter().enumerate() {
+                let m = self.push();
+                let mut fails = vec![];
+                // Every other constructor of an exhaustive match has an earlier arm that takes all its
+                // values, so the last arm's tag needs no test.
+                self.f().trust_tag = exhaustive && i + 1 == arms.len();
+                self.pattern(tmp, &arm.pat, &mut fails);
+                self.f().trust_tag = false;
+                if let Some(g) = &arm.guard {
+                    fails.extend(self.jump_if(g, false));
+                }
+                match dst {
+                    Some(d) => self.expr_to(&arm.body, d),
+                    None => self.discard(&arm.body),
+                }
+                self.pop(m);
+                ends.push(self.emit(arm.pos, Op::Jmp { t: 0 }));
+                for f in fails {
+                    self.patch(f);
+                }
+            }
+            let fi = self.fail_idx("no match arm fits the value", "E-RT-MATCH");
+            self.emit(e.pos, Op::Fail { fail: fi });
+            for j in ends {
+                self.patch(j);
+            }
+        }
+        if own {
+            self.emit(e.pos, Op::Clear { r: tmp });
+        }
+    }
+
+    /// A match whose arms are distinct union constructors with names or `_` for fields and no guards
+    /// (optionally ending in `_` or a name) is one SwitchTag jump. Reports whether it had that shape.
+    fn switch_match(&mut self, pos: Pos, all: &[Arm], slot: Reg, dst: Option<Reg>) -> bool {
+        let mut arms = all;
+        let mut last = None;
+        if let Some(a) = all.last()
+            && irrefutable(&a.pat)
+            && a.guard.is_none()
+        {
+            last = Some(a);
+            arms = &all[..all.len() - 1];
+        }
+        if arms.len() < 3 {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        let (mut lo, mut hi) = (u32::MAX, 0);
+        for a in arms {
+            let PatKind::Ctor { name, args } = &a.pat.kind else {
+                return false;
+            };
+            if a.guard.is_some() {
+                return false;
+            }
+            let Some(ci) = self.c.ctor(name) else { return false };
+            if ci.is_record || seen.contains(&ci.id) || args.len() != ci.fields.len() {
+                return false;
+            }
+            if !args.iter().all(irrefutable) {
+                return false;
+            }
+            seen.insert(ci.id);
+            lo = lo.min(ci.id);
+            hi = hi.max(ci.id);
+        }
+        let sw = TagSwitch {
+            lo,
+            pcs: vec![u32::MAX; (hi - lo + 1) as usize],
+            def: 0,
+        };
+        let p = &mut self.f().proto;
+        p.switches.push(sw);
+        let idx = p.switches.len() - 1;
+        self.emit(
+            pos,
+            Op::SwitchTag {
+                r: slot,
+                table: idx as u32,
+            },
+        );
+        let mut ends = vec![];
+        let mut arm = |g: &mut Self, a: &Arm| {
+            let m = g.push();
+            g.f().trust_tag = true;
+            let mut fails = vec![];
+            g.pattern(slot, &a.pat, &mut fails);
+            g.f().trust_tag = false;
+            match dst {
+                Some(d) => g.expr_to(&a.body, d),
+                None => g.discard(&a.body),
+            }
+            g.pop(m);
+            ends.push(g.emit(a.pos, Op::Jmp { t: 0 }));
+        };
+        for a in arms {
+            let PatKind::Ctor { name, .. } = &a.pat.kind else {
+                unreachable!()
+            };
+            let id = self.c.ctor(name).unwrap().id;
+            let h = self.here();
+            self.f().proto.switches[idx].pcs[(id - lo) as usize] = h;
+            arm(self, a);
+        }
+        let h = self.here();
+        self.f().proto.switches[idx].def = h;
+        match last {
+            Some(a) => arm(self, a),
+            None => {
+                let fi = self.fail_idx("no match arm fits the value", "E-RT-MATCH");
+                self.emit(pos, Op::Fail { fail: fi });
+            }
+        }
+        for j in ends {
+            self.patch(j);
+        }
+        true
+    }
+
+    /// Reports a match that misses a case, and returns whether it covers every value.
+    fn check_exhaustive(&mut self, pos: Pos, arms: &[Arm]) -> bool {
+        let mut covered: HashSet<String> = HashSet::new();
+        let mut siblings: Option<Vec<String>> = None;
+        for arm in arms {
+            if arm.guard.is_some() {
+                continue;
+            }
+            match &arm.pat.kind {
+                PatKind::Wild | PatKind::Bind(_) => return true,
+                PatKind::Ctor { name, args } => {
+                    let Some(ci) = self.c.ctor(name) else { return false };
+                    let all = args.iter().all(irrefutable);
+                    if ci.is_record {
+                        if all {
+                            return true;
+                        }
+                        continue;
+                    }
+                    siblings = Some(ci.siblings.clone());
+                    if all {
+                        covered.insert(name.clone());
+                    }
+                }
+                PatKind::Lit(x) => {
+                    if let ExprKind::Bool(b) = x.kind {
+                        covered.insert(b.to_string());
+                        siblings = Some(vec!["true".into(), "false".into()]);
+                    }
+                }
+                PatKind::Text(_) => {}
+            }
+        }
+        let missing: Vec<String> = siblings
+            .iter()
+            .flatten()
+            .filter(|s| !covered.contains(s.as_str()))
+            .cloned()
+            .collect();
+        if siblings.is_some() && missing.is_empty() {
+            return true;
+        }
+        if !missing.is_empty() {
+            let ms = missing.join(", ");
+            self.err(
+                pos,
+                "E-MATCH-NONEXHAUSTIVE",
+                &format!("add arms for: {ms}"),
+                format!("match does not cover: {ms}"),
+            );
+            return false;
+        }
+        self.err(
+            pos,
+            "E-MATCH-NONEXHAUSTIVE",
+            "add a final `_ -> ...` arm",
+            "match on literals or text patterns needs a final `_` arm".into(),
+        );
+        false
+    }
+
+    fn for_expr(&mut self, pos: Pos, pats: &[Pattern], iter: &Expr, body: &Block) {
+        if pats.len() == 1
+            && let ExprKind::Call { func, args, method } = &iter.kind
+            && func.ident() == Some("pairs")
+            && args.len() == 1
+            && !self.c.defs.contains_key("pairs")
+            && self.c.ctor("pairs").is_none()
+            && !(!method && (self.lookup_local("pairs").is_some() || self.is_capturable("pairs")))
+        {
+            self.for_pairs(pos, &pats[0], &args[0], body);
+            return;
+        }
+        let outer = self.push();
+        let simple = pats.iter().all(|p| matches!(p.kind, PatKind::Bind(_) | PatKind::Wild));
+        if let ExprKind::Range { lo, hi, inclusive } = &iter.kind
+            && pats.len() == 1
+            && simple
+        {
+            let checked = self.scalar(lo) == Scalar::Int && self.scalar(hi) == Scalar::Int;
+            let c = self.alloc();
+            let end = self.alloc();
+            let m = self.mark();
+            self.expr_to(lo, c);
+            self.expr_to(hi, end);
+            self.reset(m);
+            if !checked {
+                self.emit(pos, Op::CheckInts { a: c, b: end });
+            }
+            if *inclusive {
+                self.emit(pos, Op::AddIK { dst: end, a: end, k: 1 });
+            }
+            if let PatKind::Bind(n) = &pats[0].kind {
+                self.check_var_name(pats[0].pos, n);
+                self.bind(n, c, false);
+            }
+            let exit = self.emit(pos, Op::ForRange { c, end, t: 0 });
+            let top = self.here();
+            self.f().loops.push(LoopCtx::default());
+            let m = self.push();
+            self.block(body, None);
+            self.pop(m);
+            let lp = self.f().loops.pop().unwrap();
+            for j in lp.continues {
+                self.patch(j);
+            }
+            self.emit(pos, Op::RangeNext { c, end, top });
+            self.patch(exit);
+            for j in lp.breaks {
+                self.patch(j);
+            }
+            self.pop(outer);
+            return;
+        }
+        let src = self.alloc();
+        let idx = self.alloc();
+        let m = self.mark();
+        self.expr_to(iter, src);
+        self.reset(m);
+        self.emit(pos, Op::IntK { dst: idx, v: 0 });
+        let mut regs = vec![];
+        for p in pats {
+            let r = match &p.kind {
+                PatKind::Bind(n) => {
+                    let r = self.alloc();
+                    self.check_var_name(p.pos, n);
+                    r
+                }
+                _ => self.alloc(),
+            };
+            regs.push(r);
+        }
+        let (a, b) = (regs[0], if regs.len() > 1 { regs[1] } else { NO_REG });
+        let top = self.here();
+        let exit = self.emit(pos, Op::IterNext { src, idx, a, b, t: 0 });
+        for (i, p) in pats.iter().enumerate() {
+            match &p.kind {
+                PatKind::Bind(n) => self.bind(n, regs[i], false),
+                PatKind::Wild => {}
+                _ => self.pattern_or_fail(
+                    pos,
+                    regs[i],
+                    p,
+                    "element does not match the `for` pattern",
+                    "E-RT-FOR-PATTERN",
+                ),
+            }
+        }
+        self.f().loops.push(LoopCtx::default());
+        let m = self.push();
+        self.block(body, None);
+        self.pop(m);
+        let lp = self.f().loops.pop().unwrap();
+        for j in lp.continues {
+            self.patch_to(j, top);
+        }
+        self.emit(pos, Op::Jmp { t: top });
+        self.patch(exit);
+        for j in lp.breaks {
+            self.patch(j);
+        }
+        self.emit(pos, Op::Clear { r: src });
+        self.pop(outer);
+    }
+
+    fn check_var_name(&mut self, pos: Pos, name: &str) {
+        if name != "_" && name != "result" && !crate::compiler::is_snake(name) {
+            let o = self.owner();
+            self.c.err_at(
+                pos,
+                &o,
+                "E-NAME-CASE",
+                &format!("rename to `{}`", crate::compiler::to_snake(name)),
+                format!("variable `{name}` must be snake_case"),
+            );
+        }
+    }
+
+    /// `for pat in pairs(xs)` as two index loops, so the pair list is never built. A `Pair(a, b)` pattern
+    /// whose parts are names or `_` binds the elements without making a Pair.
+    fn for_pairs(&mut self, pos: Pos, pat: &Pattern, xs: &Expr, body: &Block) {
+        let outer = self.push();
+        let list = self.alloc();
+        let n = self.alloc();
+        let i = self.alloc();
+        let j = self.alloc();
+        let m = self.mark();
+        let xr = self.expr_any(xs);
+        let tl = builtins::lookup("to_list").unwrap() as u16;
+        self.emit(
+            pos,
+            Op::CallB {
+                dst: list,
+                b: tl,
+                n: 1,
+                a: [xr, NO_REG, NO_REG],
+            },
+        );
+        let len = builtins::lookup("length").unwrap() as u16;
+        self.emit(
+            pos,
+            Op::CallB {
+                dst: n,
+                b: len,
+                n: 1,
+                a: [list, NO_REG, NO_REG],
+            },
+        );
+        self.reset(m);
+        self.emit(pos, Op::IntK { dst: i, v: 0 });
+        let exit_outer = self.emit(pos, Op::ForRange { c: i, end: n, t: 0 });
+        let outer_top = self.here();
+        self.emit(pos, Op::AddIK { dst: j, a: i, k: 1 });
+        let exit_inner = self.emit(pos, Op::ForRange { c: j, end: n, t: 0 });
+        let inner_top = self.here();
+        let pair_ok = self.c.ctor("Pair").is_some_and(|c| c.ty == "Pair");
+        match &pat.kind {
+            PatKind::Ctor { name, args }
+                if name == "Pair" && args.len() == 2 && pair_ok && args.iter().all(irrefutable) =>
+            {
+                for (k, a) in args.iter().enumerate() {
+                    if let PatKind::Bind(nm) = &a.kind {
+                        let r = self.declare(a.pos, nm, false);
+                        self.emit(
+                            a.pos,
+                            Op::IndexL {
+                                dst: r,
+                                x: list,
+                                i: [i, j][k],
+                            },
+                        );
+                    }
+                }
+            }
+            _ => {
+                let s = self.alloc_n(2);
+                self.emit(pos, Op::IndexL { dst: s, x: list, i });
+                self.emit(
+                    pos,
+                    Op::IndexL {
+                        dst: s + 1,
+                        x: list,
+                        i: j,
+                    },
+                );
+                let t = self.alloc();
+                self.emit(
+                    pos,
+                    Op::Data {
+                        dst: t,
+                        ctor: PAIR_ID,
+                        start: s,
+                        n: 2,
+                    },
+                );
+                if let PatKind::Bind(nm) = &pat.kind {
+                    let r = self.declare(pat.pos, nm, false);
+                    self.emit(pos, Op::Move { dst: r, src: t | TAKE });
+                } else {
+                    self.pattern_or_fail(
+                        pos,
+                        t,
+                        pat,
+                        "element does not match the `for` pattern",
+                        "E-RT-FOR-PATTERN",
+                    );
+                }
+            }
+        }
+        self.f().loops.push(LoopCtx::default());
+        let mb = self.push();
+        self.block(body, None);
+        self.pop(mb);
+        let lp = self.f().loops.pop().unwrap();
+        for c in lp.continues {
+            self.patch(c);
+        }
+        self.emit(
+            pos,
+            Op::RangeNext {
+                c: j,
+                end: n,
+                top: inner_top,
+            },
+        );
+        self.patch(exit_inner);
+        self.emit(
+            pos,
+            Op::RangeNext {
+                c: i,
+                end: n,
+                top: outer_top,
+            },
+        );
+        self.patch(exit_outer);
+        for b in lp.breaks {
+            self.patch(b);
+        }
+        self.emit(pos, Op::Clear { r: list });
+        self.pop(outer);
+    }
+
+    fn while_expr(&mut self, pos: Pos, cond: &Expr, body: &Block) {
+        let top = self.here();
+        let exits = self.jump_if(cond, false);
+        self.f().loops.push(LoopCtx::default());
+        let m = self.push();
+        self.block(body, None);
+        self.pop(m);
+        let lp = self.f().loops.pop().unwrap();
+        for j in lp.continues {
+            self.patch_to(j, top);
+        }
+        self.emit(pos, Op::Jmp { t: top });
+        for j in exits {
+            self.patch(j);
+        }
+        for j in lp.breaks {
+            self.patch(j);
+        }
+    }
+
+    fn jump_out(&mut self, e: &Expr) {
+        if self.f().loops.is_empty() {
+            self.err(
+                e.pos,
+                "E-LOOP-OUTSIDE",
+                "",
+                "`break` and `continue` must be inside a loop".into(),
+            );
+            return;
+        }
+        let j = self.emit(e.pos, Op::Jmp { t: 0 });
+        let lp = self.f().loops.last_mut().unwrap();
+        if matches!(e.kind, ExprKind::Break) {
+            lp.breaks.push(j);
+        } else {
+            lp.continues.push(j);
+        }
+    }
+
+    fn lambda(&mut self, pos: Pos, params: &[Param], body: &Expr, dst: Reg) {
+        let idx = self.protos.len() as u32;
+        self.protos.push(Proto::default());
+        let effects = self.fs.last().unwrap().effects.clone();
+        let owner = self.owner();
+        self.new_func(format!("{owner}.fn@{pos}"), effects, &owner);
+        for prm in params {
+            self.declare(prm.pos, &prm.name, false);
+        }
+        self.f().proto.nparams = params.len() as u32;
+        let ret = self.alloc();
+        self.f().ret = ret;
+        self.expr_to(body, ret);
+        self.epilogue(pos, &[]);
+        let inner = self.fs.pop().unwrap();
+        self.protos[idx as usize] = inner.proto;
+        let n = inner.caps.len() as u32;
+        let start = self.alloc_n(n);
+        for (i, cp) in inner.caps.iter().enumerate() {
+            let r = start + i as u32;
+            if cp.from_local {
+                self.emit(pos, Op::Move { dst: r, src: cp.idx });
+            } else {
+                self.emit(pos, Op::Cap { dst: r, i: cp.idx });
+            }
+        }
+        self.emit(
+            pos,
+            Op::Closure {
+                dst,
+                proto: idx,
+                start,
+                n,
+            },
+        );
+    }
+}
+
+fn int_k(op: BinOp, dst: Reg, a: Reg, k: i32) -> Op {
+    match op {
+        BinOp::Add => Op::AddIK { dst, a, k },
+        BinOp::Sub => Op::SubIK { dst, a, k },
+        BinOp::Mul => Op::MulIK { dst, a, k },
+        BinOp::Div => Op::DivIK { dst, a, k },
+        _ => Op::ModIK { dst, a, k },
+    }
+}

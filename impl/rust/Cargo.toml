@@ -1,0 +1,16 @@
+[package]
+name = "locus"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Locus language: front end and bytecode VM (Rust implementation)"
+
+[[bin]]
+name = "locus"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+debug = false
+panic = "unwind"
