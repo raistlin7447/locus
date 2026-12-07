@@ -200,5 +200,21 @@
   homogeneous 3x3 transform with numpy. Locus's integer Cramer's rule took 10 lines and no library, so
   no matrix stdlib yet; record it if a second day needs linear algebra.
 
+- Day 7 (location instructions `B is +17,-161 from A`, `D is between E and B`; part 2 solves the
+  instructions as linear equations, since names repeat and some unknowns only close in loops). Three
+  compile errors, nothing changed yet:
+  1. `name ++ " is between " ++ a ++ " and " ++ b -> m[name] = Between(a, b)`: an assignment as a match
+     arm body gave `E-PARSE-PATTERN ... expected a pattern, found '='`, which reads as a broken pattern.
+     The fix (wrap it in `do ... end do`) is nowhere in the message. Hint wanted: an `=` after an arm's
+     expression means "an arm body is one expression; wrap statements in do ... end do".
+  2. `match solve(rule, known)` with arms `Some(Pair(n, p)) -> ...` and `None -> ...` gave
+     `E-MATCH-NONEXHAUSTIVE: match does not cover: Some`. A record sub-pattern of names always matches,
+     so the match is exhaustive; the checker treats any nested constructor as refutable.
+  3. `None -> unit` gave `E-NAME-UNDEFINED: unit`, though REFERENCE.md says an `if` without `else` "has
+     value `unit`". There is no way to write a do-nothing arm; I rewrote the loop with `is_some` and
+     `unwrap`. Either add a `unit` value or let a statement-position match arm be empty.
+  Second day needing linear algebra (day 6 part 2 was the first): integer Gauss-Jordan over a
+  `Map[Text, Int]` per equation with gcd reduction took about 50 lines (`combine` and `position`).
+
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
