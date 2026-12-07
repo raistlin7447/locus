@@ -521,8 +521,16 @@ which decoded operands stay in registers. Time every part of every day after suc
 standard library and the query tools, behind the same CLI. It passes the conformance suite and every
 AoC day, and a differential run (every conformance and AoC program's `test --json` output, and
 22,240 `query`/`view`/`rename` commands over every identifier) found no difference from Go in codes,
-spans, fixes, messages or stack traces. Go stays the main implementation while the language changes
-quickly; Rust has the native tier (below). Its only dependencies are the Cranelift crates of that tier.
+spans, fixes, messages or stack traces. Rust has the native tier (below).
+
+**Both implementations take every change (decided 2026-12-07).** Go used to take language changes
+first while Rust followed. Now each change lands in both in the same commit, judged by one suite. The
+spec stays the reference: porting a change is a second, independent reading of it, and wherever the two
+readings differ the spec was unclear. The port already found two such gaps (Float display, and map order
+after `remove`), and both were settled in the spec. These choices are decided for an LLM writing Locus,
+as the language's first user, not by whichever implementation happened to behave one way. The cost is
+writing each change twice, which matters less than an LLM reading a spec that says one thing while
+either binary does another. Its only dependencies are the Cranelift crates of that tier.
 
 | Go (`internal/lang`) | Rust (`src/`) |
 | --- | --- |
