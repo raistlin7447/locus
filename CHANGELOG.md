@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Go: a def's parameter that only reads its argument no longer marks it shared, so the caller's next
+  change through its var no longer copies the whole collection (AoC day 7 passed a growing map to a
+  helper on every step and then wrote to it: each write copied the map). After codegen, a fixed point
+  over every def's bytecode keeps a parameter borrowed unless its def returns it unshared (the body's
+  final local or `return xs`), mutates it in place, passes it on to a parameter that is not borrowed,
+  or uses it in an instruction the analysis does not know; call sites then load such an argument
+  without sharing it, unless a later argument could change that var first. A read that lets a value
+  escape (an element, a stored or captured argument) still shares it. A `-tags locusverify` build
+  checks that no def returns a borrowed argument unshared. Behaviour is unchanged, and Rust needs
+  nothing (its `Rc` counts are exact). Day 7 part 1 in Go: 2.7 to 1.6 ms warm, 4.8 to 1.9 ms in a fresh
+  process. `pass/borrowed_args.loc`.
 - `Frac`, an exact rational (AoC day 7 solved linear equations by integer Gauss-Jordan with gcds and a
   divisibility check). `frac(n, d)` and `frac(n)` build one, always reduced with a positive
   denominator; `num(f)`, `den(f)`, `is_int(f)`, `to_int(f)` (exact, aborts with `E-RT-ARG` unless

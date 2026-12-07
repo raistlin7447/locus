@@ -353,6 +353,29 @@ compiler uses non-sharing loads (`LOAD_B`) only for builtins that read without r
 `contains`, `get`, indexing...). That keeps `seen.contains(p)` followed by `seen.add(p)` O(1).
 A function's final expression is returned without sharing because its frame is dead.
 
+**Read-only parameters (Go).** The flag is sticky: passing a var's collection to a def used to share
+it, so the caller's next mutation copied it even after the callee had returned. Day 7 passed a growing
+`Map[Text, Pos]` to `solve(rule, known)` on every step and then wrote `known[n] = p`, so every write
+copied the map (`cloneShallow` 16% and GC 27% of part 1). Now a parameter the callee only reads is
+*borrowed*: the caller loads the argument with `LOAD_B`, and the callee's slot holds the caller's
+unfrozen object for the duration of the call. That is sound because a callee cannot mutate a parameter
+(parameters are not `var`s), the caller cannot run while the callee does, and every read in the callee
+that lets the value or a piece of it escape (`LOAD`, `MOVE`, element and field reads, captures) still
+calls `share`, which marks the caller's object itself; the caller's next write then copies, as before.
+What borrowing must exclude is a non-sharing escape. `borrow.go` decides it after codegen and fusion,
+on each def's final bytecode: a parameter stays borrowed unless an instruction returns its slot
+without sharing (`LOAD_MOVE`: `xs` as the body's last line, `return xs`), mutates it in place, passes
+it to another def's parameter that is not borrowed, or is an instruction the analysis does not
+classify (then every operand counts as an escaping slot, so a new instruction costs speed, never
+correctness). Passing on is a fixed point over the defs: every parameter starts borrowed and the loop
+clears the ones that cannot be, which handles recursion and mutual recursion. Codegen marks each
+plain local passed to a def as `LOAD_ARG` (callee, parameter index), which the analysis rewrites to
+`LOAD_B` or `LOAD`; it does so only when no later argument could change that var before the call (all
+later arguments are `inlineable`, so `f(xs, do xs.push(1) ... end do)` still shares). A `-tags
+locusverify` build checks on every return that no borrowed, still unfrozen argument is reachable from
+the result. Rust needs none of this: its `Rc` counts are exact, so a reference that has been dropped
+does not force a copy. `pass/borrowed_args.loc` pins the behaviour.
+
 ## Go VM performance notes
 
 Profiling AoC day 4 (a 541k-step scan loop) showed the Go VM about 4x slower than CPython on the same

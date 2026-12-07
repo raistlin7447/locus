@@ -127,6 +127,7 @@ func compile(mod *Module, wantRefs bool) *compiler {
 		threadJumps(p)
 		fuse(p)
 	}
+	borrowParams(c.prog)
 	sort.SliceStable(c.diags, func(i, j int) bool {
 		a, b := c.diags[i].Pos, c.diags[j].Pos
 		return a.Line < b.Line || a.Line == b.Line && a.Col < b.Col
@@ -1272,7 +1273,15 @@ func (fs *funcState) call(e *Call) {
 				len(e.Args))
 		}
 		fs.checkEffects(e.Pos, name, d.Effects)
-		fs.args(e.Args)
+		for i, a := range e.Args {
+			// A local passed to a def may be borrowed (borrow.go), when no later argument can change it
+			// before the call.
+			if slot := fs.localSlot(a); slot >= 0 && allInlineable(e.Args[i+1:]...) {
+				fs.emit(a.P(), OpLoadArg, slot, di, i)
+			} else {
+				fs.expr(a)
+			}
+		}
 		fs.emit(e.Pos, OpCallFn, di, len(e.Args))
 		return
 	}

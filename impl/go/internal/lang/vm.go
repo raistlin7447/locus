@@ -375,6 +375,9 @@ func (vm *VM) run(stopAt int) Value {
 			fallthrough
 		case OpRet:
 			r := vm.popv()
+			if verifyTypes && fr.proto.Borrowed != nil {
+				vm.verifyBorrowed(fr, r)
+			}
 			if fr.proto.ListVars != nil {
 				vm.recycle(fr.proto.ListVars, base, r)
 			}

@@ -1,0 +1,227 @@
+// Passing a collection to a function never lets either side see the other's later changes, whatever
+// the callee does with it: reads it, returns it or a piece of it, stores it, captures it in a lambda,
+// copies and changes it, or passes it on (to itself, too). An implementation may skip copying when the
+// callee only reads (DESIGN.md, "Value semantics implementation"); these cases break if it skips wrongly.
+
+def size_of(m: Map[Text, List[Int]]) -> Int
+body
+  m.length()
+end size_of
+
+def element(m: Map[Text, List[Int]], k: Text) -> List[Int]
+body
+  m[k]
+end element
+
+def same(xs: List[Int]) -> List[Int]
+body
+  xs
+end same
+
+def same_early(xs: List[Int], early: Bool) -> List[Int]
+body
+  if early then
+    return xs
+  end if
+  []
+end same_early
+
+def boxed(xs: List[Int]) -> List[List[Int]]
+body
+  [xs]
+end boxed
+
+def tagged(xs: List[Int]) -> Pair[Text, List[Int]]
+body
+  pair("xs", xs)
+end tagged
+
+def maybe(xs: List[Int]) -> Option[List[Int]]
+body
+  Some(xs)
+end maybe
+
+def reader(xs: List[Int]) -> Fn(Int) -> Int
+body
+  fn(i) => xs[i]
+end reader
+
+def whole(xs: List[Int]) -> Fn(Int) -> List[Int]
+body
+  fn(i) => xs
+end whole
+
+def grown(xs: List[Int]) -> List[Int]
+body
+  var ys = xs
+  ys.push(99)
+  ys
+end grown
+
+// Passes its parameter on to `same`, which returns it.
+def via_same(xs: List[Int]) -> List[Int]
+body
+  same(xs)
+end via_same
+
+// Passes its parameter on to `size_of`-like readers only.
+def total(m: Map[Text, List[Int]], k: Text) -> Int
+body
+  element(m, k).sum() + size_of(m)
+end total
+
+// Recursion that only reads.
+def depth_sum(xs: List[Int], i: Int) -> Int
+body
+  if i == xs.length() then 0 else xs[i] + depth_sum(xs, i + 1) end if
+end depth_sum
+
+// Mutual recursion where one side returns the parameter.
+def ping(xs: List[Int], n: Int) -> List[Int]
+body
+  if n > 0 then
+    return pong(xs, n - 1)
+  end if
+  xs
+end ping
+
+def pong(xs: List[Int], n: Int) -> List[Int]
+body
+  ping(xs, n)
+end pong
+
+def first_row(g: List[List[Int]]) -> List[Int]
+body
+  let row = g[0]
+  row
+end first_row
+
+def unpack(p: Pair[List[Int], Int]) -> List[Int]
+body
+  let Pair(xs, _) = p
+  xs
+end unpack
+
+def count_twice(xs: List[Int], n: Int) -> Int
+body
+  xs.length() + n
+end count_twice
+
+def checked(xs: List[Int]) -> List[Int]
+  requires xs.length() > 0
+  ensures result.length() == xs.length()
+body
+  xs
+end checked
+
+test a_reader_sees_the_map_as_passed
+  do
+    var m = map_of([pair("a", [1, 2])])
+    var sizes = []
+    for i in 0..3 do
+      sizes.push(size_of(m))
+      m["k" ++ str(i)] = [i]
+    end for
+    sizes == [1, 2, 3] and m.length() == 4
+  end do
+end a_reader_sees_the_map_as_passed
+
+test a_returned_element_keeps_its_value
+  do
+    var m = map_of([pair("a", [1, 2])])
+    let got = element(m, "a")
+    m["a"].push(3)
+    m["b"] = [4]
+    got == [1, 2] and m["a"] == [1, 2, 3]
+  end do
+end a_returned_element_keeps_its_value
+
+test a_returned_argument_keeps_its_value
+  do
+    var xs = [1, 2]
+    let a = same(xs)
+    let b = same_early(xs, true)
+    xs.push(3)
+    xs[0] = 7
+    a == [1, 2] and b == [1, 2] and xs == [7, 2, 3]
+  end do
+end a_returned_argument_keeps_its_value
+
+test a_stored_argument_keeps_its_value
+  do
+    var xs = [1, 2]
+    let box = boxed(xs)
+    let tag = tagged(xs)
+    let opt = maybe(xs)
+    xs.push(3)
+    box == [[1, 2]] and tag.second == [1, 2] and opt == Some([1, 2]) and xs == [1, 2, 3]
+  end do
+end a_stored_argument_keeps_its_value
+
+test a_captured_argument_keeps_its_value
+  do
+    var xs = [1, 2]
+    let at = reader(xs)
+    let all = whole(xs)
+    xs[0] = 5
+    xs.push(3)
+    at(0) == 1 and all(0) == [1, 2] and xs == [5, 2, 3]
+  end do
+end a_captured_argument_keeps_its_value
+
+test a_callee_copy_is_its_own
+  do
+    var xs = [1]
+    let ys = grown(xs)
+    xs.push(2)
+    ys == [1, 99] and xs == [1, 2]
+  end do
+end a_callee_copy_is_its_own
+
+test an_argument_passed_on_keeps_its_value
+  do
+    var xs = [1, 2]
+    let a = via_same(xs)
+    let b = pong(xs, 3)
+    xs.push(3)
+    var m = map_of([pair("a", [4, 5])])
+    let t = total(m, "a")
+    m["a"].push(6)
+    a == [1, 2] and b == [1, 2] and xs == [1, 2, 3] and t == 10 and depth_sum(xs, 0) == 6
+  end do
+end an_argument_passed_on_keeps_its_value
+
+test a_nested_element_keeps_its_value
+  do
+    var g = [[1, 2], [3]]
+    let row = first_row(g)
+    g[0].push(9)
+    g[0][0] = 8
+    var xs = [4]
+    let p = pair(xs, 0)
+    let back = unpack(p)
+    xs.push(5)
+    row == [1, 2] and g == [[8, 2, 9], [3]] and back == [4] and xs == [4, 5]
+  end do
+end a_nested_element_keeps_its_value
+
+// A later argument that changes the var runs after the earlier one was evaluated.
+test a_later_argument_cannot_change_an_earlier_one
+  do
+    var xs = [1, 2, 3]
+    let n = count_twice(xs, do
+      xs.push(4)
+      xs.length()
+    end do)
+    n == 7 and xs.length() == 4
+  end do
+end a_later_argument_cannot_change_an_earlier_one
+
+test contracts_read_borrowed_arguments
+  do
+    var xs = [1, 2]
+    let ys = checked(xs)
+    xs.push(3)
+    ys == [1, 2] and xs == [1, 2, 3]
+  end do
+end contracts_read_borrowed_arguments

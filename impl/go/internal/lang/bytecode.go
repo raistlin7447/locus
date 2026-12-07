@@ -183,6 +183,11 @@ const (
 	OpGridAt    // pop p (Pos), g (Grid); push g[p], aborting outside the grid
 	OpGridGetOr // pop d, p (Pos), g (Grid); push g[p], or d outside the grid
 	OpGridHas   // pop p (Pos), g (Grid); push whether p is inside the grid
+
+	// OpLoadArg loads a local as argument C of a call to the def whose proto is B. Codegen emits it;
+	// borrow.go then turns it into LOAD_B when that parameter only reads its argument, else into LOAD.
+	// The VM never sees it.
+	OpLoadArg // A=slot, B=callee proto index, C=parameter index
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -197,7 +202,8 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"ARITH_F", "CMP_I", "CMP_F", "JMP_F_CMP_F", "EQ_T", "JMP_F_EQ_T", "CONCAT_T", "INDEX_L", "INDEX_LL", "INDEX_SL", "TEXT_PAT", "APPEND", "LIST_CAP", "RET_CHECK", "SWITCH_TAG", "LIST_NEXT", "RANGE_NEXT", "FIELD_LL",
 	"ADD_LLS", "SUB_LLS", "MUL_LLS", "DIV_LLS", "MOD_LLS", "ADD_LKS", "SUB_LKS", "MUL_LKS", "DIV_LKS", "MOD_LKS",
 	"INDEX_LLS", "MOVE", "CONST_S", "FIELD_STORE2", "JMP_F_EQ_T_LL", "SOME_L", "SET_INDEX_L", "CHARS_NEXT",
-	"LIST_NEXT_PAIR", "POS_ARITH", "GRID_AT", "GRID_GET_OR", "GRID_HAS"}
+	"LIST_NEXT_PAIR", "POS_ARITH", "GRID_AT", "GRID_GET_OR", "GRID_HAS",
+	"LOAD_ARG"}
 
 func (o Op) String() string { return opNames[o] }
 
@@ -279,6 +285,9 @@ type Proto struct {
 	// ListVars are the slots of `var`s holding Lists. A List still in one when the frame returns, and
 	// never shared, is unreachable, so the VM keeps it for `repeat` to reuse (see VM.recycle).
 	ListVars []int32
+	// Borrowed marks the parameters that only read their argument, which callers pass without sharing
+	// (see borrow.go). Only defs have it.
+	Borrowed []bool
 }
 
 func (p *Proto) Disasm(prog *Program) string {
