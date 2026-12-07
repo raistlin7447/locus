@@ -1,0 +1,125 @@
+// Conditions, statement-position control flow and patterns behave the same whatever the compiler fuses.
+
+type Signal = union
+  Go(Int)
+  Stop
+end Signal
+
+def first_some(xs: List[Option[Int]]) -> Int
+body
+  for x in xs do
+    if x != None then return unwrap(x) end if
+  end for
+  -1
+end first_some
+
+test compare_with_constructors_without_fields
+  let a = Some(2)
+  let b = None
+  let s = Stop
+  a != None and b == None and None == b and not (None == a) and s == Stop and Go(1) != Stop
+end compare_with_constructors_without_fields
+
+test none_in_lists_and_maps
+  [None, Some(1), None].count(_ == None) == 2 and first_some([None, Some(7), Some(8)]) == 7
+    and map_of([pair(None, 1)])[None] == 1
+end none_in_lists_and_maps
+
+test conditions_short_circuit
+  let xs = [1, 2, 3]
+  var hits = 0
+  for i in 0..5 do
+    if i < xs.length() and xs[i] > 1 then hits += 1 end if
+    if i >= xs.length() or xs[i] == 1 then hits += 10 end if
+    if not (i < xs.length() and xs[i] == 3) then hits += 100 end if
+  end for
+  hits == 2 + 30 + 400
+end conditions_short_circuit
+
+test while_conditions
+  var n = 0
+  while not (n >= 10 or n * n > 40) do
+    n += 1
+  end while
+  var m = 0
+  while m < 3 and m != 2 do
+    m += 1
+  end while
+  n == 7 and m == 2
+end while_conditions
+
+test if_and_match_as_statements
+  var log = []
+  for x in [Some(1), None, Some(-2), Some(3)] do
+    match x
+      None -> log.push("none")
+      Some(v) if v < 0 -> do
+        log.push("neg")
+        continue
+      end do
+      Some(v) -> if v == 3 then log.push("three") elif v == 1 then log.push("one") end if
+    end match
+    log.push(".")
+  end for
+  log == ["one", ".", "none", ".", "neg", "three", "."]
+end if_and_match_as_statements
+
+test loops_as_statements_inside_branches
+  var total = 0
+  for i in 0..4 do
+    if i % 2 == 0 then
+      for j in 0..i do
+        if j == 3 then break end if
+        total += j
+      end for
+    else
+      var k = 0
+      while k < i do
+        k += 1
+      end while
+      total += 100 * k
+    end if
+  end for
+  total == 1 + 100 + 300
+end loops_as_statements_inside_branches
+
+test if_values_still_work
+  let label = if 3 > 2 then "big" else "small" end if
+  let nothing = if false then 1 end if
+  label == "big" and show(nothing) == "unit"
+end if_values_still_work
+
+test literal_and_nested_patterns
+  let kinds = [0, 7, 5].map(fn(n) => match n
+    0 -> "zero"
+    7 -> "seven"
+    _ -> "other"
+  end match)
+  let Pair(Some(a), Pair(b, _)) = pair(Some(1), pair("x", 2))
+  var got = []
+  for Pair(k, Some(v)) in [pair("a", Some(1)), pair("b", Some(2))] do
+    got.push(k ++ str(v))
+  end for
+  kinds == ["zero", "seven", "other"] and a == 1 and b == "x" and got == ["a1", "b2"]
+end literal_and_nested_patterns
+
+test index_assignment_keeps_value_semantics
+  var xs = [None, None, None]
+  let before = xs
+  xs[1] = Some(4)
+  var m = map_of([pair("k", 1)])
+  let old = m
+  m["k"] = 2
+  m["new"] = 3
+  var grid = [[0, 0], [0, 0]]
+  grid[1][0] = 9
+  before == [None, None, None] and xs == [None, Some(4), None] and old == map_of([pair("k", 1)])
+    and m["k"] == 2 and m["new"] == 3 and grid == [[0, 0], [9, 0]]
+end index_assignment_keeps_value_semantics
+
+test text_length_and_slice
+  let ascii = "barcode"
+  let wide = "añb€c"
+  ascii.length() == 7 and wide.length() == 5 and slice(ascii, 1, 4) == "arc" and slice(wide, 1, 4) == "ñb€"
+    and slice(ascii, -3, 7) == "ode" and (ascii ++ wide).length() == 12 and chars(wide).length() == 5
+end text_length_and_slice

@@ -58,18 +58,20 @@ type funcState struct {
 	effects map[string]bool // declared effects of the enclosing def (nil = consts and tests: pure)
 	owner   string          // def / const / test name for diagnostics
 	exits   []int           // `?` and `return` jumps to the epilogue
+	patFail []int           // const indexes of message and code: a failed pattern test aborts with them
 }
 
 type compiler struct {
-	mod   *Module
-	prog  *Program
-	diags []*Diag
-	defs  map[string]*Def
+	mod     *Module
+	prog    *Program
+	diags   []*Diag
+	defs    map[string]*Def
+	nullary map[int]Value // one shared value per constructor without fields
 }
 
 // Compile checks and compiles a module. It returns every diagnostic it finds.
 func Compile(mod *Module) (*Program, []*Diag) {
-	c := &compiler{mod: mod, defs: map[string]*Def{}, prog: &Program{
+	c := &compiler{mod: mod, defs: map[string]*Def{}, nullary: map[int]Value{}, prog: &Program{
 		File: mod.File, Defs: map[string]int{}, Ctors: map[string]*CtorInfo{}, Types: map[string]*CtorInfo{},
 		Unions: map[string][]string{}, GlobalIdx: map[string]int{},
 	}}
@@ -85,11 +87,36 @@ func Compile(mod *Module) (*Program, []*Diag) {
 	for _, t := range mod.Tests {
 		c.compileTest(t)
 	}
+	for _, p := range c.prog.Protos {
+		threadJumps(p)
+	}
 	sort.SliceStable(c.diags, func(i, j int) bool {
 		a, b := c.diags[i].Pos, c.diags[j].Pos
 		return a.Line < b.Line || a.Line == b.Line && a.Col < b.Col
 	})
 	return c.prog, c.diags
+}
+
+// jumpsViaA are the ops whose A operand is a jump target within the same proto.
+var jumpsViaA = map[Op]bool{OpJmp: true, OpJmpF: true, OpJmpT: true, OpJmpFKeep: true, OpJmpTKeep: true,
+	OpJmpFEq: true, OpJmpFNe: true, OpJmpFLt: true, OpJmpFLe: true, OpJmpFGt: true, OpJmpFGe: true,
+	OpJmpNotTag: true, OpJmpRelease: true, OpTry: true, OpReturn: true}
+
+// threadJumps points each jump that lands on an unconditional `JMP` at that jump's target instead.
+func threadJumps(p *Proto) {
+	for i := range p.Code {
+		in := &p.Code[i]
+		if !jumpsViaA[in.Op] {
+			continue
+		}
+		for hops := 0; hops < 8 && int(in.A) < len(p.Code); hops++ {
+			next := p.Code[in.A]
+			if next.Op != OpJmp || next.A == in.A {
+				break
+			}
+			in.A = next.A
+		}
+	}
 }
 
 func (c *compiler) errAt(pos Pos, owner, code, fix, format string, args ...any) {
@@ -341,7 +368,7 @@ func (fs *funcState) patch(at int) {
 
 func (fs *funcState) constIdx(v Value) int {
 	for i, k := range fs.proto.Consts {
-		if k.K == v.K && k.N == v.N && (v.K != KText || k.S() == v.S()) {
+		if k.K == v.K && k.N == v.N && (v.K != KText || k.S() == v.S()) && (v.K != KData || k.O == v.O) {
 			return i
 		}
 	}
@@ -543,16 +570,42 @@ func (fs *funcState) stmt(s Stmt, keep bool) {
 		}
 		tmp := fs.newSlot()
 		fs.emit(s.Pos, OpStore, tmp)
-		var fails []int
-		fs.pattern(tmp, s.Pat, &fails)
-		fs.failUnmatched(s.Pos, fails, "value does not match the `let` pattern", "E-RT-LET-PATTERN")
+		fs.patternOrFail(s.Pos, tmp, s.Pat, "value does not match the `let` pattern", "E-RT-LET-PATTERN")
 	case *AssignStmt:
 		fs.assign(s)
 	case *ExprStmt:
-		fs.expr(s.X)
-		if !keep {
-			fs.emit(s.Pos, OpPop)
+		if keep {
+			fs.expr(s.X)
+		} else {
+			fs.discard(s.X)
 		}
+	}
+}
+
+// discard compiles e for its effects only and leaves nothing on the stack. Control flow in statement
+// position then needs no unit value to push and pop.
+func (fs *funcState) discard(e Expr) {
+	switch e := e.(type) {
+	case *If:
+		fs.ifExpr(e, false)
+	case *Match:
+		fs.match(e, false)
+	case *BlockExpr:
+		fs.push()
+		fs.block(e.B, false)
+		fs.pop()
+	case *For, *While:
+		fs.expr(e)
+		// Loops end by pushing unit, and their exits jump to it; dropping it sends them to what follows.
+		if n := len(fs.proto.Code); fs.proto.Code[n-1].Op == OpUnit {
+			fs.proto.Code = fs.proto.Code[:n-1]
+			fs.proto.Lines = fs.proto.Lines[:n-1]
+		} else {
+			fs.emit(e.P(), OpPop)
+		}
+	default:
+		fs.expr(e)
+		fs.emit(e.P(), OpPop)
 	}
 }
 
@@ -607,6 +660,12 @@ func (fs *funcState) assign(s *AssignStmt) {
 		fs.emit(s.Pos, OpStore, l.slot)
 		return
 	}
+	if s.Op == "=" && len(idxs) == 1 {
+		fs.expr(idxs[0])
+		fs.expr(s.X)
+		fs.emit(s.Pos, OpSetIndex, l.slot)
+		return
+	}
 	if s.Op == "=" {
 		for _, ix := range idxs {
 			fs.expr(ix)
@@ -657,6 +716,15 @@ func (fs *funcState) failUnmatched(pos Pos, fails []int, msg, code string) {
 	fs.patch(skip)
 }
 
+// patternOrFail tests the value in slot against pat, aborting with code when it does not match.
+func (fs *funcState) patternOrFail(pos Pos, slot int, pat Pattern, msg, code string) {
+	var fails []int
+	fs.patFail = []int{fs.constIdx(Text(msg)), fs.constIdx(Text(code))}
+	fs.pattern(slot, pat, &fails)
+	fs.patFail = nil
+	fs.failUnmatched(pos, fails, msg, code)
+}
+
 func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 	switch p := pat.(type) {
 	case *PWild:
@@ -667,8 +735,7 @@ func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 	case *PLit:
 		fs.emit(p.Pos, OpLoadB, slot)
 		fs.expr(p.X)
-		fs.emit(p.Pos, OpEq)
-		*fails = append(*fails, fs.emit(p.Pos, OpJmpF, 0))
+		*fails = append(*fails, fs.emit(p.Pos, OpJmpFEq, 0))
 	case *PCtor:
 		ci := fs.c.prog.Ctors[p.Name]
 		if ci == nil {
@@ -680,23 +747,20 @@ func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 				p.Name, len(ci.Fields), len(p.Args))
 			return
 		}
-		fs.emit(p.Pos, OpLoadB, slot)
-		fs.emit(p.Pos, OpTestTag, ci.ID)
-		*fails = append(*fails, fs.emit(p.Pos, OpJmpF, 0))
+		if fs.patFail != nil {
+			fs.emit(p.Pos, OpCheckTag, slot, ci.ID, fs.patFail[0], fs.patFail[1])
+		} else {
+			*fails = append(*fails, fs.emit(p.Pos, OpJmpNotTag, 0, slot, ci.ID))
+		}
 		for i, a := range p.Args {
 			switch ap := a.(type) {
 			case *PWild:
 				continue
 			case *PBind:
-				s := fs.declare(ap.Pos, ap.Name, false)
-				fs.emit(ap.Pos, OpLoadB, slot)
-				fs.emit(ap.Pos, OpFieldAt, i)
-				fs.emit(ap.Pos, OpStore, s)
+				fs.emit(ap.Pos, OpFieldStore, slot, i, fs.declare(ap.Pos, ap.Name, false))
 			default:
 				tmp := fs.newSlot()
-				fs.emit(a.P(), OpLoadB, slot)
-				fs.emit(a.P(), OpFieldAt, i)
-				fs.emit(a.P(), OpStore, tmp)
+				fs.emit(a.P(), OpFieldStore, slot, i, tmp)
 				fs.pattern(tmp, a, fails)
 			}
 		}
@@ -755,9 +819,9 @@ func (fs *funcState) expr(e Expr) {
 		}
 		fs.emit(e.Pos, OpRange, inc)
 	case *If:
-		fs.ifExpr(e)
+		fs.ifExpr(e, true)
 	case *Match:
-		fs.match(e)
+		fs.match(e, true)
 	case *BlockExpr:
 		fs.push()
 		fs.block(e.B, true)
@@ -825,7 +889,7 @@ func (fs *funcState) ident(e *Ident, asCallee bool) {
 	}
 	if ci := fs.c.prog.Ctors[e.Name]; ci != nil {
 		if len(ci.Fields) == 0 {
-			fs.emit(e.Pos, OpData, ci.ID, 0)
+			fs.emit(e.Pos, OpConst, fs.constIdx(fs.c.nullaryValue(ci)))
 		} else {
 			fs.c.errAt(e.Pos, fs.owner, "E-CTOR-VALUE", "wrap it: `fn(x) => "+e.Name+"(x)`",
 				"constructor `%s` takes %d fields and cannot be used as a value", e.Name, len(ci.Fields))
@@ -1080,27 +1144,121 @@ func (fs *funcState) binary(e *Binary) {
 		fs.patch(j)
 		return
 	}
+	if e.Op == "==" || e.Op == "!=" {
+		if x, ci := fs.tagComparison(e); ci != nil {
+			fs.expr(x)
+			fs.emit(e.Pos, OpTestTag, ci.ID)
+			if e.Op == "!=" {
+				fs.emit(e.Pos, OpNot)
+			}
+			return
+		}
+	}
 	fs.expr(e.L)
 	fs.expr(e.R)
 	fs.emit(e.Pos, binOps[e.Op])
 }
 
-func (fs *funcState) ifExpr(e *If) {
+// tagComparison recognizes `x == None` (either way round): equality with a constructor that has no
+// fields only needs a tag test. It returns the other operand and the constructor.
+func (fs *funcState) tagComparison(e *Binary) (Expr, *CtorInfo) {
+	if ci := fs.nullaryCtor(e.R); ci != nil {
+		return e.L, ci
+	}
+	if ci := fs.nullaryCtor(e.L); ci != nil {
+		return e.R, ci
+	}
+	return nil, nil
+}
+
+// nullaryCtor returns the constructor e names when it is one without fields and nothing shadows it.
+func (fs *funcState) nullaryCtor(e Expr) *CtorInfo {
+	id, ok := e.(*Ident)
+	if !ok || fs.lookupLocal(id.Name) != nil || fs.isCapturable(id.Name) {
+		return nil
+	}
+	if _, ok := fs.capIdx[id.Name]; ok {
+		return nil
+	}
+	if _, ok := fs.c.prog.GlobalIdx[id.Name]; ok {
+		return nil
+	}
+	if _, ok := fs.c.prog.Defs[id.Name]; ok {
+		return nil
+	}
+	if ci := fs.c.prog.Ctors[id.Name]; ci != nil && len(ci.Fields) == 0 {
+		return ci
+	}
+	return nil
+}
+
+func (c *compiler) nullaryValue(ci *CtorInfo) Value {
+	v, ok := c.nullary[ci.ID]
+	if !ok {
+		v = Value{K: KData, O: &DataObj{ctor: ci}}
+		c.nullary[ci.ID] = v
+	}
+	return v
+}
+
+var jumpUnless = map[string]Op{"==": OpJmpFEq, "!=": OpJmpFNe, "<": OpJmpFLt, "<=": OpJmpFLe, ">": OpJmpFGt,
+	">=": OpJmpFGe}
+
+// jumpIf compiles a condition as branches: the returned jumps, to be patched, are taken when the
+// condition's value is `sense`; otherwise control falls through. Comparisons fuse with their jump.
+func (fs *funcState) jumpIf(cond Expr, sense bool) []int {
+	switch e := cond.(type) {
+	case *Unary:
+		if e.Op == "not" {
+			return fs.jumpIf(e.X, !sense)
+		}
+	case *Binary:
+		switch {
+		case e.Op == "and" && !sense, e.Op == "or" && sense:
+			return append(fs.jumpIf(e.L, sense), fs.jumpIf(e.R, sense)...)
+		case e.Op == "and" || e.Op == "or":
+			skip := fs.jumpIf(e.L, !sense)
+			js := fs.jumpIf(e.R, sense)
+			for _, j := range skip {
+				fs.patch(j)
+			}
+			return js
+		}
+		if op, ok := jumpUnless[e.Op]; ok && !sense {
+			if _, ci := fs.tagComparison(e); ci == nil {
+				fs.expr(e.L)
+				fs.expr(e.R)
+				return []int{fs.emit(e.Pos, op, 0)}
+			}
+		}
+	}
+	fs.expr(cond)
+	if sense {
+		return []int{fs.emit(cond.P(), OpJmpT, 0)}
+	}
+	return []int{fs.emit(cond.P(), OpJmpF, 0)}
+}
+
+// ifExpr compiles an `if`; when want, it leaves its value on the stack.
+func (fs *funcState) ifExpr(e *If, want bool) {
 	var ends []int
 	for i, cond := range e.Conds {
-		fs.expr(cond)
-		next := fs.emit(cond.P(), OpJmpF, 0)
+		next := fs.jumpIf(cond, false)
 		fs.push()
-		fs.block(e.Thens[i], true)
+		fs.block(e.Thens[i], want)
 		fs.pop()
-		ends = append(ends, fs.emit(e.Pos, OpJmp, 0))
-		fs.patch(next)
+		if i < len(e.Conds)-1 || e.Else != nil || want {
+			ends = append(ends, fs.emit(e.Pos, OpJmp, 0))
+		}
+		for _, j := range next {
+			fs.patch(j)
+		}
 	}
 	if e.Else != nil {
 		fs.push()
-		fs.block(e.Else, true)
+		fs.block(e.Else, want)
 		fs.pop()
-	} else {
+	} else if want {
 		fs.emit(e.Pos, OpUnit)
 	}
 	for _, j := range ends {
@@ -1108,7 +1266,8 @@ func (fs *funcState) ifExpr(e *If) {
 	}
 }
 
-func (fs *funcState) match(e *Match) {
+// match compiles a `match`; when want, it leaves its value on the stack.
+func (fs *funcState) match(e *Match, want bool) {
 	fs.expr(e.Scrut)
 	tmp := fs.newSlot()
 	fs.emit(e.Pos, OpStore, tmp)
@@ -1119,10 +1278,13 @@ func (fs *funcState) match(e *Match) {
 		var fails []int
 		fs.pattern(tmp, arm.Pat, &fails)
 		if arm.Guard != nil {
-			fs.expr(arm.Guard)
-			fails = append(fails, fs.emit(arm.Guard.P(), OpJmpF, 0))
+			fails = append(fails, fs.jumpIf(arm.Guard, false)...)
 		}
-		fs.expr(arm.Body)
+		if want {
+			fs.expr(arm.Body)
+		} else {
+			fs.discard(arm.Body)
+		}
 		fs.pop()
 		ends = append(ends, fs.emit(arm.Pos, OpJmp, 0))
 		for _, f := range fails {
@@ -1271,9 +1433,7 @@ func (fs *funcState) forPairs(e *For, xs Expr) {
 		} else {
 			tmp := fs.newSlot()
 			fs.emit(e.Pos, OpStore, tmp)
-			var fails []int
-			fs.pattern(tmp, pat, &fails)
-			fs.failUnmatched(e.Pos, fails, "element does not match the `for` pattern", "E-RT-FOR-PATTERN")
+			fs.patternOrFail(e.Pos, tmp, pat, "element does not match the `for` pattern", "E-RT-FOR-PATTERN")
 		}
 	}
 	fs.loops = append(fs.loops, loop)
@@ -1360,13 +1520,11 @@ func (fs *funcState) forExpr(e *For) {
 		for i := len(slots) - 1; i >= 0; i-- {
 			fs.emit(e.Pos, OpStore, slots[i])
 		}
-		var fails []int
 		for i, pat := range e.Pats {
 			if _, ok := pat.(*PBind); !ok {
-				fs.pattern(slots[i], pat, &fails)
+				fs.patternOrFail(e.Pos, slots[i], pat, "element does not match the `for` pattern", "E-RT-FOR-PATTERN")
 			}
 		}
-		fs.failUnmatched(e.Pos, fails, "element does not match the `for` pattern", "E-RT-FOR-PATTERN")
 		counter = -1
 	}
 	fs.loops = append(fs.loops, loop)
@@ -1394,8 +1552,7 @@ func (fs *funcState) whileExpr(e *While) {
 	fs.emit(e.Pos, OpMark, mark)
 	loop := &loopCtx{markSlot: mark}
 	top := fs.here()
-	fs.expr(e.Cond)
-	exitJ := fs.emit(e.Pos, OpJmpF, 0)
+	exits := fs.jumpIf(e.Cond, false)
 	fs.loops = append(fs.loops, loop)
 	fs.push()
 	fs.block(e.Body, false)
@@ -1405,7 +1562,9 @@ func (fs *funcState) whileExpr(e *While) {
 		fs.patch(c)
 	}
 	fs.emit(e.Pos, OpJmp, top)
-	fs.patch(exitJ)
+	for _, j := range exits {
+		fs.patch(j)
+	}
 	for _, b := range loop.breaks {
 		fs.patch(b)
 	}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type Kind uint8
@@ -47,7 +48,10 @@ func Bool(b bool) Value {
 	return Value{K: KBool}
 }
 func Float(f float64) Value { return Value{K: KFloat, N: int64(math.Float64bits(f))} }
-func Text(s string) Value   { return Value{K: KText, O: s} }
+
+// Text values carry their length in code points in N, so `length` is O(1) and ASCII text
+// (N == len(s)) can be sliced by byte.
+func Text(s string) Value { return Value{K: KText, N: int64(utf8.RuneCountInString(s)), O: s} }
 
 func (v Value) F() float64   { return math.Float64frombits(uint64(v.N)) }
 func (v Value) S() string    { return v.O.(string) }
@@ -94,6 +98,18 @@ type RangeObj struct {
 type DataObj struct {
 	ctor   *CtorInfo
 	fields []Value
+	small  [2]Value // backs fields for up to two, so Some(x) or a Point is one allocation
+}
+
+// newData makes a constructor value with n zero fields for the caller to fill.
+func newData(ctor *CtorInfo, n int) *DataObj {
+	d := &DataObj{ctor: ctor}
+	if n <= len(d.small) {
+		d.fields = d.small[:n]
+	} else {
+		d.fields = make([]Value, n)
+	}
+	return d
 }
 
 type CtorInfo struct {

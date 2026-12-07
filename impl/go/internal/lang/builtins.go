@@ -129,7 +129,9 @@ func none() Value        { return mkData("None") }
 var stdCtors = map[string]*CtorInfo{}
 
 func mkData(name string, fields ...Value) Value {
-	return Value{K: KData, O: &DataObj{ctor: stdCtors[name], fields: fields}}
+	d := newData(stdCtors[name], len(fields))
+	copy(d.fields, fields)
+	return Value{K: KData, O: d}
 }
 
 func pair(a, b Value) Value { return mkData("Pair", a, b) }
@@ -381,7 +383,7 @@ func registerList() {
 	def("length", 1, 1, func(vm *VM, a []Value) Value {
 		switch a[0].K {
 		case KText:
-			return Int(int64(utf8.RuneCountInString(a[0].S())))
+			return Int(a[0].N)
 		case KList:
 			return Int(int64(len(a[0].L().items)))
 		case KMap:
@@ -459,7 +461,12 @@ func registerList() {
 	def("slice", 3, 3, func(vm *VM, a []Value) Value {
 		lo, hi := argInt("slice", a[1]), argInt("slice", a[2])
 		if a[0].K == KText {
-			rs := []rune(a[0].S())
+			s := a[0].S()
+			if a[0].N == int64(len(s)) {
+				i, j := clampSlice(a[0].N, lo, hi)
+				return Text(s[i:j])
+			}
+			rs := []rune(s)
 			i, j := clampSlice(int64(len(rs)), lo, hi)
 			return Text(string(rs[i:j]))
 		}

@@ -114,3 +114,24 @@ through a var first clones a frozen collection shallowly, which marks the childr
 compiler uses non-sharing loads (`LOAD_B`) only for builtins that read without retaining (`length`,
 `contains`, `get`, indexing...). That keeps `seen.contains(p)` followed by `seen.add(p)` O(1).
 A function's final expression is returned without sharing because its frame is dead.
+
+## Go VM performance notes
+
+Profiling AoC day 4 (a 541k-step scan loop) showed the Go VM about 4x slower than CPython on the same
+loop, so the compiler now emits fewer, larger instructions where the shape is common:
+
+- Constructors without fields (`None`, `Stop`) are one shared constant, and `x == None` is a tag test.
+  Constructors with up to two fields keep them inline, so `Some(x)` or a `Point` is one allocation.
+- Conditions in `if`, `while` and guards compile to branches: comparisons fuse with their jump
+  (`JMP_F_LT`), and `and`/`or`/`not` become jumps rather than Bool values.
+- `if`, `match`, loops and `do` in statement position push no unit value to pop again.
+- Patterns test a tag in one instruction (`JMP_NOT_TAG`), and copy fields straight into slots
+  (`FIELD_STORE`). In `let` and `for`, a failed tag aborts in place (`CHECK_TAG`), with no jump around
+  the failure on the hot path.
+- `xs[i] = v` is one instruction (`SET_INDEX`); other mutations no longer allocate an argument slice.
+  Jumps that land on a `JMP` go straight to its target.
+- Text values carry their code-point count, so `length` is O(1) and ASCII text slices by byte.
+- The CLI sets Go's GC target to 200% unless `GOGC` is set: AoC runs are short and allocation-heavy.
+
+Day 4 part 2 went from 103 ms to 54 ms, day 3 part 2 from 135 ms to 118 ms. What remains is mostly
+dispatch and GC scanning. A 16-byte `Value` (from 32) is the next lever.

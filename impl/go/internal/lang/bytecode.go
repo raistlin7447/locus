@@ -67,6 +67,17 @@ const (
 	OpCheckRet              //
 	OpJmpRelease            // A=target; jump in --release mode (skips contract clauses)
 	OpReturn                // A=epilogue target; leave the function with the top of stack
+	OpJmpT                  // A=target; pop Bool, jump if true
+	OpJmpFEq                // A=target; pop r, l; jump unless l == r
+	OpJmpFNe                // A=target; pop r, l; jump unless l != r
+	OpJmpFLt                // A=target; pop r, l; jump unless l < r
+	OpJmpFLe                // A=target; pop r, l; jump unless l <= r
+	OpJmpFGt                // A=target; pop r, l; jump unless l > r
+	OpJmpFGe                // A=target; pop r, l; jump unless l >= r
+	OpJmpNotTag             // A=target, B=slot, C=ctor id; jump unless the slot's value was built by that ctor
+	OpCheckTag              // A=slot, B=ctor id, C=const index of message, D=const index of code; fail unless it was
+	OpFieldStore            // A=src slot, B=field index, C=dest slot
+	OpSetIndex              // A=slot; pop v, i; set slot[i] = v in place
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -74,7 +85,9 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"LT", "LE", "GT", "GE", "JMP", "JMP_F", "JMP_F_KEEP", "JMP_T_KEEP", "CALL", "CALL_FN", "CALL_BUILTIN", "MUT",
 	"RET", "LIST", "DATA", "RANGE", "GET_FIELD", "WITH", "INDEX", "TRY", "CLOSURE", "ITER_INIT", "ITER_NEXT",
 	"FOR_RANGE", "INCR", "TEST_TAG", "FIELD_AT", "FAIL", "REQUIRE", "ENSURE", "TEST_EQ", "MARK", "RESET",
-	"CHECK_RET", "JMP_RELEASE", "RETURN"}
+	"CHECK_RET", "JMP_RELEASE", "RETURN", "JMP_T",
+	"JMP_F_EQ", "JMP_F_NE", "JMP_F_LT", "JMP_F_LE", "JMP_F_GT", "JMP_F_GE", "JMP_NOT_TAG", "CHECK_TAG", "FIELD_STORE",
+	"SET_INDEX"}
 
 func (o Op) String() string { return opNames[o] }
 
@@ -121,6 +134,10 @@ func (p *Proto) Disasm(prog *Program) string {
 			fmt.Fprintf(&sb, " slot=%d depth=%d %s argc=%d", in.A, in.B, builtinList[in.C].Name, in.D)
 		case OpData, OpTestTag:
 			fmt.Fprintf(&sb, " %s %d", prog.CtorList[in.A].Name, in.B)
+		case OpJmpNotTag:
+			fmt.Fprintf(&sb, " %d slot=%d %s", in.A, in.B, prog.CtorList[in.C].Name)
+		case OpCheckTag:
+			fmt.Fprintf(&sb, " slot=%d %s", in.A, prog.CtorList[in.B].Name)
 		case OpGetField:
 			fmt.Fprintf(&sb, " .%s", p.Consts[in.A].S())
 		default:

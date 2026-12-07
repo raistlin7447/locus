@@ -1,0 +1,6 @@
+// expect: E-RT-LET-PATTERN
+// A nested constructor that does not match aborts the `let`.
+test nested_mismatch
+  let Pair(Some(a), _) = pair(None, 1)
+  a == 1
+end nested_mismatch

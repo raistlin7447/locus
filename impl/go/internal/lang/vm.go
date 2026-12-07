@@ -292,30 +292,7 @@ func (vm *VM) run(stopAt int) Value {
 			vm.stack[vm.sp-1] = Bool(!equal(vm.stack[vm.sp-1], b))
 		case OpLt, OpLe, OpGt, OpGe:
 			b := vm.popv()
-			a := vm.stack[vm.sp-1]
-			var c int
-			if a.K == KInt && b.K == KInt {
-				c = 0
-				if a.N < b.N {
-					c = -1
-				} else if a.N > b.N {
-					c = 1
-				}
-			} else {
-				c = compare(a, b)
-			}
-			var r bool
-			switch in.Op {
-			case OpLt:
-				r = c < 0
-			case OpLe:
-				r = c <= 0
-			case OpGt:
-				r = c > 0
-			default:
-				r = c >= 0
-			}
-			vm.stack[vm.sp-1] = Bool(r)
+			vm.stack[vm.sp-1] = Bool(ordered(in.Op, vm.stack[vm.sp-1], b))
 		case OpJmp:
 			fr.ip = int(in.A)
 		case OpJmpRelease:
@@ -402,10 +379,10 @@ func (vm *VM) run(stopAt int) Value {
 			vm.push(NewList(items))
 		case OpData:
 			n := int(in.B)
-			fields := make([]Value, n)
-			copy(fields, vm.stack[vm.sp-n:vm.sp])
+			d := newData(vm.prog.CtorList[in.A], n)
+			copy(d.fields, vm.stack[vm.sp-n:vm.sp])
 			vm.sp -= n
-			vm.push(Value{K: KData, O: &DataObj{ctor: vm.prog.CtorList[in.A], fields: fields}})
+			vm.push(Value{K: KData, O: d})
 		case OpRange:
 			hi := vm.popv()
 			lo := vm.stack[vm.sp-1]
@@ -428,7 +405,8 @@ func (vm *VM) run(stopAt int) Value {
 				panic(rtErr("E-RT-TYPE", "`with` needs a record, got %s", Show(rec)))
 			}
 			d := rec.D()
-			nf := make([]Value, len(d.fields))
+			nd := newData(d.ctor, len(d.fields))
+			nf := nd.fields
 			for i, f := range d.fields {
 				nf[i] = share(f)
 			}
@@ -440,7 +418,7 @@ func (vm *VM) run(stopAt int) Value {
 				nf[fi] = vm.stack[vm.sp-n+k]
 			}
 			vm.sp -= n
-			vm.stack[vm.sp-1] = Value{K: KData, O: &DataObj{ctor: d.ctor, fields: nf}}
+			vm.stack[vm.sp-1] = Value{K: KData, O: nd}
 		case OpIndex:
 			idx := vm.popv()
 			vm.stack[vm.sp-1] = share(index(vm.stack[vm.sp-1], idx))
@@ -456,6 +434,61 @@ func (vm *VM) run(stopAt int) Value {
 				vm.sp = fr.base + fr.proto.NLocals
 				vm.push(x)
 				fr.ip = int(in.A)
+			}
+		case OpJmpT:
+			vm.sp--
+			c := vm.stack[vm.sp]
+			if c.K != KBool {
+				panic(rtErr("E-RT-TYPE", "condition must be a Bool, got %s", Show(c)))
+			}
+			if c.B() {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFEq, OpJmpFNe:
+			a, b := vm.stack[vm.sp-2], vm.stack[vm.sp-1]
+			vm.sp -= 2
+			var eq bool
+			if a.K == KInt && b.K == KInt {
+				eq = a.N == b.N
+			} else {
+				eq = equal(a, b)
+			}
+			if eq != (in.Op == OpJmpFEq) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFLt, OpJmpFLe, OpJmpFGt, OpJmpFGe:
+			a, b := vm.stack[vm.sp-2], vm.stack[vm.sp-1]
+			vm.sp -= 2
+			if !ordered(in.Op-OpJmpFLt+OpLt, a, b) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpNotTag:
+			x := vm.stack[fr.base+int(in.B)]
+			if x.K != KData || x.D().ctor.ID != int(in.C) {
+				fr.ip = int(in.A)
+			}
+		case OpCheckTag:
+			x := vm.stack[fr.base+int(in.A)]
+			if x.K != KData || x.D().ctor.ID != int(in.B) {
+				panic(rtErr(fr.proto.Consts[in.D].S(), "%s", fr.proto.Consts[in.C].S()))
+			}
+		case OpFieldStore:
+			vm.stack[fr.base+int(in.C)] = share(vm.stack[fr.base+int(in.A)].D().fields[in.B])
+		case OpSetIndex:
+			slot := &vm.stack[fr.base+int(in.A)]
+			if isFrozen(*slot) {
+				*slot = cloneShallow(*slot)
+			}
+			idx, v := vm.stack[vm.sp-2], vm.stack[vm.sp-1]
+			vm.sp -= 2
+			switch slot.K {
+			case KList:
+				l := slot.L()
+				l.items[listIndex(l, idx)] = v
+			case KMap:
+				slot.M().set(idx, v)
+			default:
+				panic(rtErr("E-RT-TYPE", "cannot assign into %s by index", Show(*slot)))
 			}
 		case OpReturn:
 			x := vm.stack[vm.sp-1]
@@ -562,7 +595,12 @@ func (vm *VM) mutate(fr *frame, in Instr) {
 	for k := 0; k < depth; k++ {
 		target = uniqueChild(target, vm.stack[pathStart+k])
 	}
-	args := make([]Value, argc+1)
+	// The builtin's arguments are laid out above the stack top instead of in a new slice; mutating
+	// builtins never call back into the VM, so nothing else writes there meanwhile.
+	if need := vm.sp + argc + 1; need > len(vm.stack) {
+		vm.grow(need)
+	}
+	args := vm.stack[vm.sp : vm.sp+argc+1]
 	args[0] = target
 	copy(args[1:], vm.stack[vm.sp-argc:vm.sp])
 	vm.sp = pathStart
@@ -786,4 +824,27 @@ func concat(a, b Value) Value {
 		hint = " (convert with str(x))"
 	}
 	panic(rtErr("E-RT-TYPE", "++ joins two Texts or two Lists, got %s and %s%s", Show(a), Show(b), hint))
+}
+
+// ordered evaluates the comparison op (OpLt, OpLe, OpGt or OpGe) on a and b.
+func ordered(op Op, a, b Value) bool {
+	var c int
+	if a.K == KInt && b.K == KInt {
+		if a.N < b.N {
+			c = -1
+		} else if a.N > b.N {
+			c = 1
+		}
+	} else {
+		c = compare(a, b)
+	}
+	switch op {
+	case OpLt:
+		return c < 0
+	case OpLe:
+		return c <= 0
+	case OpGt:
+		return c > 0
+	}
+	return c >= 0
 }

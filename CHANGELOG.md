@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Go VM speed-ups from profiling AoC day 4 (part 2: 103 ms to 54 ms; day 3 part 2: 135 ms to 118 ms).
+  Fused compare-and-branch conditions, statement-position control flow without unit values, one-step
+  pattern tag tests and field binds, a `SET_INDEX` instruction, shared constructors without fields,
+  inline fields for small constructors, jump threading, O(1) Text `length`, and a GC target of 200%
+  unless `GOGC` is set. Behaviour is unchanged; `pass/control_flow.loc` and `fail/rt_let_pattern.loc`
+  pin it down.
 - `return x` leaves the innermost def or lambda early with `x`, from inside loops too. `ensures`
   clauses and the return-type check still apply. `return` is now a keyword.
 - `--release` now skips contract clauses without evaluating them. Before, each clause still ran and

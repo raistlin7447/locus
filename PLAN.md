@@ -46,6 +46,15 @@
   `repeat("?", n)` is the text `"???"`, not a list of n `"?"`, because `repeat` on Text means text
   repetition. The solution used `repeat(None, n)` with `Some(color)`, which reads better anyway, but
   the overload is a trap for a list of texts. Consider `fill(x, n)`, or renaming the text form.
+  Comparing with friends: nforrester's Rust used the same slots-and-early-exit loop (`continue 'sizes`,
+  under 10 ms), and Perry's Python built a set per residue class with `islice` (133 ms). CPython ran our
+  exact loop in 30 ms against Locus's 130 ms. Profiling showed a third of the time in dispatch and a
+  fifth in GC, so the Go VM got fused branches, one-step patterns, shared `None`, inline small
+  constructors and O(1) Text `length` (see DESIGN.md): 54 ms. The solution itself now matches on
+  `color[slot]` (`None ->` / `Some(k) ->`) like the Rust, instead of comparing against `Some(c)`.
+  Labeled loops were not needed: `return` from a helper says the same and names the check.
+  Also found, not fixed: whitespace is not significant, so a negative literal pattern at the start of
+  a `match` arm (`-1 -> ...`) is read as subtraction from the scrutinee or the previous arm's body.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

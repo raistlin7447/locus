@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -39,6 +40,11 @@ type opts struct {
 }
 
 func main() {
+	// AoC runs are short and allocate heavily; collecting half as often saves ~15% on day 4 for
+	// about twice the peak heap. An explicit GOGC still wins.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(200)
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
