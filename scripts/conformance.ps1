@@ -4,7 +4,8 @@
 #   .\scripts\conformance.ps1 -Extra ..\AoC2026\locus          # also every solution's test blocks
 #
 # tests\conformance\pass\*.loc must pass `locus test`, run with the flags of an optional first line
-# `// flags: --release`. tests\conformance\fail\*.loc begin with `// expect: E-CODE`; that code must appear in `locus test --json` output (as a compile diagnostic
+# `// flags: --release`. tests\conformance\fail\*.loc begin with `// expect: E-CODE`, optionally followed
+# by a `// flags: ...` line; that code must appear in `locus test --json` output (as a compile diagnostic
 # or a test's runtime error), with exit code 1. -Extra directories are searched recursively and
 # every .loc file there must pass `locus test`.
 param(
@@ -50,13 +51,15 @@ foreach ($f in Get-ChildItem (Join-Path $suite 'pass') -Filter *.loc) {
 
 foreach ($f in Get-ChildItem (Join-Path $suite 'fail') -Filter *.loc) {
     $count++
-    $first = Get-Content $f.FullName -TotalCount 1
-    if ($first -notmatch '^// expect: (\S+)') {
+    $head = @(Get-Content $f.FullName -TotalCount 2)
+    if ($head[0] -notmatch '^// expect: (\S+)') {
         $failures.Add("$($f.Name): first line must be // expect: E-CODE")
         continue
     }
     $want = $Matches[1]
-    $out = & $Locus test --json $f.FullName 2>$null
+    $flags = @()
+    if ($head.Count -gt 1 -and $head[1] -match '^// flags: (.*)') { $flags = -split $Matches[1] }
+    $out = & $Locus test --json @flags $f.FullName 2>$null
     $exit = $LASTEXITCODE
     $codes = @(Get-JsonLines $out | Where-Object { $_.code } | ForEach-Object { $_.code })
     if ($exit -ne 1 -or $codes -notcontains $want) {

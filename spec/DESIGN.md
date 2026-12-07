@@ -69,6 +69,13 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
 - **Types are checked at runtime in v0.** Signatures are required and their outer kind is verified on
   every call and return. Static inference (LANG-10 generics, LANG-11 refinements) is the next big
   milestone. Annotations are already written in the static form, so code will not need rewriting.
+  A first slice of it exists for speed (see "Static types for typed instructions"): it proves some
+  values are Ints and never rejects a program.
+- **Scalar annotations are checked in every mode, record fields included.** Typed instructions trust
+  that a parameter, result or field annotated `Int`, `Float`, `Bool` or `Text` holds that kind, so
+  `--release` keeps those checks (a pointer comparison each) and drops only the rest. Fields were not
+  checked at all before; now `Point(1.5, 2)` aborts when built instead of whenever `.x` is used. `for`
+  over `a..b` checks its bounds like any other range: `for i in 0..2.5` used to run for 2^62 steps.
 - **`Int`/`Float` instead of `Int64`/`Float64`.** Shorter, and they are the only numeric types.
 - **Method syntax.** `a.f(b)` is sugar for `f(a, b)`, so chains read left to right.
 - **Descending sorts are builtins** (`sort_desc`, `sort_by_desc`), not a flag or a negated key. Negating
@@ -180,3 +187,18 @@ order (scalar sentinels, then packing) was chosen after the 16-byte layout becau
 `N` word on objects is what makes the packing possible. A tagged-pointer or extra-word design was not
 needed. `share` may freeze a collection inside a packed `Some`; that only costs a copy if it is later
 mutated through a var, which it cannot be without first being read out (and shared) anyway.
+
+**Static types for typed instructions.** `types.go` works out, during codegen, which expressions are
+certainly Int (or Float, Bool, Text): literals; operators (`x + 1` is an Int or an abort, since mixed
+kinds abort); builtins with one result kind (`length`, `count`...); `let`s; parameters, results and
+fields annotated with a scalar type (checked in every mode, see above); `for` counters over checked
+ranges; and fields by name, when every constructor with a field of that name declares the same scalar
+type (`a.r` for a `Point`). A `var` takes its initializer's type; when an assignment gives it another,
+the definition is compiled again with that var unknown, until nothing changes. Typed instructions use
+these facts. `ADD_I` and friends skip the kind checks; `ADD_LL a b`, `ADD_LK a 1`, `ADD_SL a` and
+`ADD_SK 1` also read locals and small literals directly instead of pushing them; compare-and-branch
+has the same shapes (`JMP_F_GT_LK dc 0`). `x += 1` is `ADD_LK x 1; STORE x`. Anything not known keeps
+the generic, checked instruction. Field reads use a per-program table (field name, constructor) to
+index instead of comparing names. Day 3 part 2 went from 117 ms to 91 ms. Day 4 does not change: its
+hot `i % period` reads `i` out of a `Pair` from a `List[Pair[Int, Text]]`, and element types of
+generics are not tracked yet (see PLAN.md).

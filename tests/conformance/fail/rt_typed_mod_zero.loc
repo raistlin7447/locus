@@ -1,0 +1,9 @@
+// expect: E-RT-DIV-ZERO
+def wrap(i: Int, n: Int) -> Int
+body
+  i % n
+end wrap
+
+test modulo_by_a_zero_param
+  wrap(5, 0) == 0
+end modulo_by_a_zero_param

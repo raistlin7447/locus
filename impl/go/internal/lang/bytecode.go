@@ -78,6 +78,60 @@ const (
 	OpCheckTag              // A=slot, B=ctor id, C=const index of message, D=const index of code; fail unless it was
 	OpFieldStore            // A=src slot, B=field index, C=dest slot
 	OpSetIndex              // A=slot; pop v, i; set slot[i] = v in place
+
+	// Typed instructions: the compiler proved the operands are Ints (see types.go), so they skip the
+	// kind checks. Overflow and division by zero are still checked. An immediate is an Int literal
+	// that fits in an int32 operand.
+	OpAddI      // pop r, l (both Int); push l op r
+	OpSubI      // pop r, l (both Int); push l op r
+	OpMulI      // pop r, l (both Int); push l op r
+	OpDivI      // pop r, l (both Int); push l op r
+	OpModI      // pop r, l (both Int); push l op r
+	OpAddLL     // A, B=Int slots; push A op B
+	OpSubLL     // A, B=Int slots; push A op B
+	OpMulLL     // A, B=Int slots; push A op B
+	OpDivLL     // A, B=Int slots; push A op B
+	OpModLL     // A, B=Int slots; push A op B
+	OpAddLK     // A=Int slot, B=immediate; push A op B
+	OpSubLK     // A=Int slot, B=immediate; push A op B
+	OpMulLK     // A=Int slot, B=immediate; push A op B
+	OpDivLK     // A=Int slot, B=immediate; push A op B
+	OpModLK     // A=Int slot, B=immediate; push A op B
+	OpAddSL     // A=Int slot; replace the Int on top with top op A
+	OpSubSL     // A=Int slot; replace the Int on top with top op A
+	OpMulSL     // A=Int slot; replace the Int on top with top op A
+	OpDivSL     // A=Int slot; replace the Int on top with top op A
+	OpModSL     // A=Int slot; replace the Int on top with top op A
+	OpAddSK     // A=immediate; replace the Int on top with top op A
+	OpSubSK     // A=immediate; replace the Int on top with top op A
+	OpMulSK     // A=immediate; replace the Int on top with top op A
+	OpDivSK     // A=immediate; replace the Int on top with top op A
+	OpModSK     // A=immediate; replace the Int on top with top op A
+	OpJmpFLtI   // A=target; pop r, l (both Int); jump unless l op r
+	OpJmpFLeI   // A=target; pop r, l (both Int); jump unless l op r
+	OpJmpFGtI   // A=target; pop r, l (both Int); jump unless l op r
+	OpJmpFGeI   // A=target; pop r, l (both Int); jump unless l op r
+	OpJmpFEqI   // A=target; pop r, l (both Int); jump unless l op r
+	OpJmpFNeI   // A=target; pop r, l (both Int); jump unless l op r
+	OpJmpFLtLL  // A=target, B, C=Int slots; jump unless B op C
+	OpJmpFLeLL  // A=target, B, C=Int slots; jump unless B op C
+	OpJmpFGtLL  // A=target, B, C=Int slots; jump unless B op C
+	OpJmpFGeLL  // A=target, B, C=Int slots; jump unless B op C
+	OpJmpFEqLL  // A=target, B, C=Int slots; jump unless B op C
+	OpJmpFNeLL  // A=target, B, C=Int slots; jump unless B op C
+	OpJmpFLtLK  // A=target, B=Int slot, C=immediate; jump unless B op C
+	OpJmpFLeLK  // A=target, B=Int slot, C=immediate; jump unless B op C
+	OpJmpFGtLK  // A=target, B=Int slot, C=immediate; jump unless B op C
+	OpJmpFGeLK  // A=target, B=Int slot, C=immediate; jump unless B op C
+	OpJmpFEqLK  // A=target, B=Int slot, C=immediate; jump unless B op C
+	OpJmpFNeLK  // A=target, B=Int slot, C=immediate; jump unless B op C
+	OpJmpFLtSK  // A=target, C=immediate; pop an Int l; jump unless l op C
+	OpJmpFLeSK  // A=target, C=immediate; pop an Int l; jump unless l op C
+	OpJmpFGtSK  // A=target, C=immediate; pop an Int l; jump unless l op C
+	OpJmpFGeSK  // A=target, C=immediate; pop an Int l; jump unless l op C
+	OpJmpFEqSK  // A=target, C=immediate; pop an Int l; jump unless l op C
+	OpJmpFNeSK  // A=target, C=immediate; pop an Int l; jump unless l op C
+	OpCheckInts // A=count; fail unless the top A values are Ints (range bounds)
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -87,7 +141,8 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"FOR_RANGE", "INCR", "TEST_TAG", "FIELD_AT", "FAIL", "REQUIRE", "ENSURE", "TEST_EQ", "MARK", "RESET",
 	"CHECK_RET", "JMP_RELEASE", "RETURN", "JMP_T",
 	"JMP_F_EQ", "JMP_F_NE", "JMP_F_LT", "JMP_F_LE", "JMP_F_GT", "JMP_F_GE", "JMP_NOT_TAG", "CHECK_TAG", "FIELD_STORE",
-	"SET_INDEX"}
+	"SET_INDEX",
+	"ADD_I", "SUB_I", "MUL_I", "DIV_I", "MOD_I", "ADD_LL", "SUB_LL", "MUL_LL", "DIV_LL", "MOD_LL", "ADD_LK", "SUB_LK", "MUL_LK", "DIV_LK", "MOD_LK", "ADD_SL", "SUB_SL", "MUL_SL", "DIV_SL", "MOD_SL", "ADD_SK", "SUB_SK", "MUL_SK", "DIV_SK", "MOD_SK", "JMP_F_LT_I", "JMP_F_LE_I", "JMP_F_GT_I", "JMP_F_GE_I", "JMP_F_EQ_I", "JMP_F_NE_I", "JMP_F_LT_LL", "JMP_F_LE_LL", "JMP_F_GT_LL", "JMP_F_GE_LL", "JMP_F_EQ_LL", "JMP_F_NE_LL", "JMP_F_LT_LK", "JMP_F_LE_LK", "JMP_F_GT_LK", "JMP_F_GE_LK", "JMP_F_EQ_LK", "JMP_F_NE_LK", "JMP_F_LT_SK", "JMP_F_LE_SK", "JMP_F_GT_SK", "JMP_F_GE_SK", "JMP_F_EQ_SK", "JMP_F_NE_SK", "CHECK_INTS"}
 
 func (o Op) String() string { return opNames[o] }
 
@@ -101,6 +156,7 @@ type typeCheck struct {
 	kind     Kind
 	typeName string // for KData: the declared type name
 	skip     bool
+	scalar   bool // Int, Float, Bool or Text: the compiler relies on it, so --release checks it too
 }
 
 type Proto struct {
@@ -113,9 +169,11 @@ type Proto struct {
 	Consts     []Value
 	NameLists  [][]string
 	ParamCheck []typeCheck
-	RetCheck   typeCheck
-	ResultSlot int
-	IsLambda   bool
+	// ReleaseCheck is ParamCheck with only the scalar checks, for --release; nil when there are none.
+	ReleaseCheck []typeCheck
+	RetCheck     typeCheck
+	ResultSlot   int
+	IsLambda     bool
 }
 
 func (p *Proto) Disasm(prog *Program) string {

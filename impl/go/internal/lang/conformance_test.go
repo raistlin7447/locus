@@ -21,6 +21,9 @@ var expectRe = regexp.MustCompile(`^// expect: (\S+)`)
 // flagsRe matches a pass file's optional `// flags: ...` first line, the CLI flags to run it with.
 var flagsRe = regexp.MustCompile(`^// flags: (.*)`)
 
+// failFlagsRe matches a fail file's optional `// flags: ...` second line.
+var failFlagsRe = regexp.MustCompile(`^// expect: \S+\r?\n// flags: (.*)`)
+
 func compileFile(t *testing.T, path string) (*Program, []*Diag) {
 	t.Helper()
 	src, err := os.ReadFile(path)
@@ -95,6 +98,9 @@ func TestConformanceFail(t *testing.T) {
 			}
 			if prog != nil && len(diags) == 0 {
 				vm := quietVM(prog)
+				if m := failFlagsRe.FindStringSubmatch(string(src)); m != nil {
+					vm.Release = strings.Contains(m[1], "--release")
+				}
 				for _, tc := range prog.Tests {
 					_, _, err := vm.RunTest(tc)
 					if re, ok := err.(*RuntimeError); ok {

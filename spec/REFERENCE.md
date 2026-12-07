@@ -58,7 +58,9 @@ end part1_example
 `1 + 1.0` is an error.
 
 v0 checks types at runtime: argument and result kinds are verified on every call (List vs Int, or
-which declared type a record/union value belongs to). Element types inside generics are not checked yet.
+which declared type a record/union value belongs to), and record or constructor fields declared `Int`,
+`Float`, `Bool` or `Text` are checked when the value is built. Element types inside generics are not
+checked yet. `--release` keeps only the checks on those four scalar types, which the compiler relies on.
 
 ## Expressions
 
@@ -72,7 +74,7 @@ which declared type a record/union value belongs to). Element types inside gener
 | Call | `f(a, b)`; method form `a.f(b)` means exactly `f(a, b)` |
 | Lambda | `fn(x) => x * 2`, `fn(acc, x) => acc + x`; captures are by value |
 | Placeholder | `xs.map(_.first)` is `xs.map(fn(x) => x.first)`; see below |
-| Ranges | `0..n` (excludes n), `1..=n` (includes n) |
+| Ranges | `0..n` (excludes n), `1..=n` (includes n); bounds must be Int, in `for` too |
 | Arithmetic | `+ - * / %`; Int `/` and `%` floor like Python: `-7 / 2 == -4`, `-7 % 3 == 2` |
 | Concat | `"a" ++ "b"`, `[1] ++ [2]`; `+` does not join text |
 | Compare | `== != < <= > >=` (structural; lists and records compare lexicographically). No chaining |

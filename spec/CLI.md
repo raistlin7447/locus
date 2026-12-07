@@ -15,8 +15,9 @@ Every Locus implementation (`impl/<name>/`) builds a `locus` binary with this in
 | `locus version` | Prints `locus <semver> (<implementation>)` |
 | `locus disasm`, `locus builtins` | Implementation-specific debugging aids (optional) |
 
-Flags may appear anywhere after the command: `--json`, `--release` (skip contracts, runtime type checks
-and `trace`), `--part N`.
+Flags may appear anywhere after the command: `--json`, `--release` (skip contracts, `trace`, and the
+runtime type checks other than those on `Int`, `Float`, `Bool` and `Text` parameters, results and
+fields, which the compiler relies on), `--part N`.
 
 ## Exit codes
 

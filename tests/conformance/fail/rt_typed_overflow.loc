@@ -1,0 +1,13 @@
+// expect: E-RT-OVERFLOW
+def grow(start: Int) -> Int
+body
+  var n = start
+  for _ in 0..10 do
+    n += 1
+  end for
+  n
+end grow
+
+test overflow_in_a_typed_loop
+  grow(9_223_372_036_854_775_800) > 0
+end overflow_in_a_typed_loop

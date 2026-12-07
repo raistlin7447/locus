@@ -13,6 +13,18 @@
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
 - Static type checker with inference (generic signatures are already written in the static form).
+  Done so far (`types.go`, see DESIGN.md): scalar facts for typed Int instructions, never rejecting a
+  program. Left:
+  - Element types of generics. `List[Pair[Int, Text]]` is not tracked, so day 4's `i % period` (with
+    `i` from a `Pair` in that list) stays generic. Needs types for every expression (`List[T]`,
+    `Pair[A, B]`, records, `Fn`), builtin signatures with type variables, and unification at calls.
+  - Soundness of generic annotations: element types are not checked at run time, so a typed
+    instruction may only trust them once the checker proves them (or the VM checks them on entry).
+  - Reporting type errors at compile time (`E-TYPE-...`), so `1 + 1.0` and a Float passed to an Int
+    parameter fail in `locus check`, not when run.
+  - Typed instructions for Float and Text (`==` on two known Texts, `++`), and typed `INDEX` on a
+    known List with a known Int.
+  - Captured locals and lambda results are always unknown; `match` arms and multi-statement blocks too.
 - Text interpolation, if puzzles make `++ str(x)` painful.
 - Possible: a Rust implementation in `impl/rust/`, compared on the conformance suite.
 

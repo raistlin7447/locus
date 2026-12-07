@@ -1,0 +1,15 @@
+// expect: E-RT-TYPE
+// flags: --release
+def half(n: Int) -> Int
+body
+  n / 2
+end half
+
+def call_with[T](f: Fn(T) -> Int, x: T) -> Int
+body
+  f(x)
+end call_with
+
+test release_still_checks_scalar_params
+  call_with(half, 3.0) == 1
+end release_still_checks_scalar_params

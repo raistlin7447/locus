@@ -1,0 +1,13 @@
+// expect: E-RT-TYPE
+def steps(hi: Float) -> Int
+body
+  var n = 0
+  for _ in 0..hi do
+    n += 1
+  end for
+  n
+end steps
+
+test range_bounds_must_be_ints
+  steps(2.5) == 3
+end range_bounds_must_be_ints

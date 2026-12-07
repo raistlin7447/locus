@@ -183,16 +183,18 @@ func (vm *VM) enter(p *Proto, base int, caps []Value, dropCallee bool) {
 	}
 	vm.sp = top
 	vm.frames = append(vm.frames, frame{proto: p, base: base, caps: caps, dropCallee: dropCallee})
-	if !vm.Release {
-		for i, tc := range p.ParamCheck {
-			if !tc.skip && !matchesCheck(vm.stack[base+i], tc) {
-				name := "?"
-				if p.Def != nil {
-					name = p.Def.Params[i].Name
-				}
-				panic(rtErr("E-RT-TYPE", "argument `%s` of %s should be %s, got %s", name, p.Name,
-					checkName(tc), Show(vm.stack[base+i])))
+	checks := p.ParamCheck
+	if vm.Release {
+		checks = p.ReleaseCheck
+	}
+	for i, tc := range checks {
+		if !tc.skip && !matchesCheck(vm.stack[base+i], tc) {
+			name := "?"
+			if p.Def != nil {
+				name = p.Def.Params[i].Name
 			}
+			panic(rtErr("E-RT-TYPE", "argument `%s` of %s should be %s, got %s", name, p.Name,
+				checkName(tc), Show(vm.stack[base+i])))
 		}
 	}
 }
@@ -387,7 +389,11 @@ func (vm *VM) run(stopAt int) Value {
 				break
 			}
 			n := int(in.B)
-			d := newData(vm.prog.CtorList[in.A], n)
+			ci := vm.prog.CtorList[in.A]
+			if ci.FieldTypes != nil {
+				checkFields(ci, vm.stack[vm.sp-n:vm.sp])
+			}
+			d := newData(ci, n)
 			copy(d.fields, vm.stack[vm.sp-n:vm.sp])
 			vm.sp -= n
 			vm.push(dataVal(d))
@@ -404,6 +410,12 @@ func (vm *VM) run(stopAt int) Value {
 			vm.stack[vm.sp-1] = rangeVal(lo.N, h)
 		case OpGetField:
 			x := vm.stack[vm.sp-1]
+			if in.B >= 0 && x.K() == KData {
+				if i := vm.prog.FieldPos[in.B][x.tag()]; i >= 0 {
+					vm.stack[vm.sp-1] = share(x.field(int(i)))
+					break
+				}
+			}
 			vm.stack[vm.sp-1] = share(getField(x, fr.proto.Consts[in.A].S()))
 		case OpWith:
 			n := int(in.B)
@@ -426,6 +438,9 @@ func (vm *VM) run(stopAt int) Value {
 				nf[fi] = vm.stack[vm.sp-n+k]
 			}
 			vm.sp -= n
+			if ci.FieldTypes != nil {
+				checkFields(ci, nf)
+			}
 			vm.stack[vm.sp-1] = dataVal(nd)
 		case OpIndex:
 			idx := vm.popv()
@@ -561,11 +576,180 @@ func (vm *VM) run(stopAt int) Value {
 		case OpReset:
 			vm.sp = int(vm.stack[fr.base+int(in.A)].N)
 		case OpCheckRet:
-			if !vm.Release && !fr.proto.RetCheck.skip {
+			if !fr.proto.RetCheck.skip && (!vm.Release || fr.proto.RetCheck.scalar) {
 				r := vm.stack[fr.base+fr.proto.ResultSlot]
 				if !matchesCheck(r, fr.proto.RetCheck) {
 					panic(rtErr("E-RT-TYPE", "%s should return %s, got %s", fr.proto.Name,
 						checkName(fr.proto.RetCheck), Show(r)))
+				}
+			}
+		case OpAddI:
+			vm.sp--
+			vm.stack[vm.sp-1].N = addInt(vm.stack[vm.sp-1].N, vm.stack[vm.sp].N)
+		case OpSubI:
+			vm.sp--
+			vm.stack[vm.sp-1].N = subInt(vm.stack[vm.sp-1].N, vm.stack[vm.sp].N)
+		case OpMulI:
+			vm.sp--
+			vm.stack[vm.sp-1].N = mulChecked(vm.stack[vm.sp-1].N, vm.stack[vm.sp].N)
+		case OpDivI:
+			vm.sp--
+			vm.stack[vm.sp-1].N = divInt(vm.stack[vm.sp-1].N, vm.stack[vm.sp].N)
+		case OpModI:
+			vm.sp--
+			vm.stack[vm.sp-1].N = modInt(vm.stack[vm.sp-1].N, vm.stack[vm.sp].N)
+		case OpAddLL:
+			vm.push(Int(addInt(vm.stack[fr.base+int(in.A)].N, vm.stack[fr.base+int(in.B)].N)))
+		case OpSubLL:
+			vm.push(Int(subInt(vm.stack[fr.base+int(in.A)].N, vm.stack[fr.base+int(in.B)].N)))
+		case OpMulLL:
+			vm.push(Int(mulChecked(vm.stack[fr.base+int(in.A)].N, vm.stack[fr.base+int(in.B)].N)))
+		case OpDivLL:
+			vm.push(Int(divInt(vm.stack[fr.base+int(in.A)].N, vm.stack[fr.base+int(in.B)].N)))
+		case OpModLL:
+			vm.push(Int(modInt(vm.stack[fr.base+int(in.A)].N, vm.stack[fr.base+int(in.B)].N)))
+		case OpAddLK:
+			vm.push(Int(addInt(vm.stack[fr.base+int(in.A)].N, int64(in.B))))
+		case OpSubLK:
+			vm.push(Int(subInt(vm.stack[fr.base+int(in.A)].N, int64(in.B))))
+		case OpMulLK:
+			vm.push(Int(mulChecked(vm.stack[fr.base+int(in.A)].N, int64(in.B))))
+		case OpDivLK:
+			vm.push(Int(divInt(vm.stack[fr.base+int(in.A)].N, int64(in.B))))
+		case OpModLK:
+			vm.push(Int(modInt(vm.stack[fr.base+int(in.A)].N, int64(in.B))))
+		case OpAddSL:
+			vm.stack[vm.sp-1].N = addInt(vm.stack[vm.sp-1].N, vm.stack[fr.base+int(in.A)].N)
+		case OpSubSL:
+			vm.stack[vm.sp-1].N = subInt(vm.stack[vm.sp-1].N, vm.stack[fr.base+int(in.A)].N)
+		case OpMulSL:
+			vm.stack[vm.sp-1].N = mulChecked(vm.stack[vm.sp-1].N, vm.stack[fr.base+int(in.A)].N)
+		case OpDivSL:
+			vm.stack[vm.sp-1].N = divInt(vm.stack[vm.sp-1].N, vm.stack[fr.base+int(in.A)].N)
+		case OpModSL:
+			vm.stack[vm.sp-1].N = modInt(vm.stack[vm.sp-1].N, vm.stack[fr.base+int(in.A)].N)
+		case OpAddSK:
+			vm.stack[vm.sp-1].N = addInt(vm.stack[vm.sp-1].N, int64(in.A))
+		case OpSubSK:
+			vm.stack[vm.sp-1].N = subInt(vm.stack[vm.sp-1].N, int64(in.A))
+		case OpMulSK:
+			vm.stack[vm.sp-1].N = mulChecked(vm.stack[vm.sp-1].N, int64(in.A))
+		case OpDivSK:
+			vm.stack[vm.sp-1].N = divInt(vm.stack[vm.sp-1].N, int64(in.A))
+		case OpModSK:
+			vm.stack[vm.sp-1].N = modInt(vm.stack[vm.sp-1].N, int64(in.A))
+		case OpJmpFLtI:
+			vm.sp -= 2
+			if !(vm.stack[vm.sp].N < vm.stack[vm.sp+1].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFLeI:
+			vm.sp -= 2
+			if !(vm.stack[vm.sp].N <= vm.stack[vm.sp+1].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFGtI:
+			vm.sp -= 2
+			if !(vm.stack[vm.sp].N > vm.stack[vm.sp+1].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFGeI:
+			vm.sp -= 2
+			if !(vm.stack[vm.sp].N >= vm.stack[vm.sp+1].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFEqI:
+			vm.sp -= 2
+			if !(vm.stack[vm.sp].N == vm.stack[vm.sp+1].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFNeI:
+			vm.sp -= 2
+			if !(vm.stack[vm.sp].N != vm.stack[vm.sp+1].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFLtLL:
+			if !(vm.stack[fr.base+int(in.B)].N < vm.stack[fr.base+int(in.C)].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFLeLL:
+			if !(vm.stack[fr.base+int(in.B)].N <= vm.stack[fr.base+int(in.C)].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFGtLL:
+			if !(vm.stack[fr.base+int(in.B)].N > vm.stack[fr.base+int(in.C)].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFGeLL:
+			if !(vm.stack[fr.base+int(in.B)].N >= vm.stack[fr.base+int(in.C)].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFEqLL:
+			if !(vm.stack[fr.base+int(in.B)].N == vm.stack[fr.base+int(in.C)].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFNeLL:
+			if !(vm.stack[fr.base+int(in.B)].N != vm.stack[fr.base+int(in.C)].N) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFLtLK:
+			if !(vm.stack[fr.base+int(in.B)].N < int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFLeLK:
+			if !(vm.stack[fr.base+int(in.B)].N <= int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFGtLK:
+			if !(vm.stack[fr.base+int(in.B)].N > int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFGeLK:
+			if !(vm.stack[fr.base+int(in.B)].N >= int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFEqLK:
+			if !(vm.stack[fr.base+int(in.B)].N == int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFNeLK:
+			if !(vm.stack[fr.base+int(in.B)].N != int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFLtSK:
+			vm.sp--
+			if !(vm.stack[vm.sp].N < int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFLeSK:
+			vm.sp--
+			if !(vm.stack[vm.sp].N <= int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFGtSK:
+			vm.sp--
+			if !(vm.stack[vm.sp].N > int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFGeSK:
+			vm.sp--
+			if !(vm.stack[vm.sp].N >= int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFEqSK:
+			vm.sp--
+			if !(vm.stack[vm.sp].N == int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpJmpFNeSK:
+			vm.sp--
+			if !(vm.stack[vm.sp].N != int64(in.C)) {
+				fr.ip = int(in.A)
+			}
+		case OpCheckInts:
+			for _, v := range vm.stack[vm.sp-int(in.A) : vm.sp] {
+				if !v.IsInt() {
+					panic(rtErr("E-RT-TYPE", "range bounds must be Int"))
 				}
 			}
 		default:
@@ -736,43 +920,15 @@ func arith(op Op, a, b Value) Value {
 		x, y := a.N, b.N
 		switch op {
 		case OpAdd:
-			r := x + y
-			if (x > 0 && y > 0 && r < 0) || (x < 0 && y < 0 && r >= 0) {
-				panic(rtErr("E-RT-OVERFLOW", "integer overflow: %d + %d", x, y))
-			}
-			return Int(r)
+			return Int(addInt(x, y))
 		case OpSub:
-			r := x - y
-			if (x >= 0 && y < 0 && r < 0) || (x < 0 && y > 0 && r >= 0) {
-				panic(rtErr("E-RT-OVERFLOW", "integer overflow: %d - %d", x, y))
-			}
-			return Int(r)
+			return Int(subInt(x, y))
 		case OpMul:
 			return Int(mulChecked(x, y))
 		case OpDiv:
-			if y == 0 {
-				panic(rtErr("E-RT-DIV-ZERO", "division by zero: %d / 0", x))
-			}
-			if x == math.MinInt64 && y == -1 {
-				panic(rtErr("E-RT-OVERFLOW", "integer overflow: %d / -1", x))
-			}
-			q := x / y
-			if (x%y != 0) && ((x < 0) != (y < 0)) {
-				q--
-			}
-			return Int(q)
+			return Int(divInt(x, y))
 		case OpMod:
-			if y == 0 {
-				panic(rtErr("E-RT-DIV-ZERO", "modulo by zero: %d %% 0", x))
-			}
-			if y == -1 {
-				return Int(0)
-			}
-			m := x % y
-			if m != 0 && ((m < 0) != (y < 0)) {
-				m += y
-			}
-			return Int(m)
+			return Int(modInt(x, y))
 		}
 	}
 	if a.IsFloat() && b.IsFloat() {
@@ -798,6 +954,52 @@ func arith(op Op, a, b Value) Value {
 		hint = " (no implicit conversion: use to_float or floor)"
 	}
 	panic(rtErr("E-RT-TYPE", "cannot apply %s to %s and %s%s", sym, Show(a), Show(b), hint))
+}
+
+// Int arithmetic: overflow and division by zero abort; `/` and `%` floor like Python.
+
+func addInt(x, y int64) int64 {
+	r := x + y
+	if (x > 0 && y > 0 && r < 0) || (x < 0 && y < 0 && r >= 0) {
+		panic(rtErr("E-RT-OVERFLOW", "integer overflow: %d + %d", x, y))
+	}
+	return r
+}
+
+func subInt(x, y int64) int64 {
+	r := x - y
+	if (x >= 0 && y < 0 && r < 0) || (x < 0 && y > 0 && r >= 0) {
+		panic(rtErr("E-RT-OVERFLOW", "integer overflow: %d - %d", x, y))
+	}
+	return r
+}
+
+func divInt(x, y int64) int64 {
+	if y == 0 {
+		panic(rtErr("E-RT-DIV-ZERO", "division by zero: %d / 0", x))
+	}
+	if x == math.MinInt64 && y == -1 {
+		panic(rtErr("E-RT-OVERFLOW", "integer overflow: %d / -1", x))
+	}
+	q := x / y
+	if (x%y != 0) && ((x < 0) != (y < 0)) {
+		q--
+	}
+	return q
+}
+
+func modInt(x, y int64) int64 {
+	if y == 0 {
+		panic(rtErr("E-RT-DIV-ZERO", "modulo by zero: %d %% 0", x))
+	}
+	if y == -1 {
+		return 0
+	}
+	m := x % y
+	if m != 0 && ((m < 0) != (y < 0)) {
+		m += y
+	}
+	return m
 }
 
 func mulChecked(x, y int64) int64 {

@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- Static types, first slice: the compiler proves where values are Ints (literals, operators, builtins
+  such as `length`, `let`s, `var`s whose assignments agree, scalar-annotated parameters, results and
+  fields, `for` counters) and emits typed instructions there, which skip kind checks and read locals and
+  small literals directly. Field reads index through a table instead of comparing names. Day 3 part 2:
+  116 ms to 91 ms. `pass/typed_ints.loc` pins the arithmetic and comparisons in every operand shape.
+- Record and constructor fields declared `Int`, `Float`, `Bool` or `Text` are checked when a value is
+  built or updated with `with` (`E-RT-TYPE`). `--release` still checks parameters, results and fields of
+  those four types, because typed instructions rely on them. `for i in a..b` checks that the bounds are
+  Ints, like any other range; `0..2.5` used to loop for about 2^62 steps.
+- Conformance `fail/` files may have a `// flags: ...` second line.
 - Go VM: `None` and `Some(x)` no longer allocate. `None` is one shared value, and `Some(x)` is packed into
   `x`'s own representation (day 4 part 2: 45 ms to 33 ms; day 2: 0.20 ms to 0.16 ms). Behaviour is
   unchanged; `pass/option_values.loc`, `fail/rt_unwrap_none.loc` and `fail/rt_option_type.loc` pin it down.

@@ -206,6 +206,8 @@ type CtorInfo struct {
 	Fields   []string // empty string for positional fields
 	IsRecord bool
 	Siblings []string // all constructors of the union, for exhaustiveness
+	// FieldTypes are the fields' annotated scalar types, checked whenever a value is built (nil: none).
+	FieldTypes []sType
 }
 
 func dataVal(d *DataObj) Value    { return Value{p: unsafe.Pointer(d)} }

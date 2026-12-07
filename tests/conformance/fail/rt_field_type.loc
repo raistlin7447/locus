@@ -1,0 +1,14 @@
+// expect: E-RT-TYPE
+type Cell = record
+  row: Int
+  col: Int
+end Cell
+
+def at(x: Float) -> Cell
+body
+  Cell(1, floor(x) + 0 * 0) with { col: to_float(2) }
+end at
+
+test field_must_match_its_type
+  at(2.5).col == 2
+end field_must_match_its_type

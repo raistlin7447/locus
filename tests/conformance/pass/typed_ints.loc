@@ -1,0 +1,124 @@
+// Int arithmetic and comparisons give the same results whether or not the compiler knows the types.
+
+type Cell = record
+  row: Int
+  col: Int
+  mark: Text
+end Cell
+
+def floor_ops(a: Int, b: Int) -> List[Int]
+body
+  let k = 7
+  [a / b, a % b, a / 2, a % 2, k / b, k % b, (a + 0) / (b + 0), (a + 0) % (b + 0), a * b, a - b, a + b,
+    a * 3, a - 3, a + 3, 3 * a, 3 - a, 3 + a, (a + 1) * b, (a + 1) - b, (a + 1) - 2, -a,
+    (a + 0) - (b + 0), (a + 0) * (b + 0), (a + 0) + b, (a + 0) % b, (a + 0) / b, (a + 0) % 3, (a + 0) / 3]
+end floor_ops
+
+def compare_all(a: Int, b: Int) -> Bool
+body
+  // Each comparison as a branch (typed) and as a value (generic) must agree.
+  var same = true
+  if a < b then same = same and (a < b) else same = same and not (a < b) end if
+  if a < 2 then same = same and (a < 2) else same = same and not (a < 2) end if
+  if 2 < a then same = same and (2 < a) else same = same and not (2 < a) end if
+  if (a + 0) < 2 then same = same and ((a + 0) < 2) else same = same and not ((a + 0) < 2) end if
+  if (a + 0) < (b + 0) then same = same and ((a + 0) < (b + 0)) else same = same and not ((a + 0) < (b + 0)) end if
+  if (a + 0) < b then same = same and ((a + 0) < b) else same = same and not ((a + 0) < b) end if
+  if a <= b then same = same and (a <= b) else same = same and not (a <= b) end if
+  if a <= 2 then same = same and (a <= 2) else same = same and not (a <= 2) end if
+  if 2 <= a then same = same and (2 <= a) else same = same and not (2 <= a) end if
+  if (a + 0) <= 2 then same = same and ((a + 0) <= 2) else same = same and not ((a + 0) <= 2) end if
+  if (a + 0) <= (b + 0) then same = same and ((a + 0) <= (b + 0)) else same = same and not ((a + 0) <= (b + 0)) end if
+  if (a + 0) <= b then same = same and ((a + 0) <= b) else same = same and not ((a + 0) <= b) end if
+  if a > b then same = same and (a > b) else same = same and not (a > b) end if
+  if a > 2 then same = same and (a > 2) else same = same and not (a > 2) end if
+  if 2 > a then same = same and (2 > a) else same = same and not (2 > a) end if
+  if (a + 0) > 2 then same = same and ((a + 0) > 2) else same = same and not ((a + 0) > 2) end if
+  if (a + 0) > (b + 0) then same = same and ((a + 0) > (b + 0)) else same = same and not ((a + 0) > (b + 0)) end if
+  if (a + 0) > b then same = same and ((a + 0) > b) else same = same and not ((a + 0) > b) end if
+  if a >= b then same = same and (a >= b) else same = same and not (a >= b) end if
+  if a >= 2 then same = same and (a >= 2) else same = same and not (a >= 2) end if
+  if 2 >= a then same = same and (2 >= a) else same = same and not (2 >= a) end if
+  if (a + 0) >= 2 then same = same and ((a + 0) >= 2) else same = same and not ((a + 0) >= 2) end if
+  if (a + 0) >= (b + 0) then same = same and ((a + 0) >= (b + 0)) else same = same and not ((a + 0) >= (b + 0)) end if
+  if (a + 0) >= b then same = same and ((a + 0) >= b) else same = same and not ((a + 0) >= b) end if
+  if a == b then same = same and (a == b) else same = same and not (a == b) end if
+  if a == 2 then same = same and (a == 2) else same = same and not (a == 2) end if
+  if 2 == a then same = same and (2 == a) else same = same and not (2 == a) end if
+  if (a + 0) == 2 then same = same and ((a + 0) == 2) else same = same and not ((a + 0) == 2) end if
+  if (a + 0) == (b + 0) then same = same and ((a + 0) == (b + 0)) else same = same and not ((a + 0) == (b + 0)) end if
+  if (a + 0) == b then same = same and ((a + 0) == b) else same = same and not ((a + 0) == b) end if
+  if a != b then same = same and (a != b) else same = same and not (a != b) end if
+  if a != 2 then same = same and (a != 2) else same = same and not (a != 2) end if
+  if 2 != a then same = same and (2 != a) else same = same and not (2 != a) end if
+  if (a + 0) != 2 then same = same and ((a + 0) != 2) else same = same and not ((a + 0) != 2) end if
+  if (a + 0) != (b + 0) then same = same and ((a + 0) != (b + 0)) else same = same and not ((a + 0) != (b + 0)) end if
+  if (a + 0) != b then same = same and ((a + 0) != b) else same = same and not ((a + 0) != b) end if
+  same
+end compare_all
+
+def untyped[T](a: T, b: T) -> T
+body
+  a % b
+end untyped
+
+test floored_division_in_every_shape
+  floor_ops(-7, 2) == [-4, 1, -4, 1, 3, 1, -4, 1, -14, -9, -5, -21, -10, -4, -21, 10, -4, -12, -8, -8, 7,
+    -9, -14, -5, 1, -4, 2, -3]
+    and floor_ops(7, -2) == [-4, -1, 3, 1, -4, -1, -4, -1, -14, 9, 5, 21, 4, 10, 21, -4, 10, -16, 10, 6, -7,
+    9, -14, 5, -1, -4, 1, 2]
+    and floor_ops(-7, -2) == [3, -1, -4, 1, -4, -1, 3, -1, 14, -5, -9, -21, -10, -4, -21, 10, -4, 12, -4, -8, 7,
+    -5, 14, -9, -1, 3, 2, -3]
+    and untyped(-7, 2) == 1 and untyped(7, -2) == -1
+end floored_division_in_every_shape
+
+test comparisons_in_every_shape
+  [-3, 1, 2, 3].all(fn(a) => [-3, 1, 2, 3].all(fn(b) => compare_all(a, b)))
+end comparisons_in_every_shape
+
+test vars_that_change_type_still_work
+  var n = 0
+  n += 2
+  var x = 1
+  x = x * 3
+  x = "three"
+  var f = 1.5
+  f += 1.0
+  var total = 0
+  for i in 0..=4 do
+    total += i * i
+  end for
+  var steps = 0
+  var k = 27
+  while k != 1 do
+    k = if k % 2 == 0 then k / 2 else 3 * k + 1 end if
+    steps += 1
+  end while
+  n == 2 and x == "three" and f == 2.5 and total == 30 and steps == 111
+end vars_that_change_type_still_work
+
+test record_fields_and_patterns
+  let cells = [Cell(0, 4, "#"), Cell(2, 1, "."), Cell(5, 5, "#")]
+  var dist = 0
+  for c in cells do
+    let Cell(r, col, _) = c
+    if r - col > 0 then dist += r - col else dist += col - r end if
+    dist += c.row * 10
+  end for
+  dist == 4 + 1 + 0 + 70 and (cells[0] with { row: 3 }).row - 1 == 2
+end record_fields_and_patterns
+
+test loops_over_ranges
+  var seen = []
+  for i in 3..6 do
+    seen.push(i)
+  end for
+  for i in -2..=-1 do
+    seen.push(i)
+  end for
+  let hi = 2
+  for i in 0..hi do
+    seen.push(i * 100)
+  end for
+  seen == [3, 4, 5, -2, -1, 0, 100]
+end loops_over_ranges
