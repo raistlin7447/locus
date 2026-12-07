@@ -37,6 +37,25 @@ Solutions are in the companion repo `AoC2026`.
 .\bin\go\locus.exe help
 ```
 
+## License
+
+Copyright 2026 raistlin7447.
+
+| Part | License |
+| --- | --- |
+| Toolchain (`impl/`, `scripts/`) | [GNU AGPL v3.0 or later](LICENSE), with the [Locus Program Exception](LICENSE-EXCEPTION) |
+| Specification and docs (`spec/`) | [CC BY 4.0](spec/LICENSE) |
+| Conformance programs (`tests/conformance/`) | [MIT](tests/conformance/LICENSE) |
+
+The toolchain is copyleft: if you distribute a modified Locus compiler or runtime, or run one as a
+network service, you must publish its source under the same license. Programs you write in Locus,
+and the output of the compiler, are yours to license however you like; the exception says so
+explicitly. The specification and docs may be reused, quoted, put in prompts or training sets, and
+adapted by anyone, with attribution. The conformance programs are MIT so any implementation of
+Locus can adopt them.
+
+## Running scripts
+
 If PowerShell says running scripts is disabled, allow local scripts for your account once with
 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or run a script with
 `powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1`.

@@ -7,6 +7,8 @@
 - Repo split (2026-12-06): `spec/`, `tests/conformance/`, `impl/go/`. CLI contract (`spec/CLI.md`)
   with `--json` output for every command, and a conformance runner that drives any binary.
   Solutions moved to the `AoC2026` repo.
+- Licensing (2026-12-06): toolchain AGPL-3.0-or-later with the Locus Program Exception, `spec/`
+  CC BY 4.0, `tests/conformance/` MIT. Settles spec question Q4.
 - Speed: a 30M-iteration loop plus 1M set and 1M map updates takes about 1.6 s.
 
 ## Next
@@ -20,4 +22,3 @@
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
-- License for this repo (spec Q4). Not chosen yet.

@@ -40,6 +40,12 @@ Both must pass before a commit.
 - Collections have value semantics via copy-on-write (`share` / `frozen`). Any builtin that copies an
   element out of a container must pass it through `share()`.
 
+## Licensing
+
+The toolchain (`impl/`, `scripts/`) is AGPL-3.0-or-later with the Locus Program Exception
+(`LICENSE-EXCEPTION`). `spec/` is CC BY 4.0. `tests/conformance/` is MIT. New files take the license
+of the directory they are in. Do not copy code from projects with incompatible licenses.
+
 ## Conventions
 
 - Keep source lines at or under 120 columns. Commit at each passing checkpoint.
