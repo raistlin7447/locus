@@ -50,8 +50,28 @@ func Bool(b bool) Value {
 func Float(f float64) Value { return Value{K: KFloat, N: int64(math.Float64bits(f))} }
 
 // Text values carry their length in code points in N, so `length` is O(1) and ASCII text
-// (N == len(s)) can be sliced by byte.
-func Text(s string) Value { return Value{K: KText, N: int64(utf8.RuneCountInString(s)), O: s} }
+// (N == len(s)) can be sliced by byte. One-character ASCII texts are shared values, made once.
+func Text(s string) Value {
+	if len(s) == 1 && s[0] < utf8.RuneSelf {
+		return asciiText[s[0]]
+	}
+	return Value{K: KText, N: int64(utf8.RuneCountInString(s)), O: s}
+}
+
+// runeText is the one-character text r.
+func runeText(r rune) Value {
+	if r < utf8.RuneSelf {
+		return asciiText[r]
+	}
+	return Value{K: KText, N: 1, O: string(r)}
+}
+
+var asciiText = func() (t [utf8.RuneSelf]Value) {
+	for i := range t {
+		t[i] = Value{K: KText, N: 1, O: string(rune(i))}
+	}
+	return
+}()
 
 func (v Value) F() float64   { return math.Float64frombits(uint64(v.N)) }
 func (v Value) S() string    { return v.O.(string) }

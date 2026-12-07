@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Go VM: one-character ASCII texts are shared values made once, so `chars`, `set_of(text)`, one-character
+  slices and the like no longer allocate per character (day 3 part 1: 2.7 ms to 2.2 ms; day 4 part 2:
+  52 ms to 50 ms). Behaviour is unchanged; `pass/single_char_text.loc` pins it down.
 - A `-` that starts a line begins a new expression instead of subtracting from the line before, so
   negative literal patterns (`-1 -> ...`) work in any `match` arm. Before, `-1` was read as subtraction
   from the scrutinee or the previous arm's body. Write a binary `-` at the end of the line to continue.

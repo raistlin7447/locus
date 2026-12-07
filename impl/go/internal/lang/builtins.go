@@ -248,7 +248,7 @@ func registerText() {
 		s := argText("chars", a[0])
 		out := make([]Value, 0, len(s))
 		for _, r := range s {
-			out = append(out, Text(string(r)))
+			out = append(out, runeText(r))
 		}
 		return NewList(out)
 	})
@@ -886,7 +886,7 @@ func registerCollections() {
 		s := NewSet()
 		if a[0].K == KText {
 			for _, r := range a[0].S() {
-				s.add(Text(string(r)))
+				s.add(runeText(r))
 			}
 		} else {
 			for _, x := range seq("set_of", a[0]) {

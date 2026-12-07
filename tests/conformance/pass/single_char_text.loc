@@ -1,0 +1,26 @@
+// One-character texts behave like any other text, whichever way they were made.
+
+test chars_compare_with_literals
+  let cs = chars("a#Zé€!")
+  cs == ["a", "#", "Z", "é", "€", "!"] and cs[1] == "#" and cs[3] == "é" and cs[0] != "A"
+    and cs.map(length) == [1, 1, 1, 1, 1, 1]
+end chars_compare_with_literals
+
+test one_char_texts_from_every_source
+  let made = [slice("xyz", 1, 2), from_char_code(121), "y", "a,y,c".split(",")[1].upper().lower(),
+    trim(" y "), "xy".reverse().slice(0, 1), str("y"), join(["y"], "")]
+  made.all(_ == "y") and made.unique() == ["y"] and set_of(made).length() == 1
+end one_char_texts_from_every_source
+
+test one_char_texts_as_keys
+  var tally = empty_map()
+  for c in chars("abracadabra") do
+    tally[c] = get_or(tally, c, 0) + 1
+  end for
+  tally["a"] == 5 and tally[from_char_code(98)] == 2 and set_of("abracadabra") == set_of(["a", "b", "r", "c", "d"])
+end one_char_texts_as_keys
+
+test one_char_texts_order_and_show
+  sort(chars("dcéba")) == ["a", "b", "c", "d", "é"] and show(chars("a\"")) == "[\"a\", \"\\\"\"]"
+    and "a" < "b" and chars("ab")[0] ++ chars("ab")[1] == "ab" and char_code(chars("é")[0]) == 233
+end one_char_texts_order_and_show

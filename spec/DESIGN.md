@@ -139,6 +139,9 @@ loop, so the compiler now emits fewer, larger instructions where the shape is co
 - `xs[i] = v` is one instruction (`SET_INDEX`); other mutations no longer allocate an argument slice.
   Jumps that land on a `JMP` go straight to its target.
 - Text values carry their code-point count, so `length` is O(1) and ASCII text slices by byte.
+- The 128 one-character ASCII texts are built once and shared. `chars` on a grid row used to box a new
+  Go string per cell; every one-character ASCII result (`chars`, `slice`, `from_char_code`...) now
+  comes from that table, through the `Text` constructor, so no producer can miss it.
 - The CLI sets Go's GC target to 200% unless `GOGC` is set: AoC runs are short and allocation-heavy.
 
 Day 4 part 2 went from 103 ms to 54 ms, day 3 part 2 from 135 ms to 118 ms. What remains is mostly
