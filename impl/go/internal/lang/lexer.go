@@ -34,6 +34,14 @@ type Token struct {
 	// NL is true when a newline separates this token from the previous one.
 	// Calls and indexing must start on the same line as their callee.
 	NL bool
+	// Off and End are the token's byte offsets in the source, after any byte-order mark.
+	Off, End int
+}
+
+// Comment is a `//` comment: its position and byte offsets (from the slashes to the line's end).
+type Comment struct {
+	Pos      Pos
+	Off, End int
 }
 
 var keywords = map[string]bool{
@@ -55,7 +63,14 @@ var puncts = []string{
 }
 
 func Lex(file, src string) ([]Token, *Diag) {
+	toks, _, d := LexAll(file, src)
+	return toks, d
+}
+
+// LexAll is Lex that also returns the comments, which tools need and the parser does not.
+func LexAll(file, src string) ([]Token, []Comment, *Diag) {
 	var toks []Token
+	var comments []Comment
 	line, col := 1, 1
 	i := 0
 	src = strings.TrimPrefix(src, "\xef\xbb\xbf") // Windows tools often write a UTF-8 byte-order mark
@@ -83,13 +98,16 @@ func Lex(file, src string) ([]Token, *Diag) {
 			continue
 		}
 		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			cm := Comment{Pos: Pos{line, col}, Off: i}
 			for i < len(src) && src[i] != '\n' {
 				adv(1)
 			}
+			cm.End = i
+			comments = append(comments, cm)
 			continue
 		}
 		pos := Pos{line, col}
-		tok := Token{Pos: pos, NL: nl}
+		tok := Token{Pos: pos, NL: nl, Off: i}
 		nl = false
 		switch {
 		case isIdentStart(c):
@@ -99,7 +117,7 @@ func Lex(file, src string) ([]Token, *Diag) {
 			}
 			word := src[i:j]
 			if j < len(src) && src[j] == '"' && textPrefixes[word] {
-				return nil, &Diag{Code: "E-LEX-TEXT-PREFIX", Pos: pos, File: file,
+				return nil, nil, &Diag{Code: "E-LEX-TEXT-PREFIX", Pos: pos, File: file,
 					Msg: fmt.Sprintf("text literals take no prefix (`%s\"...\"`)", word),
 					Fix: "there is no interpolation or raw text: join with ++, as in \"n = \" ++ str(n)"}
 			}
@@ -133,7 +151,7 @@ func Lex(file, src string) ([]Token, *Diag) {
 				for _, d := range lit {
 					nn := n*10 + int64(d-'0')
 					if nn < n {
-						return nil, &Diag{Code: "E-LEX-INT-RANGE", Pos: pos, File: file,
+						return nil, nil, &Diag{Code: "E-LEX-INT-RANGE", Pos: pos, File: file,
 							Msg: "integer literal does not fit in Int (64-bit)"}
 					}
 					n = nn
@@ -146,7 +164,7 @@ func Lex(file, src string) ([]Token, *Diag) {
 			if strings.HasPrefix(src[i:], `"""`) {
 				end := strings.Index(src[i+3:], `"""`)
 				if end < 0 {
-					return nil, &Diag{Code: "E-LEX-UNTERMINATED-TEXT", Pos: pos, File: file,
+					return nil, nil, &Diag{Code: "E-LEX-UNTERMINATED-TEXT", Pos: pos, File: file,
 						Msg: `multi-line text opened with """ is never closed`}
 				}
 				raw := src[i+3 : i+3+end]
@@ -179,7 +197,7 @@ func Lex(file, src string) ([]Token, *Diag) {
 						case 'r':
 							sb.WriteByte('\r')
 						default:
-							return nil, &Diag{Code: "E-LEX-BAD-ESCAPE", Pos: Pos{line, col + (j - i)}, File: file,
+							return nil, nil, &Diag{Code: "E-LEX-BAD-ESCAPE", Pos: Pos{line, col + (j - i)}, File: file,
 								Msg: fmt.Sprintf(`unknown escape \%c (use \n \t \r \\ \")`, src[j+1])}
 						}
 						j += 2
@@ -189,7 +207,7 @@ func Lex(file, src string) ([]Token, *Diag) {
 					j++
 				}
 				if !closed {
-					return nil, &Diag{Code: "E-LEX-UNTERMINATED-TEXT", Pos: pos, File: file,
+					return nil, nil, &Diag{Code: "E-LEX-UNTERMINATED-TEXT", Pos: pos, File: file,
 						Msg: `text literal is not closed on this line (use """ for multi-line text)`}
 				}
 				tok.Kind, tok.Text = TText, sb.String()
@@ -205,16 +223,17 @@ func Lex(file, src string) ([]Token, *Diag) {
 			}
 			if matched == "" || matched == "..." {
 				r, _ := utf8.DecodeRuneInString(src[i:])
-				return nil, &Diag{Code: "E-LEX-CHAR", Pos: pos, File: file,
+				return nil, nil, &Diag{Code: "E-LEX-CHAR", Pos: pos, File: file,
 					Msg: fmt.Sprintf("unexpected character %q", r), Fix: charHint(src[i:])}
 			}
 			tok.Kind, tok.Text = TPunct, matched
 			adv(len(matched))
 		}
+		tok.End = i
 		toks = append(toks, tok)
 	}
-	toks = append(toks, Token{Kind: TEOF, Pos: Pos{line, col}, NL: true})
-	return toks, nil
+	toks = append(toks, Token{Kind: TEOF, Pos: Pos{line, col}, NL: true, Off: i, End: i})
+	return toks, comments, nil
 }
 
 func isIdentStart(c byte) bool { return c == '_' || unicode.IsLetter(rune(c)) && c < 128 }

@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- `locus query callers|deps|dependents|effects-of <name>`, `locus view <name>` and
+  `locus rename <old> <new> [--dry-run]` (spec/CLI.md). Answers come from the checker's resolved
+  names, so a local, parameter or field that shares a def's name is not a reference; fields are named
+  `Type.field`. Rename re-checks the program and refuses (writing nothing) when the new name collides,
+  breaks the case rules, would be captured by a local, or the result does not compile; it reports
+  mentions in comments and text without changing them. New codes `E-QUERY-UNKNOWN` and `E-RENAME-*`.
+  New conformance kind `tests/conformance/tools/*.expect`: scripted CLI commands with expected JSON.
+  A diagnostic without a position has no `span`.
 - Fixes for other languages' habits. A diagnostic for a name, operator or block that another language
   would use now gives the Locus spelling as its `fix`: `len`/`size` (`length`), `append` (`push`),
   `sorted`, `null`/`nil`, `True`, `lambda`, `range(n)` (`0..n`), `&&`/`||`/`!` (`and`/`or`/`not`),

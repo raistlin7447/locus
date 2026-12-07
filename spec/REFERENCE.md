@@ -172,6 +172,11 @@ locus run day01/day01.loc               # calls part1(input) and part2(input); i
 locus run day01.loc my_input.txt --part 2
 locus test day01/day01.loc              # runs test blocks
 locus check file.loc --json             # diagnostics only
+locus query callers hop f.loc           # every use of hop; also deps, dependents, effects-of
+locus view part1 f.loc                  # part1 plus the signatures and contracts of what it uses
+locus rename hop step f.loc             # renames hop and its uses; refuses if meaning would change
 ```
 
 A program with `def main() -> Unit` runs `main` instead (declare `effects [console]` to print).
+Prefer `query`, `view` and `rename` to text search: they skip locals, parameters and fields that share
+a name, and a field is named with its type (`Point.x`).

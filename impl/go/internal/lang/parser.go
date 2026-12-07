@@ -98,8 +98,9 @@ func (p *parser) ident() Token {
 	return p.next()
 }
 
-// closeBlock consumes `end <label>`, reporting which construct was left open.
-func (p *parser) closeBlock(label string, opened Pos) {
+// closeBlock consumes `end <label>`, reporting which construct was left open. It returns the label's
+// position.
+func (p *parser) closeBlock(label string, opened Pos) Pos {
 	t := p.cur()
 	fix := "every block closes with `end` and its label: write `end " + label + "`"
 	if !p.isKw("end") {
@@ -114,6 +115,7 @@ func (p *parser) closeBlock(label string, opened Pos) {
 				lt.Text)}})
 	}
 	p.next()
+	return lt.Pos
 }
 
 // ---- top level ----
@@ -222,7 +224,7 @@ func (p *parser) typeExpr() *TypeExpr {
 func (p *parser) def() *Def {
 	start := p.expectKw("def").Pos
 	name := p.ident()
-	d := &Def{Pos: start, Name: name.Text}
+	d := &Def{Pos: start, NamePos: name.Pos, Name: name.Text}
 	d.TParams = p.typeParams()
 	d.Params = p.params()
 	for _, prm := range d.Params {
@@ -293,16 +295,16 @@ func (p *parser) def() *Def {
 				d.Name, describe(t))
 		}
 	}
-	p.next() // body
+	d.BodyPos = p.next().Pos // body
 	d.Body = p.block()
-	p.closeBlock(d.Name, start)
+	d.EndPos = p.closeBlock(d.Name, start)
 	return d
 }
 
 func (p *parser) typeDecl() *TypeDecl {
 	start := p.expectKw("type").Pos
 	name := p.ident()
-	td := &TypeDecl{Pos: start, Name: name.Text}
+	td := &TypeDecl{Pos: start, NamePos: name.Pos, Name: name.Text}
 	td.TParams = p.typeParams()
 	p.expectPunct("=")
 	switch {
@@ -341,14 +343,14 @@ func (p *parser) typeDecl() *TypeDecl {
 	default:
 		p.fail(p.cur().Pos, "E-PARSE-EXPECTED", "expected `record` or `union` after `type %s =`", td.Name)
 	}
-	p.closeBlock(td.Name, start)
+	td.EndPos = p.closeBlock(td.Name, start)
 	return td
 }
 
 func (p *parser) constDecl() *ConstDecl {
 	start := p.expectKw("const").Pos
 	name := p.ident()
-	c := &ConstDecl{Pos: start, Name: name.Text}
+	c := &ConstDecl{Pos: start, NamePos: name.Pos, Name: name.Text}
 	if p.accept(TPunct, ":") {
 		c.Type = p.typeExpr()
 	}
@@ -360,9 +362,9 @@ func (p *parser) constDecl() *ConstDecl {
 func (p *parser) testDecl() *TestDecl {
 	start := p.expectKw("test").Pos
 	name := p.ident()
-	t := &TestDecl{Pos: start, Name: name.Text}
+	t := &TestDecl{Pos: start, NamePos: name.Pos, Name: name.Text}
 	t.Body = p.block()
-	p.closeBlock(t.Name, start)
+	t.EndPos = p.closeBlock(t.Name, start)
 	return t
 }
 

@@ -17,6 +17,12 @@ type Diag struct {
 
 func (d *Diag) Error() string {
 	s := fmt.Sprintf("%s:%d:%d: error[%s]: %s", d.File, d.Pos.Line, d.Pos.Col, d.Code, d.Msg)
+	switch {
+	case d.Pos.Line == 0 && d.File != "":
+		s = fmt.Sprintf("%s: error[%s]: %s", d.File, d.Code, d.Msg)
+	case d.Pos.Line == 0:
+		s = fmt.Sprintf("error[%s]: %s", d.Code, d.Msg)
+	}
 	if d.Def != "" {
 		s += fmt.Sprintf(" (in %s)", d.Def)
 	}
@@ -27,8 +33,10 @@ func (d *Diag) Error() string {
 }
 
 func (d *Diag) JSON() string {
-	m := map[string]any{"kind": "diagnostic", "code": d.Code, "file": d.File, "message": d.Msg,
-		"span": map[string]int{"line": d.Pos.Line, "col": d.Pos.Col}}
+	m := map[string]any{"kind": "diagnostic", "code": d.Code, "file": d.File, "message": d.Msg}
+	if d.Pos.Line > 0 {
+		m["span"] = map[string]int{"line": d.Pos.Line, "col": d.Pos.Col}
+	}
 	if d.Def != "" {
 		m["def"] = d.Def
 	}
@@ -284,7 +292,10 @@ type Param struct {
 }
 
 type Def struct {
-	Pos      Pos
+	Pos      Pos // the `def` keyword
+	NamePos  Pos
+	BodyPos  Pos // the `body` keyword
+	EndPos   Pos // the name after `end`
 	Name     string
 	TParams  []string
 	Params   []Param
@@ -307,7 +318,9 @@ type CtorDecl struct {
 }
 
 type TypeDecl struct {
-	Pos     Pos
+	Pos     Pos // the `type` keyword
+	NamePos Pos
+	EndPos  Pos // the name after `end`
 	Name    string
 	TParams []string
 	IsUnion bool
@@ -316,16 +329,19 @@ type TypeDecl struct {
 }
 
 type ConstDecl struct {
-	Pos  Pos
-	Name string
-	Type *TypeExpr
-	X    Expr
+	Pos     Pos // the `const` keyword
+	NamePos Pos
+	Name    string
+	Type    *TypeExpr
+	X       Expr
 }
 
 type TestDecl struct {
-	Pos  Pos
-	Name string
-	Body *Block
+	Pos     Pos // the `test` keyword
+	NamePos Pos
+	EndPos  Pos // the name after `end`
+	Name    string
+	Body    *Block
 }
 
 type Module struct {

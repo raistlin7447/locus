@@ -1,0 +1,105 @@
+# See queries.expect for the format. Commands run in order on one scratch copy of rename.loc.
+
+# A dry run lists the edits and the comments and text that spell the name, and writes nothing.
+$ locus rename area surface --dry-run
+{"kind":"edit","file":"rename.loc","old":"area","new":"surface","target_kind":"def","use":"declaration","span":{"line":11,"col":5}}
+{"kind":"edit","old":"area","new":"surface","use":"declaration","span":{"line":19,"col":5}}
+{"kind":"edit","old":"area","new":"surface","use":"value","span":{"line":24,"col":21}}
+{"kind":"edit","old":"area","new":"surface","use":"call","span":{"line":33,"col":3}}
+{"kind":"edit","old":"area","new":"surface","use":"call","span":{"line":33,"col":28}}
+{"kind":"mention","in":"comment","span":{"line":10,"col":52}}
+{"kind":"mention","in":"text","span":{"line":12,"col":12}}
+{"kind":"rename","old":"area","new":"surface","files":["rename.loc"],"edits":5,"written":false}
+
+$ locus query callers area --json
+{"kind":"ref","from":"total","use":"value"}
+{"kind":"ref","from":"areas","use":"call"}
+{"kind":"ref","from":"areas","use":"call"}
+
+# Refusals write nothing.
+$ locus rename base offset --json
+# exit 1
+{"kind":"diagnostic","code":"E-RENAME-SHADOW","span":{"line":24,"col":3}}
+
+$ locus rename base shapes --json
+# exit 1
+{"kind":"diagnostic","code":"E-RENAME-BROKEN"}
+{"kind":"diagnostic","code":"E-TYPE-MISMATCH"}
+{"kind":"diagnostic","code":"E-TYPE-MISMATCH"}
+{"kind":"diagnostic","code":"E-TYPE-OPERAND"}
+{"kind":"diagnostic","code":"E-TYPE-MISMATCH"}
+{"kind":"diagnostic","code":"E-TYPE-OPERAND"}
+
+$ locus rename base total --json
+# exit 1
+{"kind":"diagnostic","code":"E-RENAME-COLLISION"}
+
+$ locus rename base length --json
+# exit 1
+{"kind":"diagnostic","code":"E-RENAME-COLLISION"}
+
+$ locus rename Shape.other side --json
+# exit 1
+{"kind":"diagnostic","code":"E-RENAME-COLLISION"}
+
+$ locus rename Shape shape --json
+# exit 1
+{"kind":"diagnostic","code":"E-NAME-CASE"}
+
+$ locus rename map mapped --json
+# exit 1
+{"kind":"diagnostic","code":"E-RENAME-BUILTIN"}
+
+$ locus rename aera surface --json
+# exit 1
+{"kind":"diagnostic","code":"E-QUERY-UNKNOWN","fix":"did you mean `area`?"}
+
+$ locus rename area end --json
+# exit 1
+{"kind":"diagnostic","code":"E-RENAME-NAME"}
+
+# Renames that go through, each re-checked before it is written.
+$ locus rename area surface --json
+{"kind":"edit","use":"declaration"}
+{"kind":"edit","use":"declaration"}
+{"kind":"edit","use":"value"}
+{"kind":"edit","use":"call"}
+{"kind":"edit","use":"call"}
+{"kind":"mention","in":"comment"}
+{"kind":"mention","in":"text"}
+{"kind":"rename","edits":5,"written":true}
+
+# A field is renamed in every constructor of its type; the pattern variables named `side` are locals.
+$ locus rename Shape.side size --json
+{"kind":"edit","old":"side","new":"size","target_kind":"field","use":"declaration","span":{"line":4,"col":10}}
+{"kind":"edit","target_kind":"field","use":"declaration","span":{"line":5,"col":8}}
+{"kind":"edit","target_kind":"field","use":"field","span":{"line":29,"col":5}}
+{"kind":"rename","edits":3,"written":true}
+
+$ locus rename Square Tile --json
+{"kind":"edit","target_kind":"ctor","use":"declaration","span":{"line":4,"col":3}}
+{"kind":"edit","target_kind":"ctor","use":"pattern","span":{"line":16,"col":5}}
+{"kind":"edit","target_kind":"ctor","use":"call","span":{"line":33,"col":11}}
+{"kind":"edit","target_kind":"ctor","use":"call","span":{"line":33,"col":68}}
+{"kind":"rename","edits":4,"written":true}
+
+$ locus rename Shape Form --json
+{"kind":"edit","target_kind":"type","use":"declaration","span":{"line":3,"col":6}}
+{"kind":"edit","target_kind":"type","use":"declaration","span":{"line":6,"col":5}}
+{"kind":"edit","target_kind":"type","use":"type","span":{"line":11,"col":16}}
+{"kind":"edit","target_kind":"type","use":"type","span":{"line":21,"col":24}}
+{"kind":"edit","target_kind":"type","use":"type","span":{"line":27,"col":16}}
+{"kind":"rename","edits":5,"written":true}
+
+$ locus rename areas area_tests --json
+{"kind":"edit","target_kind":"test","use":"test_clause","span":{"line":13,"col":8}}
+{"kind":"edit","target_kind":"test","use":"declaration","span":{"line":32,"col":6}}
+{"kind":"edit","target_kind":"test","use":"declaration","span":{"line":35,"col":5}}
+{"kind":"rename","edits":3,"written":true}
+
+$ locus query callers Form.size --json
+{"kind":"ref","from":"side_of","use":"field","span":{"line":29,"col":5}}
+
+$ locus test --json
+{"kind":"test","test":"area_tests","status":"pass"}
+{"kind":"summary","passed":1,"failed":0}

@@ -59,6 +59,7 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
 | RT-1 structured runtime failures with call chain | Yes (code, args, stack) |
 | RT-3 `trace` in pure code | Yes |
 | TOOL-1 JSON diagnostics | `--json` flag; human text is the default for AoC work |
+| TOOL-3/4, STORE queries | `locus query`, `locus view`, `locus rename`, computed from source (see below) |
 
 ## Changed for v0 (decisions)
 
@@ -268,3 +269,46 @@ Two pattern tests went too, both justified by the checker: a record pattern (`fo
 needs no tag test, since a record type has one constructor; and the last arm of an exhaustive `match`
 needs none either, since every other constructor has an earlier arm that takes all its values. Day 4
 part 2 went from 34 ms to 28 ms, day 3 part 2 from 94 ms to 84 ms.
+
+## Structural queries and rename
+
+An LLM editing a large codebase finds "who calls this?" by text search, and misses or over-matches:
+`c` the field and `c` the loop variable look the same to grep. The draft spec answers with a
+content-addressed store of definitions with dependency edges (STORE-1..9) behind `locus query`,
+`locus view` (TOOL-3) and structural edits (TOOL-4). This first slice builds the queries and a checked
+rename without the store:
+
+- **References come from the checker's name resolution.** `check.go` already resolves every name the
+  way codegen does (local, capture, const, def, constructor, builtin) and knows each value's type, so it
+  records a reference wherever it resolves a top-level name: calls and values, constructors in
+  patterns and record literals, type annotations, and fields (`x.f` is resolved through `x`'s type, so
+  `Point.x` and `Cell.x` are different symbols). `index.go` adds field types in type declarations and
+  def `test` clauses. Recording is off for ordinary compiles. Reading the checker instead of the
+  bytecode matters: codegen fuses `x == Stop` into a tag test and `for ... in xs.pairs()` into loops,
+  so some names never reach a resolution call there.
+- **Computed on demand from source; no SQLite store yet.** Checking a puzzle file takes milliseconds,
+  and a store would need invalidation and a Git story (STORE-5..9) before it paid off. The index is the
+  same data the store would hold, so the store can be added behind the same commands later.
+- **One file is one program.** Locus has no imports, so commands take several files only so that one
+  call can cover a directory; references never cross files. When `use` arrives, the index becomes
+  per-program instead of per-file.
+- **The program must compile.** A broken program's references may be missing (an undefined name
+  resolves to nothing), so an answer from it could be quietly incomplete. Diagnostics come back instead.
+- **A name, not a declaration, is the unit.** `rename hop step` renames everything spelled `hop` at top
+  level: a record's type and constructor (which must share a name) together, and a def and test of the
+  same name together. Fields are named `Type.field`, since many types share field names.
+- **Rename proves itself.** It applies the edits, re-checks the result, and compares every reference in
+  the new program with the old one (positions shifted by the edits, the renamed symbol mapped to its new
+  name). Any difference means a local captured the new name or the new name captured a local, and the
+  rename is refused (`E-RENAME-SHADOW`) without writing. Up-front checks give clearer errors for the
+  common cases: case rules, a name already declared, and a builtin the new name would hide (refused even
+  when nothing calls the builtin yet, since the next edit might).
+- **Comments and text are reported, not rewritten.** They are not resolved names: rewriting `area` in
+  `"The area of s."` would be a guess. Rename lists each whole-word mention (as `mention` objects) so the
+  author can decide. A test that compares `show(x)` with a text literal can fail after renaming a type,
+  constructor or field for the same reason; its mention is in that list.
+- **Conformance tests drive the commands through the CLI**: `tests/conformance/tools/X.expect` scripts
+  run commands against a scratch copy of `X.loc` and compare JSON output by subset (expected fields
+  only), so messages and timings stay out of the contract. A Go test renames every symbol in every
+  conformance program (and every AoC day with `LOCUS_EXTRA`), runs its tests, renames it back and
+  requires the original bytes.

@@ -1,0 +1,54 @@
+namespace tools_queries
+
+// A move along a track.
+type Move = union
+  Step(by: Int)
+  Jump(by: Int, label: Text)
+  Stay
+end Move
+
+type Walker = record
+  at: Int
+  step: Int
+end Walker
+
+const start = 3
+
+// One place forward. `step` is also a field of Walker and a local in walk; neither is a reference.
+def step(x: Int) -> Int
+  requires x >= 0
+  ensures result == x + 1
+  why "Moves one place."
+  test step_counts
+body
+  x + 1
+end step
+
+def advance(w: Walker, m: Move) -> Walker
+body
+  match m
+    Step(by) -> w with { at: w.at + by * w.step }
+    Jump(by, _) -> w with { at: step(w.at) + by }
+    Stay -> w
+  end match
+end advance
+
+def walk(moves: List[Move]) -> Int
+body
+  let step = 2
+  moves.fold(Walker { at: start, step: step }, advance).at
+end walk
+
+def shout(n: Int) -> Unit
+  effects [console]
+body
+  print(step(n))
+end shout
+
+test step_counts
+  step(1) == 2 and [1, 2].map(step) == [2, 3]
+end step_counts
+
+test walks
+  walk([Step(1), Jump(2, "j"), Stay]) == 8
+end walks

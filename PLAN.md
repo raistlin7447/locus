@@ -16,6 +16,9 @@
 - Fixes for other languages' habits and `LOCUS_LOG` (2026-12-07): diagnostics give the Locus spelling
   for `len`, `append`, `&&`, `x => x`, `f"..."` and similar; the AoC repo logs every mistake made
   while writing a day and summarizes them in `DRAFTS.md`.
+- Structural queries and a checked rename (2026-12-07): `locus query callers|deps|dependents|
+  effects-of`, `locus view` and `locus rename`, from the checker's resolved names. See DESIGN.md
+  "Structural queries and rename".
 
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
@@ -27,8 +30,9 @@
     they cost one pointer comparison and still guard `locus run` and checker bugs.
 - Text interpolation, if puzzles make `++ str(x)` painful.
 - Review `DRAFTS.md` after each day: a code that recurs means a missing hint or a language trap.
-- Structural queries and edits (the spec's STORE and TOOL-3/4: `locus query callers|deps`, `locus view`,
-  a checked `rename`), so tools answer "who calls this?" from resolved names rather than text search.
+- Structural queries and edits, later steps: more checked edits (`replace_def`, moving a def,
+  changing a signature with its callers), the persistent store (STORE) once programs span files or
+  re-checking gets slow, and queries across files once `use` exists.
 - Possible: a Rust implementation in `impl/rust/`, compared on the conformance suite.
 
 ## Friction log

@@ -1,0 +1,35 @@
+namespace tools_rename
+
+type Shape = union
+  Square(side: Int)
+  Rect(side: Int, other: Int)
+end Shape
+
+const base = 10
+
+// Area of a shape. Rename reports this comment's `area`, but leaves it alone.
+def area(s: Shape) -> Int
+  why "The area of s."
+  test areas
+body
+  match s
+    Square(side) -> side * side
+    Rect(side, other) -> side * other
+  end match
+end area
+
+def total(shapes: List[Shape]) -> Int
+body
+  let offset = 1
+  base + shapes.map(area).sum() - offset
+end total
+
+def side_of(s: Shape) -> Int
+body
+  s.side
+end side_of
+
+test areas
+  area(Square(3)) == 9 and area(Rect(2, 5)) == 10 and total([Square(2), Rect(1, 3)]) == 16
+    and side_of(Rect(4, 1)) == 4
+end areas

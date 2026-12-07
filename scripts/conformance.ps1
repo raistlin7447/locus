@@ -7,8 +7,9 @@
 # `// flags: --release`. tests\conformance\fail\*.loc begin with `// expect: E-CODE`, optionally followed
 # by a `// flags: ...` line and `// fix: text` lines; that code must appear in `locus test --json` output
 # (as a compile diagnostic or a test's runtime error), with exit code 1, and each `// fix:` text must be
-# part of some diagnostic's `fix`. -Extra directories are searched recursively and every .loc file there
-# must pass `locus test`.
+# part of some diagnostic's `fix`. tests\conformance\tools\X.expect scripts commands (query, view, rename,
+# test...) against a scratch copy of X.loc; see the format at the top of tools\queries.expect. -Extra
+# directories are searched recursively and every .loc file there must pass `locus test`.
 param(
     [string]$Locus = (Join-Path $PSScriptRoot '..\bin\go\locus.exe'),
     [string[]]$Extra = @()
@@ -74,6 +75,82 @@ foreach ($f in Get-ChildItem (Join-Path $suite 'fail') -Filter *.loc) {
         if (-not ($gotFixes | Where-Object { $_.Contains($fx) })) {
             $failures.Add("$($f.Name): no fix contains '$fx'; fixes: [$($gotFixes -join ' | ')]")
         }
+    }
+}
+
+# A JSON object matches when it has every field of the expected one with an equal value (recursively);
+# arrays must have the same length, and anything else must be equal.
+function Test-Subset($want, $got) {
+    if ($want -is [System.Management.Automation.PSCustomObject]) {
+        if ($got -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+        foreach ($p in $want.PSObject.Properties) {
+            $g = $got.PSObject.Properties[$p.Name]
+            if ($null -eq $g -or -not (Test-Subset $p.Value $g.Value)) { return $false }
+        }
+        return $true
+    }
+    if ($want -is [array]) {
+        $ga = @($got)
+        if ($ga.Count -ne $want.Count) { return $false }
+        for ($i = 0; $i -lt $want.Count; $i++) {
+            if (-not (Test-Subset $want[$i] $ga[$i])) { return $false }
+        }
+        return $true
+    }
+    return "$want" -ceq "$got"
+}
+
+# Why a step's output differs from what it expects, or $null when it matches.
+function Compare-Step($step, [string[]]$out, [int]$exit) {
+    if ($exit -ne $step.exit) { return "exit $exit, want $($step.exit)" }
+    $want = $step.want
+    if ($out.Count -ne $want.Count) { return "$($out.Count) output lines, want $($want.Count): $($out -join ' | ')" }
+    for ($i = 0; $i -lt $want.Count; $i++) {
+        $w, $g = $want[$i], $out[$i]
+        if ($w.StartsWith('{')) {
+            try { $gj = $g | ConvertFrom-Json } catch { return "line $($i + 1) is not JSON: $g" }
+            if (-not (Test-Subset ($w | ConvertFrom-Json) $gj)) { return "line $($i + 1): got $g, want $w" }
+        } elseif ($g.TrimEnd() -cne $w.TrimEnd()) {
+            return "line $($i + 1): got '$g', want '$w'"
+        }
+    }
+    return $null
+}
+
+foreach ($exp in Get-ChildItem (Join-Path $suite 'tools') -Filter *.expect) {
+    $count++
+    $loc = [IO.Path]::ChangeExtension($exp.FullName, '.loc')
+    $name = Split-Path $loc -Leaf
+    $steps = New-Object System.Collections.Generic.List[object]
+    $cur = $null
+    foreach ($line in Get-Content $exp.FullName) {
+        if ($line -match '^\$ locus (.*)$') {
+            $want = New-Object System.Collections.Generic.List[string]
+            $cur = @{ args = @(-split $Matches[1]); exit = 0; want = $want }
+            $steps.Add($cur)
+        } elseif ($cur -and $cur.want.Count -eq 0 -and $line -match '^# exit (\d+)$') {
+            $cur.exit = [int]$Matches[1]
+        } elseif ($cur -and $line.Trim() -ne '' -and -not $line.StartsWith('#')) {
+            $cur.want.Add($line)
+        }
+    }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("locus-tools-" + [guid]::NewGuid())
+    New-Item -ItemType Directory $tmp | Out-Null
+    Copy-Item $loc $tmp
+    Push-Location $tmp
+    try {
+        foreach ($s in $steps) {
+            $out = @(& $Locus @($s.args) $name 2>$null | Where-Object { $_.Trim() -ne '' })
+            $why = Compare-Step $s $out $LASTEXITCODE
+            if ($why) {
+                $failures.Add("$($exp.Name): locus $($s.args -join ' '): $why")
+                break
+            }
+        }
+    }
+    finally {
+        Pop-Location
+        Remove-Item -Recurse -Force $tmp
     }
 }
 

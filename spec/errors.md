@@ -48,6 +48,19 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | E-RECORD-SYNTAX | Braces used with a union constructor |
 | E-LOOP-OUTSIDE | `break` or `continue` outside a loop |
 
+## Tools (`query`, `view`, `rename`)
+Every code here except E-RENAME-INTERNAL has a case in `tests/conformance/tools/`.
+
+| Code | Meaning |
+| --- | --- |
+| E-QUERY-UNKNOWN | No file declares the name (a field is written `Type.field`); the fix names the nearest one |
+| E-RENAME-NAME | The new name is not an identifier, is a keyword, or equals the old one |
+| E-RENAME-COLLISION | The new name is already declared (or is a field of the type), or is a builtin it would hide |
+| E-RENAME-SHADOW | After renaming, a name would resolve differently: a local captures it, or it captures a local |
+| E-RENAME-BROKEN | The renamed program does not compile; its diagnostics follow |
+| E-RENAME-BUILTIN | Builtins cannot be renamed |
+| E-RENAME-INTERNAL | The index disagrees with the source; a toolchain bug |
+
 ## Runtime
 | Code | Meaning |
 | --- | --- |

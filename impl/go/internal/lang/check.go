@@ -15,6 +15,7 @@ import (
 type checker struct {
 	c       *compiler
 	owner   string
+	from    Sym // the definition being checked, for the references it records
 	fn      *tfn
 	tenv    map[string]*Ty // the def's type parameters, rigid
 	pending []func(final bool) bool
@@ -53,6 +54,7 @@ func (c *compiler) checkProgram() {
 	}
 	for _, t := range c.mod.Tests {
 		k := c.newChecker(t.Name, tyBool)
+		k.from = Sym{SymTest, t.Name}
 		k.fn.tryFree = true
 		k.push()
 		bt := k.block(t.Body, true)
@@ -82,7 +84,9 @@ func (c *compiler) constType(name string) *Ty {
 	c.constBusy[name] = true
 	t := newVar()
 	k := c.newChecker(name, t)
+	k.from = Sym{SymConst, name}
 	if decl.Type != nil {
+		k.typeRefs(decl.Type)
 		k.expect(decl.Pos, c.tyOf(decl.Type, nil, &k.owner), t, "constant `"+name+"`")
 	}
 	k.expect(decl.X.P(), k.expr(decl.X), t, "constant `"+name+"`")
@@ -118,9 +122,12 @@ func (c *compiler) checkDef(d *Def) {
 	params, ret := c.defSig(d, tenv, &owner)
 	k := c.newChecker(d.Name, ret)
 	k.tenv = tenv
+	k.from = Sym{SymDef, d.Name}
 	for i, p := range d.Params {
+		k.typeRefs(p.Type)
 		k.declare(p.Name, params[i])
 	}
+	k.typeRefs(d.Ret)
 	for _, r := range d.Requires {
 		k.expect(r.P(), k.expr(r), tyBool, "a `requires` clause")
 	}
@@ -256,6 +263,7 @@ func (k *checker) block(b *Block, want bool) *Ty {
 		case *LetStmt:
 			xt := k.expr(s.X)
 			if s.Type != nil {
+				k.typeRefs(s.Type)
 				at := k.c.tyOf(s.Type, k.tenv, &k.owner)
 				k.expect(s.X.P(), xt, at, "the value of this `let`")
 				xt = at
@@ -299,6 +307,7 @@ func (k *checker) pattern(p Pattern, t *Ty) {
 		if ci == nil {
 			return
 		}
+		k.ref(Sym{SymCtor, p.Name}, p.Pos, UsePattern)
 		res, fields := k.c.ctorType(ci)
 		k.expect(p.Pos, t, res, "pattern `"+p.Name+"`")
 		if len(p.Args) == len(fields) {
@@ -347,11 +356,13 @@ func (k *checker) infer(e Expr, want bool) *Ty {
 			}
 			return newVar()
 		}
+		k.ref(Sym{SymCtor, e.Type}, e.Pos, UseRecord)
 		res, fields := k.c.ctorType(ci)
 		for _, f := range e.Fields {
 			ft := k.expr(f.X)
 			for i, n := range ci.Fields {
 				if n == f.Name && i < len(fields) {
+					k.ref(fieldSym(e.Type, f.Name), f.Pos, UseFieldInit)
 					k.expect(f.X.P(), ft, fields[i], "field `"+f.Name+"` of "+e.Type)
 				}
 			}
@@ -362,7 +373,7 @@ func (k *checker) infer(e Expr, want bool) *Ty {
 	case *Field:
 		xt := k.expr(e.X)
 		r := newVar()
-		k.whenKnown(xt, func(t *Ty) { k.field(e.Pos, t, e.Name, r) })
+		k.whenKnown(xt, func(t *Ty) { k.field(e.Pos, t, e.Name, r, UseField) })
 		return r
 	case *Index:
 		ct, it := k.expr(e.X), k.expr(e.Idx)
@@ -453,7 +464,7 @@ func (k *checker) infer(e Expr, want bool) *Ty {
 		xt := k.expr(e.X)
 		for _, f := range e.Fields {
 			ft := k.expr(f.X)
-			k.whenKnown(xt, func(t *Ty) { k.field(f.Pos, t, f.Name, ft) })
+			k.whenKnown(xt, func(t *Ty) { k.field(f.Pos, t, f.Name, ft, UseFieldInit) })
 		}
 		return xt
 	case *Try:
@@ -496,13 +507,14 @@ func (k *checker) branch(b *Block, want bool, r *Ty) {
 	}
 }
 
-// field unifies r with the type of field name of a value of type t.
-func (k *checker) field(pos Pos, t *Ty, name string, r *Ty) {
+// field unifies r with the type of field name of a value of type t; use says how the field is named.
+func (k *checker) field(pos Pos, t *Ty, name string, r *Ty, use string) {
 	ft, consistent := k.c.fieldOf(t, name)
 	if ft == nil {
 		k.err(pos, "E-TYPE-FIELD", fieldHint(name), "%s has no field `%s`", t, name)
 		return
 	}
+	k.ref(fieldSym(t.name, name), pos, use)
 	if !consistent {
 		k.err(pos, "E-TYPE-FIELD", "", "the constructors of %s give field `%s` different types", t.name, name)
 	}
@@ -538,13 +550,16 @@ func (k *checker) ident(e *Ident) *Ty {
 		return t
 	}
 	if _, ok := k.c.prog.GlobalIdx[name]; ok {
+		k.ref(Sym{SymConst, name}, e.Pos, UseValue)
 		return k.c.constType(name)
 	}
 	if _, ok := k.c.prog.Defs[name]; ok {
+		k.ref(Sym{SymDef, name}, e.Pos, UseValue)
 		params, ret := k.c.instDef(k.c.defs[name])
 		return fnTy(params, ret)
 	}
 	if ci := k.c.prog.Ctors[name]; ci != nil {
+		k.ref(Sym{SymCtor, name}, e.Pos, UseValue)
 		if len(ci.Fields) == 0 {
 			t, _ := k.c.ctorType(ci)
 			return t
@@ -552,6 +567,7 @@ func (k *checker) ident(e *Ident) *Ty {
 		return newVar()
 	}
 	if bi, ok := builtinIndex[name]; ok && !strings.HasPrefix(name, "__") {
+		k.ref(Sym{SymBuiltin, name}, e.Pos, UseValue)
 		return k.builtinValue(e.Pos, builtinList[bi])
 	}
 	return newVar()
@@ -578,6 +594,7 @@ func (k *checker) call(e *Call) *Ty {
 		}
 	}
 	if _, ok := k.c.prog.Defs[name]; ok {
+		k.ref(Sym{SymDef, name}, id.Pos, UseCall)
 		d := k.c.defs[name]
 		params, ret := k.c.instDef(d)
 		args := k.args(e.Args)
@@ -589,6 +606,7 @@ func (k *checker) call(e *Call) *Ty {
 		return ret
 	}
 	if ci := k.c.prog.Ctors[name]; ci != nil {
+		k.ref(Sym{SymCtor, name}, id.Pos, UseCall)
 		res, fields := k.c.ctorType(ci)
 		args := k.args(e.Args)
 		if len(args) == len(fields) {
@@ -604,6 +622,7 @@ func (k *checker) call(e *Call) *Ty {
 	}
 	args := k.args(e.Args)
 	if bi, ok := builtinIndex[name]; ok && !strings.HasPrefix(name, "__") {
+		k.ref(Sym{SymBuiltin, name}, id.Pos, UseCall)
 		b := builtinList[bi]
 		r := newVar()
 		if len(args) >= b.Min && len(args) <= b.Max {
@@ -767,6 +786,7 @@ func (k *checker) lambda(e *Lambda) *Ty {
 	for _, p := range e.Params {
 		t := newVar()
 		if p.Type != nil {
+			k.typeRefs(p.Type)
 			t = k.c.tyOf(p.Type, k.tenv, &k.owner)
 		}
 		k.declare(p.Name, t)

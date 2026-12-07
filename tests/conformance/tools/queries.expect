@@ -1,0 +1,74 @@
+# Each `$ locus ...` line runs against a scratch copy of queries.loc (its name is appended). The lines
+# after it are the expected stdout: a JSON line matches an object with at least those fields and values;
+# other lines match exactly. `# exit N` after the command sets the expected exit code (default 0).
+
+# Callers come from resolved names: the local `step` in walk and the field Walker.step are not calls.
+$ locus query callers step --json
+{"kind":"ref","file":"queries.loc","name":"step","target_kind":"def","from":"advance","from_kind":"def","use":"call","span":{"line":31,"col":33}}
+{"kind":"ref","file":"queries.loc","name":"step","target_kind":"def","from":"shout","from_kind":"def","use":"call","span":{"line":45,"col":9}}
+{"kind":"ref","file":"queries.loc","name":"step","target_kind":"def","from":"step_counts","from_kind":"test","use":"call","span":{"line":49,"col":3}}
+{"kind":"ref","file":"queries.loc","name":"step","target_kind":"def","from":"step_counts","from_kind":"test","use":"value","span":{"line":49,"col":31}}
+
+$ locus query callers Walker.step --json
+{"kind":"ref","name":"Walker.step","target_kind":"field","from":"advance","use":"field","span":{"line":30,"col":44}}
+{"kind":"ref","name":"Walker.step","target_kind":"field","from":"walk","use":"field_init","span":{"line":39,"col":34}}
+
+# A record's name is both its type and its constructor.
+$ locus query callers Walker --json
+{"kind":"ref","target_kind":"type","from":"advance","use":"type","span":{"line":27,"col":16}}
+{"kind":"ref","target_kind":"type","from":"advance","use":"type","span":{"line":27,"col":36}}
+{"kind":"ref","target_kind":"ctor","from":"walk","use":"record","span":{"line":39,"col":14}}
+
+$ locus query callers Step --json
+{"kind":"ref","target_kind":"ctor","from":"advance","use":"pattern","span":{"line":30,"col":5}}
+{"kind":"ref","target_kind":"ctor","from":"walks","from_kind":"test","use":"call","span":{"line":53,"col":9}}
+
+$ locus query callers print --json
+{"kind":"ref","name":"print","target_kind":"builtin","from":"shout","use":"call","span":{"line":45,"col":3}}
+
+$ locus query callers step_counts --json
+{"kind":"ref","target_kind":"test","from":"step","use":"test_clause","span":{"line":22,"col":8}}
+
+# Direct dependencies in order of first use, with the number of uses.
+$ locus query deps walk --json
+{"kind":"dep","name":"walk","from_kind":"def","target":"Move","target_kind":"type","uses":1,"span":{"line":36,"col":22}}
+{"kind":"dep","target":"fold","target_kind":"builtin","uses":1}
+{"kind":"dep","target":"Walker","target_kind":"ctor","uses":1}
+{"kind":"dep","target":"Walker.at","target_kind":"field","uses":2}
+{"kind":"dep","target":"start","target_kind":"const","uses":1}
+{"kind":"dep","target":"Walker.step","target_kind":"field","uses":1}
+{"kind":"dep","target":"advance","target_kind":"def","uses":1,"span":{"line":39,"col":48}}
+
+# Everything that reaches step, nearest first; walk only through advance, used as a value.
+$ locus query dependents step --json
+{"kind":"dependent","name":"step","from":"advance","from_kind":"def","depth":1,"span":{"line":27,"col":1}}
+{"kind":"dependent","from":"shout","depth":1}
+{"kind":"dependent","from":"step_counts","from_kind":"test","depth":1}
+{"kind":"dependent","from":"walk","depth":2}
+{"kind":"dependent","from":"walks","depth":3}
+
+$ locus query effects-of shout --json
+{"kind":"effect","name":"shout","effect":"console","via":["print"]}
+
+$ locus query effects-of walk --json
+
+$ locus view walk --json
+{"kind":"view","name":"walk","def_kind":"def","span":{"line":36,"col":1},"used_by":["test walks"],"source":"def walk(moves: List[Move]) -> Int\nbody\n  let step = 2\n  moves.fold(Walker { at: start, step: step }, advance).at\nend walk"}
+{"kind":"context","name":"walk","target":"Move","target_kind":"type","source":"// A move along a track.\ntype Move = union\n  Step(by: Int)\n  Jump(by: Int, label: Text)\n  Stay\nend Move"}
+{"kind":"context","target":"fold","target_kind":"builtin"}
+{"kind":"context","target":"Walker","target_kind":"type","source":"type Walker = record\n  at: Int\n  step: Int\nend Walker"}
+{"kind":"context","target":"start","target_kind":"const","source":"const start = 3"}
+{"kind":"context","target":"advance","target_kind":"def","source":"def advance(w: Walker, m: Move) -> Walker"}
+
+$ locus view step --json
+{"kind":"view","name":"step","used_by":["def advance","def shout","test step_counts"]}
+{"kind":"context","target":"step_counts","target_kind":"test","source":"test step_counts\n  step(1) == 2 and [1, 2].map(step) == [2, 3]\nend step_counts"}
+
+# A field is named with its type.
+$ locus query callers by --json
+# exit 1
+{"kind":"diagnostic","code":"E-QUERY-UNKNOWN","fix":"a field is named with its type: `Move.by`"}
+
+$ locus query deps nowhere --json
+# exit 1
+{"kind":"diagnostic","code":"E-QUERY-UNKNOWN"}

@@ -11,13 +11,16 @@ Every Locus implementation (`impl/<name>/`) builds a `locus` binary with this in
 | `locus run <file> [input]` | Runs `main()` if defined. Otherwise calls `part1(input)` and `part2(input)` (whichever exist) with the input file's text and prints `part1: <answer>`. Input defaults to `<name>_input.txt` beside the source |
 | `locus test <file>...` | Runs every `test` block |
 | `locus check <file>...` | Compiles only |
+| `locus query <kind> <name> <file>...` | `callers`, `deps`, `dependents` or `effects-of` of a name (below) |
+| `locus view <name> <file>...` | A definition and the signatures of what it uses (below) |
+| `locus rename <old> <new> <file>...` | Renames a definition and its references, if the result compiles (below) |
 | `locus new <day> [dir]` | Creates `dir/dayNN/dayNN.loc` from a template |
 | `locus version` | Prints `locus <semver> (<implementation>)` |
 | `locus disasm`, `locus builtins` | Implementation-specific debugging aids (optional) |
 
 Flags may appear anywhere after the command: `--json`, `--release` (skip contracts, `trace`, and the
 runtime type checks other than those on `Int`, `Float`, `Bool` and `Text` parameters, results and
-fields, which the compiler relies on), `--part N`.
+fields, which the compiler relies on), `--part N`, `--dry-run` (`rename` only).
 
 ## Exit codes
 
@@ -43,9 +46,64 @@ One JSON object per line on stdout. Every object has a `kind`.
   first. `fail` means the test's value was `false`. When the test ended in `a == b`, `detail` shows
   both sides.
 - `ms` is the wall-clock time of that part or test, with at least microsecond resolution.
-- `diagnostic` spans are 1-based. `fix` is optional. When the code looks like another language's
-  spelling (`len(xs)`, `&&`, `x => x`, `f"..."`, `xs.length` for a function), `fix` gives the Locus one;
-  conformance `fail/` files can require a `fix` with `// fix: text` lines.
+- `diagnostic` spans are 1-based, and absent when a diagnostic has no position. `fix` is optional.
+  When the code looks like another language's spelling (`len(xs)`, `&&`, `x => x`, `f"..."`,
+  `xs.length` for a function), `fix` gives the Locus one; conformance `fail/` files can require a `fix`
+  with `// fix: text` lines.
+
+## Queries, view and rename
+
+These commands read the checker's resolved names, never text, so a local variable, parameter, pattern
+binding or record field that shares a definition's name is not a reference to it. Every file must
+compile (otherwise the diagnostics are printed and the exit code is 1). Each file is its own program;
+with several files, each answers on its own.
+
+A `<name>` is a def, const, type, constructor, test, builtin function, or a field written `Type.field`
+(a union's field covers every constructor that has it). A record's name is both its type and its
+constructor. A name that no file declares is `E-QUERY-UNKNOWN`, with the nearest name as the `fix`.
+
+| Kind | One object per | `kind`, then fields besides `file` |
+| --- | --- | --- |
+| `callers` | reference to `name` | `ref`: `name`, `target_kind`, `from`, `from_kind`, `use`, `span` |
+| `deps` | thing `name` uses directly, by first use | `dep`: `name`, `from_kind`, `target`, `target_kind`, `uses`, `span` |
+| `dependents` | definition that reaches `name`, nearest first | `dependent`: `name`, `from`, `from_kind`, `depth`, `span` |
+| `effects-of` | effect a def declares or a builtin needs | `effect`: `name`, `from_kind`, `effect`, `via` |
+
+Kinds (`target_kind`, `from_kind`) are `def`, `const`, `type`, `ctor`, `field`, `test` and `builtin`;
+references come from defs, consts, types and tests. `use` is `call`, `value` (a def, constructor or
+const used as a value), `type` (an annotation), `pattern`, `record` (`T { ... }`), `field` (`x.f`),
+`field_init` (`T { f: ... }`, `with { f: ... }`) or `test_clause` (a def's `test` clause). For `deps`
+and `dependents`, a constructor or field counts as its type. A `deps` span is the first use, a
+`dependents` span the dependent's declaration, and `via` lists the direct callees that need the effect.
+A pure definition prints no `effect`.
+
+`locus view <name>` prints `{"kind":"view", "name", "def_kind", "span", "source", "used_by"}`: `source`
+is the declaration's text with the `//` comment lines just above it, and `used_by` lists what references
+it (`"def part1"`). Then one `{"kind":"context", "target", "target_kind", "source"}` per thing it uses,
+in order of first use: a def's header (comment, signature, effects, contracts, `why`, tests), a type's
+or test's whole declaration, a constant's declaration (`const name: Type = ...` past three lines), or a
+builtin's signatures (plus `effect`).
+
+`locus rename <old> <new>` rewrites every declaration site (the name and its `end` label) and every
+resolved reference of `old`; for a field, `old` is `Type.field` and `new` the new field name. It writes
+nothing unless the renamed program compiles and every reference resolves to the same definition as
+before. It refuses a `new` that is not a name (`E-RENAME-NAME`), breaks the case rules
+(`E-NAME-CASE`), is already declared or built in (`E-RENAME-COLLISION`), would be captured by a local
+or capture one (`E-RENAME-SHADOW`), or does not compile (`E-RENAME-BROKEN`, then the diagnostics).
+Builtins cannot be renamed (`E-RENAME-BUILTIN`). With `--json`, one object per edit, then mentions,
+then a summary:
+
+```
+{"kind":"edit","file":"f.loc","span":{"line":11,"col":5},"old":"area","new":"surface","target_kind":"def",
+ "use":"declaration"}
+{"kind":"mention","file":"f.loc","span":{"line":10,"col":52},"in":"comment","text":"// Area of a shape ..."}
+{"kind":"rename","old":"area","new":"surface","files":["f.loc"],"edits":5,"written":true}
+```
+
+A `mention` is the old name, as a whole word, in a comment or text literal (`why` included): rename
+leaves those alone and reports them. `--dry-run` prints the same objects (JSON even without `--json`)
+with `"written":false` and writes nothing. Without either flag, rename prints a summary line and the
+mentions.
 
 ## Event log (`LOCUS_LOG`)
 

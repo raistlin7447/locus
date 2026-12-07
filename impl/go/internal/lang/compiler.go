@@ -77,11 +77,20 @@ type compiler struct {
 	constDecl map[string]*ConstDecl // the declaration each constant name refers to
 	tdecls    map[string]*TypeDecl  // types by name, Option, Result and Pair included
 	ctorDecls map[string][]Param    // each constructor's declared fields
+	// Resolved references, recorded by check.go for the query tools when wantRefs is set (index.go).
+	wantRefs bool
+	refs     []Ref
 }
 
 // Compile checks and compiles a module. It returns every diagnostic it finds.
 func Compile(mod *Module) (*Program, []*Diag) {
-	c := &compiler{mod: mod, defs: map[string]*Def{}, nullary: map[int]Value{},
+	c := compile(mod, false)
+	return c.prog, c.diags
+}
+
+// compile checks and compiles a module; with wantRefs it also records the resolved references.
+func compile(mod *Module, wantRefs bool) *compiler {
+	c := &compiler{mod: mod, defs: map[string]*Def{}, nullary: map[int]Value{}, wantRefs: wantRefs,
 		prog: &Program{
 			File: mod.File, Defs: map[string]int{}, Ctors: map[string]*CtorInfo{}, Types: map[string]*CtorInfo{},
 			Unions: map[string][]string{}, GlobalIdx: map[string]int{},
@@ -93,6 +102,7 @@ func Compile(mod *Module) (*Program, []*Diag) {
 	c.registerFieldPos()
 	c.registerDefs()
 	c.checkProgram()
+	c.declRefs()
 	for _, d := range mod.Defs {
 		if idx, ok := c.prog.Defs[d.Name]; ok && c.prog.Protos[idx].Def == d {
 			c.compileDef(d)
@@ -116,7 +126,7 @@ func Compile(mod *Module) (*Program, []*Diag) {
 		a, b := c.diags[i].Pos, c.diags[j].Pos
 		return a.Line < b.Line || a.Line == b.Line && a.Col < b.Col
 	})
-	return c.prog, c.diags
+	return c
 }
 
 // registerFieldPos numbers every field name and tabulates where each constructor keeps it.

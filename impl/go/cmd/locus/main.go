@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"locus/internal/lang"
+	"locus/internal/tools"
 )
 
 const version = "0.1.0"
@@ -22,6 +23,13 @@ usage:
   locus run <file.loc> [input-file]   run main(), or part1(input) and part2(input)
   locus test <file.loc>...            run the files' test blocks
   locus check <file.loc>...           compile only and report diagnostics
+  locus query <kind> <name> <file.loc>...
+                                      callers | deps | dependents | effects-of of a def, const, type,
+                                      constructor, test, field (Type.field) or builtin
+  locus view <name> <file.loc>...     a definition with the signatures of everything it uses
+  locus rename <old> <new> <file.loc>...
+                                      rename a def, const, type, constructor, test or field (Type.field)
+                                      everywhere it is referenced, if the result still compiles
   locus disasm <file.loc>             print the compiled bytecode
   locus new <day> [dir]               create dir/dayNN/dayNN.loc from the template (dir defaults to .)
   locus builtins                      list standard library functions
@@ -31,6 +39,7 @@ flags (anywhere after the command):
   --json      machine-readable output, one JSON object per line
   --release   skip contracts, runtime type checks and trace output
   --part N    run only part N
+  --dry-run   rename: print the edits as JSON and write nothing
 
 For run, the input defaults to <name>_input.txt next to the source file.`
 
@@ -38,6 +47,7 @@ type opts struct {
 	json    bool
 	release bool
 	part    int
+	dryRun  bool
 }
 
 func main() {
@@ -95,6 +105,8 @@ func main() {
 		for _, p := range prog.Protos {
 			fmt.Println(p.Disasm(prog))
 		}
+	case "query", "view", "rename":
+		code = toolCommand(cmd, args, o)
 	case "new":
 		code = newDay(args)
 	case "builtins":
@@ -154,6 +166,8 @@ func parseArgs(raw []string) (opts, []string, error) {
 			o.json = true
 		case a == "--release" || a == "-release":
 			o.release = true
+		case a == "--dry-run" || a == "-dry-run":
+			o.dryRun = true
 		case a == "--part" || a == "-part":
 			if i+1 >= len(raw) {
 				return o, nil, fmt.Errorf("--part needs 1 or 2")
@@ -358,6 +372,36 @@ func testFile(file string, o opts) int {
 		return 1
 	}
 	return 0
+}
+
+// toolCommand runs query, view and rename (internal/tools).
+func toolCommand(cmd string, args []string, o opts) int {
+	env := &tools.Env{Out: os.Stdout, Err: os.Stderr, Opts: tools.Opts{JSON: o.json, DryRun: o.dryRun}}
+	switch cmd {
+	case "query":
+		kinds := strings.Join(tools.QueryKinds, "|")
+		if len(args) < 3 {
+			fmt.Fprintf(os.Stderr, "usage: locus query <%s> <name> <file.loc>...\n", kinds)
+			return 2
+		}
+		if !strings.Contains("|"+kinds+"|", "|"+args[0]+"|") {
+			fmt.Fprintf(os.Stderr, "unknown query %q; the kinds are %s\n", args[0], kinds)
+			return 2
+		}
+		return tools.Query(env, args[0], args[1], args[2:])
+	case "view":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: locus view <name> <file.loc>...")
+			return 2
+		}
+		return tools.View(env, args[0], args[1:])
+	default:
+		if len(args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: locus rename <old> <new> <file.loc>... [--dry-run]")
+			return 2
+		}
+		return tools.Rename(env, args[0], args[1], args[2:])
+	}
 }
 
 const dayTemplate = `namespace day%[1]s
