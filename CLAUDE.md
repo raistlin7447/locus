@@ -42,9 +42,7 @@ Both must pass before a commit.
 
 ## Licensing
 
-The toolchain (`impl/`, `scripts/`) is AGPL-3.0-or-later with the Locus Program Exception
-(`LICENSE-EXCEPTION`). `spec/` is CC BY 4.0. `tests/conformance/` is MIT. New files take the license
-of the directory they are in. Do not copy code from projects with incompatible licenses.
+The whole repo is MIT. Do not copy code from projects with incompatible licenses.
 
 ## Conventions
 

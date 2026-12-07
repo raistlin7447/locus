@@ -8,5 +8,4 @@
 - Flags are accepted anywhere after the command (`locus run f.loc --part 2`).
 - `locus new` creates `dayNN/dayNN.loc`; `run` reads `dayNN_input.txt` beside the source.
 - The lexer ignores a leading UTF-8 byte-order mark.
-- Licensed: toolchain AGPL-3.0-or-later with the Locus Program Exception (programs written in Locus and
-  compiler output are not covered); `spec/` CC BY 4.0; `tests/conformance/` MIT.
+- Licensed under MIT.
