@@ -1,0 +1,6 @@
+// expect: E-TYPE-MISMATCH
+// fix: a Frac mixes with an Int, not a Float: use to_float(f)
+// An Int mixes with a Frac in `+ - * / %`, but a Float does not.
+test frac_plus_float
+  frac(1, 2) + 0.5 == frac(1)
+end frac_plus_float

@@ -15,7 +15,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `chars(t)` | `List[Text]` of code points |
 | `ints(t)` | every integer in the text, with `-` signs: `ints("x=-3,y=4") == [-3, 4]`; a `-` right after a digit separates: `ints("7-8") == [7, 8]` |
 | `to_int(t)` | `Int`, aborts if malformed; `parse_int(t)` gives `Option[Int]` |
-| `to_float(x)` | from Int or Text |
+| `to_float(x)` | from Int, Frac or Text |
 | `starts_with(t, p)`, `ends_with(t, s)`, `contains(t, sub)`, `is_digit(t)` | `Bool` |
 | `replace(t, old, new)`, `repeat(t, n)`, `slice(t, a, b)` | `Text` (slice counts code points; negative indexes count from the end) |
 | `index_of(t, sub)` | `Option[Int]` |
@@ -108,8 +108,23 @@ three steps reach.
 
 ## Math
 `abs`, `sign`, `pow(b, e)` (Int, overflow-checked), `gcd`, `lcm`, `isqrt`, `sqrt` (Float),
-`floor`, `ceil`, `round`, `trunc` (Float to Int), `to_float`. `to_base(n, b)` is n's digits in base
+`floor`, `ceil`, `round`, `trunc` (Float or Frac to Int), `to_float`. `to_base(n, b)` is n's digits in base
 b (2 to 36, lowercase letters past 9): `to_base(123, 8) == "173"`; `from_base(t, b)` is the reverse.
+
+## Fractions
+`Frac` is an exact rational, always reduced with a positive denominator. `+ - * / %` and comparisons
+take two Fracs or a Frac and an Int (`f * 2`, `1 / f`, `f == 0`), giving a Frac; Int `/` still floors, so
+an exact quotient is `frac(a, b)` or `frac(a) / b`. A Float does not mix: `to_float(f)`. A reduced part
+past Int aborts (overflow), as does dividing by zero. Fracs are map keys and work with `sort`, `min`,
+`max`, `sum`, `product`, `abs`, `sign`; a `Map[Text, Frac]` row is a linear equation to eliminate on.
+
+| Function | Result |
+| --- | --- |
+| `frac(n, d)`, `frac(n)` | `Frac`: `frac(6, -8) == frac(-3, 4)` |
+| `num(f)`, `den(f)` | `Int` numerator, positive denominator |
+| `floor(f)`, `ceil(f)`, `round(f)`, `trunc(f)` | `Int`; `round` takes halves away from zero |
+| `to_int(f)`, `is_int(f)` | the exact `Int` (aborts unless whole); whether it is whole |
+| `str(f)`, `show(f)` | `"3/4"` (whole: `"5"`); `"frac(3, 4)"` |
 
 ## Effects and debugging
 `print(x)` (`console`), `read_file(path)` → `Result[Text, Text]` (`io.fs.read`),

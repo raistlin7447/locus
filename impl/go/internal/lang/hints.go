@@ -64,6 +64,12 @@ var foreignNames = map[string]string{
 	"adjacent":        "use `neighbors(g, p)` (sides) or `neighbors8(g, p)` (with diagonals)",
 	"find_all":        "use `positions(g, x)` for a Grid, or `filter(xs, f)`",
 	"width":           "use `cols(g)` for a Grid",
+	"Fraction":        "use `frac(n, d)`, an exact fraction",
+	"Rational":        "use `frac(n, d)`, an exact fraction",
+	"fraction":        "use `frac(n, d)`, an exact fraction",
+	"numerator":       "use `num(f)`",
+	"denominator":     "use `den(f)`",
+	"is_integer":      "use `is_int(f)`",
 	"height":          "use `rows(g)` for a Grid",
 }
 

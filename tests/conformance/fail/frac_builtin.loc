@@ -1,0 +1,6 @@
+// expect: E-NAME-DUPLICATE
+// fix: `Frac` is built in: `frac(n, d)` is an exact fraction
+type Frac = record
+  top: Int
+  bottom: Int
+end Frac

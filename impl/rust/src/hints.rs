@@ -91,6 +91,12 @@ const FOREIGN_NAMES: &[(&str, &str)] = &[
     ("find_all", "use `positions(g, x)` for a Grid, or `filter(xs, f)`"),
     ("width", "use `cols(g)` for a Grid"),
     ("height", "use `rows(g)` for a Grid"),
+    ("Fraction", "use `frac(n, d)`, an exact fraction"),
+    ("Rational", "use `frac(n, d)`, an exact fraction"),
+    ("fraction", "use `frac(n, d)`, an exact fraction"),
+    ("numerator", "use `num(f)`"),
+    ("denominator", "use `den(f)`"),
+    ("is_integer", "use `is_int(f)`"),
 ];
 
 /// Fixes for a builtin called on a Grid that it does not take.

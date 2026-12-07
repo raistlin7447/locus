@@ -1,0 +1,7 @@
+// expect: E-NAME-UNDEFINED
+// fix: use `frac(n, d)`, an exact fraction
+// Python's Fraction is `frac` in Locus.
+def third() -> Frac
+body
+  Fraction(1, 3)
+end third

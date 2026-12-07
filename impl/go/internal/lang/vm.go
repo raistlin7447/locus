@@ -842,6 +842,8 @@ func (vm *VM) cold(in Instr, fr *frame, base int) (jump int) {
 			vm.stack[vm.sp-1] = Int(-a.N)
 		case KFloat:
 			vm.stack[vm.sp-1] = Float(-a.F())
+		case KFrac:
+			vm.stack[vm.sp-1] = fracNeg(a)
 		default:
 			if a.K() == KData && a.tag() == posID {
 				vm.stack[vm.sp-1] = posScale(OpMul, a, -1)
@@ -1442,6 +1444,9 @@ func arith(op Op, a, b Value) Value {
 			return mkPos(addInt(ar, br), addInt(ac, bc))
 		}
 		return mkPos(subInt(ar, br), subInt(ac, bc))
+	}
+	if mixedFrac(a, b) {
+		return fracArith(op, a, b)
 	}
 	if op == OpMul && a.IsInt() && b.K() == KData && b.tag() == posID {
 		a, b = b, a

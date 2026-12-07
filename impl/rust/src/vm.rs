@@ -854,6 +854,7 @@ impl<'p> Vm<'p> {
                             Value::Int(-n)
                         }
                         Value::Float(f) => Value::Float(-f),
+                        Value::Frac(ref f) => tri!(crate::frac::neg(f.0, f.1)),
                         ref v if v.as_pos().is_some() => tri!(pos_scale(BinOp::Mul, v.as_pos().unwrap(), -1)),
                         ref v => {
                             let s = self.show(v);
@@ -1595,6 +1596,7 @@ impl<'p> Vm<'p> {
                         Value::Int(-n)
                     }
                     Value::Float(f) => Value::Float(-f),
+                    Value::Frac(ref f) => crate::frac::neg(f.0, f.1)?,
                     ref v if v.as_pos().is_some() => pos_scale(BinOp::Mul, v.as_pos().unwrap(), -1)?,
                     ref v => {
                         let s = self.show(v);
@@ -2260,6 +2262,7 @@ pub fn arith(p: &Program, op: BinOp, a: &Value, b: &Value) -> R<Value> {
         _ if matches!(op, BinOp::Add | BinOp::Sub) && a.as_pos().is_some() && b.as_pos().is_some() => {
             pos_arith(op == BinOp::Sub, a, b)
         }
+        _ if crate::frac::mixed(a, b) => crate::frac::arith(op, a, b),
         (Value::Int(k), p) if op == BinOp::Mul && p.as_pos().is_some() => pos_scale(op, p.as_pos().unwrap(), *k),
         (p, Value::Int(k)) if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Mod) && p.as_pos().is_some() => {
             pos_scale(op, p.as_pos().unwrap(), *k)

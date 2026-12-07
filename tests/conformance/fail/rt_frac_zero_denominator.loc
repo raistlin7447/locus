@@ -1,0 +1,10 @@
+// expect: E-RT-DIV-ZERO
+// `frac(n, 0)` has no value.
+def ratio(a: Int, b: Int) -> Frac
+body
+  frac(a, b)
+end ratio
+
+test zero_denominator
+  ratio(3, 0) == frac(0)
+end zero_denominator

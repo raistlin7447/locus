@@ -248,7 +248,7 @@ impl Types {
             return true;
         }
         match &*n.name {
-            "Int" | "Float" | "Bool" | "Text" | "Unit" | "Range" | "Pos" => false,
+            "Int" | "Float" | "Bool" | "Text" | "Unit" | "Range" | "Pos" | "Frac" => false,
             "Option" | "List" | "Set" | "Map" | "Heap" | "Result" | "Pair" | "Fn" => {
                 n.name.as_ref() != "Option" || self.may_hold_collection(n.args[0])
             }
@@ -274,7 +274,7 @@ impl Types {
 /// The number of arguments a built-in type takes (Fn: any), or None for other names.
 pub fn type_arity(name: &str) -> Option<usize> {
     match name {
-        "Int" | "Float" | "Bool" | "Text" | "Unit" | "Range" | "Pos" => Some(0),
+        "Int" | "Float" | "Bool" | "Text" | "Unit" | "Range" | "Pos" | "Frac" => Some(0),
         "List" | "Set" | "Option" | "Grid" => Some(1),
         "Map" | "Heap" | "Result" | "Pair" => Some(2),
         _ => None,
@@ -283,7 +283,7 @@ pub fn type_arity(name: &str) -> Option<usize> {
 
 pub const BUILTIN_TYPE_NAMES: &[&str] = &[
     "Int", "Float", "Bool", "Text", "Unit", "List", "Map", "Set", "Heap", "Option", "Result", "Pair", "Fn", "Range",
-    "Grid", "Pos",
+    "Grid", "Pos", "Frac",
 ];
 
 pub fn is_builtin_type(name: &str) -> bool {

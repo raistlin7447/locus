@@ -163,6 +163,12 @@ pub static BUILTINS: &[Builtin] = &[
     p("sum", 1, 1, b_sum),
     p("__fsum", 1, 1, b_fsum),
     p("product", 1, 1, b_product),
+    p("__qsum", 1, 1, |vm, a| {
+        frac_fold(vm, "sum", &a[0], crate::ast::BinOp::Add, 0)
+    }),
+    p("__qproduct", 1, 1, |vm, a| {
+        frac_fold(vm, "product", &a[0], crate::ast::BinOp::Mul, 1)
+    }),
     p("min", 1, 2, |vm, a| minmax(vm, "min", a, -1)),
     p("min_by", 2, 2, |vm, a| minmax_by(vm, "min", a, -1)),
     p("max", 1, 2, |vm, a| minmax(vm, "max", a, 1)),
@@ -221,8 +227,20 @@ pub static BUILTINS: &[Builtin] = &[
     m("remove", 2, 2, m_remove),
     m("clear", 1, 1, m_clear),
     mv("retain", 2, 2, m_retain),
+    p("frac", 1, 2, |vm, a| {
+        let d = if a.len() == 2 { arg_int(vm, "frac", &a[1])? } else { 1 };
+        crate::frac::new(arg_int(vm, "frac", &a[0])?, d)
+    }),
+    p("num", 1, 1, |vm, a| Ok(Value::Int(arg_frac(vm, "num", &a[0])?.0))),
+    p("den", 1, 1, |vm, a| Ok(Value::Int(arg_frac(vm, "den", &a[0])?.1))),
+    p("is_int", 1, 1, |vm, a| {
+        Ok(Value::Bool(arg_frac(vm, "is_int", &a[0])?.1 == 1))
+    }),
     p("abs", 1, 1, b_abs),
     p("sign", 1, 1, |vm, a| {
+        if let Value::Frac(f) = &a[0] {
+            return Ok(Value::Int(f.0.signum()));
+        }
         Ok(Value::Int(arg_int(vm, "sign", &a[0])?.signum()))
     }),
     p("pow", 2, 2, b_pow),
@@ -234,10 +252,18 @@ pub static BUILTINS: &[Builtin] = &[
     p("lcm", 2, 2, b_lcm),
     p("sqrt", 1, 1, b_sqrt),
     p("isqrt", 1, 1, b_isqrt),
-    p("floor", 1, 1, |vm, a| to_int_f(vm, "floor", &a[0], f64::floor)),
-    p("ceil", 1, 1, |vm, a| to_int_f(vm, "ceil", &a[0], f64::ceil)),
-    p("round", 1, 1, |vm, a| to_int_f(vm, "round", &a[0], f64::round)),
-    p("trunc", 1, 1, |vm, a| to_int_f(vm, "trunc", &a[0], f64::trunc)),
+    p("floor", 1, 1, |vm, a| {
+        to_int_f(vm, "floor", &a[0], f64::floor, crate::frac::floor)
+    }),
+    p("ceil", 1, 1, |vm, a| {
+        to_int_f(vm, "ceil", &a[0], f64::ceil, crate::frac::ceil)
+    }),
+    p("round", 1, 1, |vm, a| {
+        to_int_f(vm, "round", &a[0], f64::round, crate::frac::round)
+    }),
+    p("trunc", 1, 1, |vm, a| {
+        to_int_f(vm, "trunc", &a[0], f64::trunc, crate::frac::trunc)
+    }),
 ];
 
 pub fn lookup(name: &str) -> Option<usize> {
@@ -278,6 +304,13 @@ fn arg_int(vm: &Vm, f: &str, v: &Value) -> R<i64> {
     match v {
         Value::Int(n) => Ok(*n),
         _ => Err(type_err(vm, f, "an Int", v)),
+    }
+}
+
+fn arg_frac(vm: &Vm, f: &str, v: &Value) -> R<(i64, i64)> {
+    match v {
+        Value::Frac(x) => Ok(**x),
+        _ => Err(type_err(vm, f, "a Frac", v)),
     }
 }
 
@@ -628,6 +661,16 @@ fn parse_i64(s: &str, base: u32) -> Option<i64> {
 }
 
 fn b_to_int(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if let Value::Frac(f) = &a[0] {
+        if f.1 != 1 {
+            let msg = format!(
+                "to_int: {} is not a whole number (use floor, ceil, round or trunc)",
+                crate::frac::text(f.0, f.1)
+            );
+            return Err(rt("E-RT-ARG", msg));
+        }
+        return Ok(Value::Int(f.0));
+    }
     let s = arg_text(vm, "to_int", &a[0])?;
     if let Some(n) = parse_i64(s, 10) {
         return Ok(Value::Int(n));
@@ -658,6 +701,7 @@ fn b_to_float(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     match &a[0] {
         Value::Int(n) => Ok(Value::Float(*n as f64)),
         Value::Float(_) => Ok(std::mem::take(&mut a[0])),
+        Value::Frac(f) => Ok(Value::Float(f.0 as f64 / f.1 as f64)),
         v if v.is_text() => {
             let t = v.str().trim();
             match parse_go_float(t) {
@@ -669,7 +713,7 @@ fn b_to_float(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
                 }
             }
         }
-        v => Err(type_err(vm, "to_float", "an Int or Text", v)),
+        v => Err(type_err(vm, "to_float", "an Int, Frac or Text", v)),
     }
 }
 
@@ -1156,6 +1200,16 @@ fn b_product(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     let mut acc = Value::Int(1);
     for x in xs.iter() {
         acc = crate::vm::arith(vm.prog, crate::ast::BinOp::Mul, &acc, x)?;
+    }
+    Ok(acc)
+}
+
+/// `sum` or `product` of Fracs, which the compiler calls when the elements are Fracs, so an empty list
+/// gives a Frac.
+fn frac_fold(vm: &mut Vm, name: &str, xs: &Value, op: crate::ast::BinOp, start: i64) -> R<Value> {
+    let mut acc = crate::frac::mk(start, 1);
+    for x in seq(vm, name, xs)?.iter() {
+        acc = crate::vm::arith(vm.prog, op, &acc, x)?;
     }
     Ok(acc)
 }
@@ -1659,6 +1713,13 @@ fn b_abs(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     if let Value::Float(f) = a[0] {
         return Ok(Value::Float(f.abs()));
     }
+    if let Value::Frac(f) = &a[0] {
+        return if f.0 < 0 {
+            crate::frac::neg(f.0, f.1)
+        } else {
+            Ok(a[0].clone())
+        };
+    }
     let n = arg_int(vm, "abs", &a[0])?;
     n.checked_abs()
         .map(Value::Int)
@@ -1768,9 +1829,10 @@ fn b_isqrt(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     Ok(Value::Int(r))
 }
 
-fn to_int_f(vm: &mut Vm, name: &str, v: &Value, f: fn(f64) -> f64) -> R<Value> {
+fn to_int_f(vm: &mut Vm, name: &str, v: &Value, f: fn(f64) -> f64, q: fn(i64, i64) -> i64) -> R<Value> {
     match v {
         Value::Int(n) => Ok(Value::Int(*n)),
+        Value::Frac(x) => Ok(Value::Int(q(x.0, x.1))),
         Value::Float(x) => {
             let r = f(*x);
             if r.is_nan() || r >= 9.223_372_036_854_776e18 || r < -9.223_372_036_854_776e18 {

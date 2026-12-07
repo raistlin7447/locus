@@ -8,7 +8,7 @@ import (
 
 // Builtin signatures for the static checker. Each builtin has one or more alternatives, written as
 // Locus types. Names that are not built-in types are type variables, instantiated afresh per call;
-// `N` must be Int or Float. `Seq[T]` stands for List[T], Set[T], Map[T, _] (iterated by key) and Range
+// `N` must be Int, Float or Frac. `Seq[T]` stands for List[T], Set[T], Map[T, _] (iterated by key) and Range
 // (then T is Int), and expands into one alternative each. A call picks the alternatives its argument
 // types fit; when arguments are not known yet, the choice waits until they are (see check.go).
 var builtinSigSrc = map[string][]string{
@@ -32,9 +32,9 @@ var builtinSigSrc = map[string][]string{
 	"words":          {"(Text) -> List[Text]"},
 	"trim":           {"(Text) -> Text"},
 	"chars":          {"(Text) -> List[Text]"},
-	"to_int":         {"(Text) -> Int"},
+	"to_int":         {"(Text) -> Int", "(Frac) -> Int"},
 	"parse_int":      {"(Text) -> Option[Int]"},
-	"to_float":       {"(Int) -> Float", "(Float) -> Float", "(Text) -> Float"},
+	"to_float":       {"(Int) -> Float", "(Float) -> Float", "(Frac) -> Float", "(Text) -> Float"},
 	"ints":           {"(Text) -> List[Int]"},
 	"starts_with":    {"(Text, Text) -> Bool"},
 	"ends_with":      {"(Text, Text) -> Bool"},
@@ -71,7 +71,7 @@ var builtinSigSrc = map[string][]string{
 	"find":         {"(Seq[T], Fn(T) -> Bool) -> Option[T]"},
 	"index_of":     {"(Text, Text) -> Option[Int]", "(Seq[T], T) -> Option[Int]"},
 	"sum":          {"(Seq[N]) -> N"},
-	"product":      {"(Seq[Int]) -> Int"},
+	"product":      {"(Seq[Int]) -> Int", "(Seq[Frac]) -> Frac"},
 	"min":          {"(Seq[T]) -> T", "(T, T) -> T"},
 	"max":          {"(Seq[T]) -> T", "(T, T) -> T"},
 	"min_by":       {"(Seq[T], Fn(T) -> K) -> T"},
@@ -119,7 +119,11 @@ var builtinSigSrc = map[string][]string{
 		"(Map[K, V], Fn(K, V) -> Bool) -> Unit"},
 
 	"abs":       {"(N) -> N"},
-	"sign":      {"(Int) -> Int"},
+	"sign":      {"(Int) -> Int", "(Frac) -> Int"},
+	"frac":      {"(Int) -> Frac", "(Int, Int) -> Frac"},
+	"num":       {"(Frac) -> Int"},
+	"den":       {"(Frac) -> Int"},
+	"is_int":    {"(Frac) -> Bool"},
 	"pow":       {"(Int, Int) -> Int", "(Float, Float) -> Float"},
 	"gcd":       {"(Int, Int) -> Int"},
 	"to_base":   {"(Int, Int) -> Text"},
@@ -127,10 +131,10 @@ var builtinSigSrc = map[string][]string{
 	"lcm":       {"(Int, Int) -> Int"},
 	"sqrt":      {"(Int) -> Float", "(Float) -> Float"},
 	"isqrt":     {"(Int) -> Int"},
-	"floor":     {"(Int) -> Int", "(Float) -> Int"},
-	"ceil":      {"(Int) -> Int", "(Float) -> Int"},
-	"round":     {"(Int) -> Int", "(Float) -> Int"},
-	"trunc":     {"(Int) -> Int", "(Float) -> Int"},
+	"floor":     {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
+	"ceil":      {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
+	"round":     {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
+	"trunc":     {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
 }
 
 // Builtins whose argument is a sequence of sequences are typed by code (see check.go), since `Seq`

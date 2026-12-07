@@ -1,0 +1,7 @@
+// expect: E-TYPE-FIELD
+// fix: use `num(f)`
+// A Frac has no fields: `num(f)` and `den(f)` read it.
+def top(f: Frac) -> Int
+body
+  f.numerator
+end top

@@ -239,6 +239,45 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   above the stack top; Rust's is the only `BFn::MutVm`, which the VM runs on the place moved out of its
   register and puts back after, since f may move the registers. `pass/retain.loc`,
   `pass/retain_release.loc`, `fail/hint_retain_map.loc`.
+- **`Frac`: exact rationals, and an Int mixes with a Frac in operators** (AoC day 7). Day 7 part 2
+  solved linear equations by integer Gauss-Jordan: cross-multiplying rows, dividing out gcds and checking
+  divisibility at the end (day 6 part 2 needed integer Cramer's rule). Claude's Python baseline wrote the
+  same elimination over `fractions.Fraction` as its first idea, in half the size. The decisions, each
+  from what an LLM that knows `Fraction` expects:
+  - The type is `Frac` (short, like `Int`), built by `frac(n, d)` and `frac(n)`; there is no literal
+    (`3/4` stays Int division). Always reduced with the sign on the numerator, so `==` and hashing
+    compare the two parts and a Frac is a map key with no normalising. `num(f)`, `den(f)` read it
+    (Python's `.numerator`/`.denominator` get those as fixes); `Fraction`, `Rational` hint `frac`.
+  - **An Int mixes with a Frac in `+ - * / %` and comparisons**, giving a Frac: `f * 2`, `1 / f`,
+    `f == 0`, `coef[n] += k`. This is the one exception to "no implicit conversions", because the reason
+    for that rule does not apply: `1 + 1.0` is refused since the Int would silently lose exactness and
+    the right conversion (`to_float`, `floor`, `round`) is a choice, while an Int is a Frac exactly and
+    there is nothing to choose. Python does the same, so an LLM writes it, and refusing it would cost a
+    round trip at nearly every constant in a solver. The mix stops at operators: list elements, `var`s,
+    arguments and `get_or`/`min` defaults still unify (`frac(n)` is the fix the mismatch gives), and
+    Int `/` Int stays floored, so `frac(a, b)` or `frac(a) / b` says "exact". A Float never mixes: the
+    fix says `to_float(f)`. The checker waits while one side is unknown and the other is an Int or Frac
+    (`xs.map(_ * 2)` over Fracs), as it does for Pos scaling; a side that stays unknown unifies.
+  - `%` comes too (`a - b * floor(a / b)`, sign of b, like Int and Python). `floor`, `ceil`, `trunc`
+    and `round` give an Int, with `round` taking halves away from zero as it does for a Float (not
+    Python's half-to-even). `to_int(f)` takes the exact Int out and aborts (`E-RT-ARG`) unless f is
+    whole, the check day 7 wrote by hand; `is_int(f)` asks. `abs`, `sign`, `sum`, `product`, `min`,
+    `max`, `sort` and `to_float` take Fracs. Pos stays Int-only.
+  - `str` writes `3/4` and a whole one as `5`, as Python's `str` does; `show` writes `frac(3, 4)` and
+    `frac(5)`, a literal that evaluates back, so a failing test's two sides say they are Fracs.
+  - Both parts are Ints. An operation aborts with `E-RT-OVERFLOW` exactly when its reduced result does
+    not fit: intermediates are exact (Rust computes in i128, where every product and sum of two parts
+    fits; Go runs Knuth's gcd-first forms on int64 with overflow checks and falls back to `math/big`
+    when one fails), so the boundary is the same in both and an exact result is never lost to an
+    intermediate. Division by zero, `% 0` and `frac(n, 0)` are `E-RT-DIV-ZERO`. Arbitrary precision was
+    rejected: Int overflow already aborts, and AoC coordinates keep reduced parts small.
+  - A Frac is a heap object (Go: a `KFrac` object; Rust: `Value::Frac(Rc<(i64, i64)>)`), handled by the
+    generic arithmetic, comparison and negate instructions; typed Int instructions apply only when both
+    sides are Ints, so a mixed operation never reaches them. `sum` and `product` of Fracs call
+    `__qsum`/`__qproduct` (and fused reductions start from `frac(0)`/`frac(1)`), so an empty one is a
+    Frac. The Rust native tier takes its slow path for them. `pass/frac.loc`, `pass/frac_release.loc`,
+    `fail/type_frac_float.loc`, `fail/type_frac_to_int.loc`, `fail/rt_frac_*.loc`, `fail/frac_builtin.loc`,
+    `fail/hint_fraction.loc`, `fail/hint_numerator.loc`.
 
 ## Grid and Pos (AoC day 3, both implementations)
 

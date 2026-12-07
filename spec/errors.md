@@ -28,7 +28,7 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | Code | Meaning |
 | --- | --- |
 | E-NAME-UNDEFINED † | Unknown name; the fix suggests the closest known name |
-| E-NAME-DUPLICATE † | A def, type, constructor, const or test is defined twice, or a type named like a built-in one (`Pos`) |
+| E-NAME-DUPLICATE † | A def, type, constructor, const or test is defined twice, or a type named like a built-in one (`Pos`, `Frac`) |
 | E-NAME-CASE † | Values must be snake_case; types and constructors PascalCase |
 | E-TYPE-UNKNOWN † | Unknown type name, or a type parameter that was not declared |
 | E-TYPE-ARGS † | A type annotation with the wrong number of type arguments (`List` instead of `List[Int]`) |
@@ -65,8 +65,8 @@ Every code here except E-RENAME-INTERNAL has a case in `tests/conformance/tools/
 ## Runtime
 | Code | Meaning |
 | --- | --- |
-| E-RT-OVERFLOW † | Int overflow in arithmetic, `abs`, `pow`, conversions |
-| E-RT-DIV-ZERO | Division or modulo by zero |
+| E-RT-OVERFLOW † | Int overflow in arithmetic, `abs`, `pow`, conversions; a Frac whose reduced parts do not fit in Int |
+| E-RT-DIV-ZERO † | Division or modulo by zero, `frac(n, 0)` |
 | E-RT-INDEX † | List index out of range, or `g[p]` outside a Grid |
 | E-RT-KEY † | Map key missing for `m[k]` |
 | E-RT-TYPE | Wrong kind at run time; only reachable past the checker (`part1` taking an Int) |
@@ -76,6 +76,6 @@ Every code here except E-RENAME-INTERNAL has a case in `tests/conformance/tools/
 | E-RT-UNWRAP | `unwrap` of `None` or `Err` |
 | E-RT-EMPTY | `first`, `last`, `min`, `max`, `pop` on an empty collection |
 | E-RT-PARSE | `to_int` / `to_float` / `from_base` on malformed text |
-| E-RT-ARG †, E-RT-ARITY, E-RT-FIELD, E-RT-RANGE | Bad builtin argument (`grid` rows of different lengths), call arity, field, or huge range |
+| E-RT-ARG †, E-RT-ARITY, E-RT-FIELD, E-RT-RANGE | Bad builtin argument (`grid` rows of different lengths, `to_int` of a Frac that is not whole), call arity, field, or huge range |
 | E-RT-ASSERT, E-RT-FAIL | `assert` failed / `fail(msg)` called |
 | E-RT-CONST-CYCLE | A constant depends on itself |

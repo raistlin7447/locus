@@ -1,6 +1,21 @@
 # Changelog
 
 ## Unreleased
+- `Frac`, an exact rational (AoC day 7 solved linear equations by integer Gauss-Jordan with gcds and a
+  divisibility check). `frac(n, d)` and `frac(n)` build one, always reduced with a positive
+  denominator; `num(f)`, `den(f)`, `is_int(f)`, `to_int(f)` (exact, aborts with `E-RT-ARG` unless
+  whole), `floor`/`ceil`/`round`/`trunc` and `to_float` read it. `+ - * / %` and comparisons take two
+  Fracs or a Frac and an Int (`f * 2`, `f == 0`), giving a Frac; a Float does not mix
+  (`E-TYPE-MISMATCH` with the fix `to_float(f)`), and an Int where a Frac is wanted gets the fix
+  `frac(n)`. `str` writes `3/4` (whole: `5`), `show` writes `frac(3, 4)`. Fracs are map keys and work
+  with `sort`, `min`, `max`, `sum`, `product` (an empty one is `frac(0)`/`frac(1)`), `abs`, `sign`.
+  A result whose reduced parts do not fit an Int aborts with `E-RT-OVERFLOW` (intermediates are exact),
+  division by zero and `frac(n, 0)` with `E-RT-DIV-ZERO`. A user type named `Frac` is
+  `E-NAME-DUPLICATE`; `Fraction`, `numerator`, `denominator` get hints. Both implementations; the Rust
+  native tier takes its slow path for Frac operations. `pass/frac.loc`, `pass/frac_release.loc`,
+  `fail/type_frac_float.loc`, `fail/type_frac_to_int.loc`, `fail/rt_frac_div_zero.loc`,
+  `fail/rt_frac_zero_denominator.loc`, `fail/rt_frac_overflow.loc`, `fail/rt_frac_not_whole.loc`,
+  `fail/frac_builtin.loc`, `fail/hint_fraction.loc`, `fail/hint_numerator.loc`.
 - `retain(c, f)` keeps only the elements of a var's List or Set where `f(x)`, or the entries of its Map
   where `f(k, v)`, in place and in insertion order (AoC day 7 rebuilt a map with
   `map_of(coef.entries().filter(_.second != 0))`). It is **mut** like `push`, O(n) and copy-free when

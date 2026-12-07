@@ -25,6 +25,7 @@ var (
 	tyUnit  = &Ty{name: "Unit"}
 	tyRange = &Ty{name: "Range"}
 	tyPos   = &Ty{name: "Pos"}
+	tyFrac  = &Ty{name: "Frac"}
 )
 
 func con(name string, args ...*Ty) *Ty { return &Ty{name: name, args: args} }
@@ -108,7 +109,7 @@ func unify(a, b *Ty) bool {
 // typeArity is the number of arguments a built-in type takes (Fn: any), or -1 for other names.
 func typeArity(name string) int {
 	switch name {
-	case "Int", "Float", "Bool", "Text", "Unit", "Range", "Pos":
+	case "Int", "Float", "Bool", "Text", "Unit", "Range", "Pos", "Frac":
 		return 0
 	case "List", "Set", "Option", "Grid":
 		return 1
@@ -322,6 +323,12 @@ func (fs *funcState) tyAt(e Expr) *Ty {
 		return t.prune()
 	}
 	return nil
+}
+
+// isFracAt reports whether e has static type Frac (`sum` and `product` then start from frac(0), frac(1)).
+func (fs *funcState) isFracAt(e Expr) bool {
+	t := fs.tyAt(e)
+	return t != nil && t.name == "Frac" && !t.rigid
 }
 
 // scalarType is the static type an annotation guarantees, if it names a checked scalar.

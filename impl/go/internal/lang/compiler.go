@@ -225,7 +225,7 @@ func (c *compiler) registerBuiltinTypes() {
 
 var builtinTypeNames = map[string]bool{"Int": true, "Float": true, "Bool": true, "Text": true, "Unit": true,
 	"List": true, "Map": true, "Set": true, "Heap": true, "Option": true, "Result": true, "Pair": true,
-	"Fn": true, "Range": true, "Grid": true, "Pos": true}
+	"Fn": true, "Range": true, "Grid": true, "Pos": true, "Frac": true}
 
 func isSnake(s string) bool {
 	if s == "" || !(s[0] >= 'a' && s[0] <= 'z' || s[0] == '_') {
@@ -275,6 +275,8 @@ func (c *compiler) registerTypes() {
 				fix = "`Pos` is built in: `Pos(r, c)` with fields `r` and `c`, and `+`/`-`; use it or rename yours"
 			case "Grid":
 				fix = "`Grid[T]` is built in: `grid(text)` reads one; rename yours"
+			case "Frac":
+				fix = "`Frac` is built in: `frac(n, d)` is an exact fraction; use it or rename yours"
 			}
 			c.errAt(td.Pos, "", "E-NAME-DUPLICATE", fix, "type `%s` is already defined", td.Name)
 			continue
@@ -403,6 +405,8 @@ func (c *compiler) typeCheckFor(t *TypeExpr, tparams []string) typeCheck {
 		return typeCheck{kind: KFunc}
 	case "Range":
 		return typeCheck{kind: KRange}
+	case "Frac":
+		return typeCheck{kind: KFrac}
 	}
 	if c.prog.Types[t.Name] != nil || c.prog.Unions[t.Name] != nil {
 		return typeCheck{kind: KData, typeName: t.Name}
@@ -1108,8 +1112,13 @@ func (fs *funcState) ident(e *Ident, asCallee bool) {
 		if b.Effect != "" {
 			fs.checkEffects(e.Pos, e.Name, []string{b.Effect})
 		}
-		if t := fs.tyAt(e); e.Name == "sum" && t != nil && t.name == "Fn" && scalarOf(t.args[len(t.args)-1]) == tFloat {
-			bi = builtinIndex["__fsum"]
+		if t := fs.tyAt(e); (e.Name == "sum" || e.Name == "product") && t != nil && t.name == "Fn" {
+			switch r := t.args[len(t.args)-1].prune(); {
+			case e.Name == "sum" && scalarOf(r) == tFloat:
+				bi = builtinIndex["__fsum"]
+			case r.name == "Frac":
+				bi = builtinIndex["__q"+e.Name]
+			}
 		}
 		fs.emit(e.Pos, OpBuiltin, bi)
 		return
@@ -1310,6 +1319,9 @@ func (fs *funcState) call(e *Call) {
 		}
 		if name == "sum" && fs.typeOf(e) == tFloat {
 			bi = builtinIndex["__fsum"]
+		}
+		if (name == "sum" || name == "product") && fs.isFracAt(e) {
+			bi = builtinIndex["__q"+name]
 		}
 		if name == "bfs" && fs.bfsMany(e) {
 			bi = builtinIndex["__bfs_many"]

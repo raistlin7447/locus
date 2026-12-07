@@ -90,6 +90,13 @@ func argInt(fn string, v Value) int64 {
 	return v.N
 }
 
+func argFrac(fn string, v Value) *fracObj {
+	if v.K() != KFrac {
+		panic(typeErr(fn, "a Frac", v))
+	}
+	return v.fr()
+}
+
 func argText(fn string, v Value) string {
 	if v.K() != KText {
 		panic(typeErr(fn, "a Text", v))
@@ -317,6 +324,14 @@ func registerText() {
 		return listVal(l)
 	})
 	def("to_int", 1, 1, func(vm *VM, a []Value) Value {
+		if a[0].K() == KFrac {
+			f := a[0].fr()
+			if f.d != 1 {
+				panic(rtErr("E-RT-ARG", "to_int: %s is not a whole number (use floor, ceil, round or trunc)",
+					fracText(f.n, f.d)))
+			}
+			return Int(f.n)
+		}
 		if n, ok := fastInt(argText("to_int", a[0])); ok {
 			return Int(n)
 		}
@@ -346,8 +361,10 @@ func registerText() {
 			return Float(f)
 		case KFloat:
 			return a[0]
+		case KFrac:
+			return Float(float64(a[0].fr().n) / float64(a[0].fr().d))
 		}
-		panic(typeErr("to_float", "an Int or Text", a[0]))
+		panic(typeErr("to_float", "an Int, Frac or Text", a[0]))
 	})
 	def("ints", 1, 1, func(vm *VM, a []Value) Value {
 		s := argText("ints", a[0])
@@ -745,6 +762,18 @@ func registerList() {
 		}
 		return Float(s)
 	}).borrow()
+	// The compiler calls __qsum and __qproduct when the elements are Fracs, so an empty list gives a Frac.
+	fracFold := func(name string, op Op, start int64) {
+		def("__q"+name, 1, 1, func(vm *VM, a []Value) Value {
+			acc := mkFrac(start, 1)
+			for _, x := range seq(name, a[0]) {
+				acc = arith(op, acc, x)
+			}
+			return acc
+		}).borrow()
+	}
+	fracFold("sum", OpAdd, 0)
+	fracFold("product", OpMul, 1)
 	def("product", 1, 1, func(vm *VM, a []Value) Value {
 		acc := Int(1)
 		for _, x := range seq("product", a[0]) {
@@ -1283,9 +1312,25 @@ func registerCollections() {
 }
 
 func registerMath() {
+	def("frac", 1, 2, func(vm *VM, a []Value) Value {
+		d := int64(1)
+		if len(a) == 2 {
+			d = argInt("frac", a[1])
+		}
+		return newFrac(argInt("frac", a[0]), d)
+	})
+	def("num", 1, 1, func(vm *VM, a []Value) Value { return Int(argFrac("num", a[0]).n) })
+	def("den", 1, 1, func(vm *VM, a []Value) Value { return Int(argFrac("den", a[0]).d) })
+	def("is_int", 1, 1, func(vm *VM, a []Value) Value { return Bool(argFrac("is_int", a[0]).d == 1) })
 	def("abs", 1, 1, func(vm *VM, a []Value) Value {
 		if a[0].IsFloat() {
 			return Float(math.Abs(a[0].F()))
+		}
+		if a[0].K() == KFrac {
+			if f := a[0].fr(); f.n < 0 {
+				return fracNeg(a[0])
+			}
+			return a[0]
 		}
 		n := argInt("abs", a[0])
 		if n == math.MinInt64 {
@@ -1297,7 +1342,12 @@ func registerMath() {
 		return Int(n)
 	})
 	def("sign", 1, 1, func(vm *VM, a []Value) Value {
-		n := argInt("sign", a[0])
+		var n int64
+		if a[0].K() == KFrac {
+			n = a[0].fr().n
+		} else {
+			n = argInt("sign", a[0])
+		}
 		switch {
 		case n > 0:
 			return Int(1)
@@ -1386,10 +1436,13 @@ func registerMath() {
 		}
 		return Int(r)
 	})
-	toInt := func(name string, f func(float64) float64) {
+	toInt := func(name string, f func(float64) float64, q func(n, d int64) int64) {
 		def(name, 1, 1, func(vm *VM, a []Value) Value {
 			if a[0].IsInt() {
 				return a[0]
+			}
+			if a[0].K() == KFrac {
+				return Int(q(a[0].fr().n, a[0].fr().d))
 			}
 			if a[0].K() != KFloat {
 				panic(typeErr(name, "a Float", a[0]))
@@ -1401,10 +1454,10 @@ func registerMath() {
 			return Int(int64(r))
 		})
 	}
-	toInt("floor", math.Floor)
-	toInt("ceil", math.Ceil)
-	toInt("round", math.Round)
-	toInt("trunc", math.Trunc)
+	toInt("floor", math.Floor, fracFloor)
+	toInt("ceil", math.Ceil, fracCeil)
+	toInt("round", math.Round, fracRound)
+	toInt("trunc", math.Trunc, func(n, d int64) int64 { return n / d })
 }
 
 // bfsFrom runs a breadth-first search from the states already in m (at distance 0), calling a[1] for

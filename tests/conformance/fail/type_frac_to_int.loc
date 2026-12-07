@@ -1,0 +1,7 @@
+// expect: E-TYPE-MISMATCH
+// fix: to_int(f) for a whole Frac
+// Mixing an Int into a Frac gives a Frac, which is not an Int result.
+def mid(a: Int, b: Int) -> Int
+body
+  frac(a + b) / 2
+end mid

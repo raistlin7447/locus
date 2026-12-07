@@ -1,0 +1,10 @@
+// expect: E-RT-DIV-ZERO
+// Dividing a Frac by zero aborts like Int `/`.
+def inverse(f: Frac) -> Frac
+body
+  1 / f
+end inverse
+
+test inverse_of_zero
+  inverse(frac(0, 5)) == frac(0)
+end inverse_of_zero

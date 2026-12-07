@@ -85,6 +85,8 @@ pub enum Value {
     Range(Rc<(i64, i64)>),
     Data(Rc<DataObj>),
     Func(Rc<Closure>),
+    /// An exact rational (frac.rs): the numerator and the positive denominator, reduced.
+    Frac(Rc<(i64, i64)>),
 }
 
 impl Value {
@@ -198,6 +200,7 @@ impl Value {
             Value::Range(x) => Value::Range(x.clone()),
             Value::Data(x) => Value::Data(x.clone()),
             Value::Func(x) => Value::Func(x.clone()),
+            Value::Frac(x) => Value::Frac(x.clone()),
             _ => unreachable!(),
         }
     }
@@ -244,6 +247,7 @@ pub enum Kind {
     Range,
     Data,
     Func,
+    Frac,
 }
 
 impl Kind {
@@ -262,6 +266,7 @@ impl Kind {
             Kind::Range => "Range",
             Kind::Data => "Data",
             Kind::Func => "Fn",
+            Kind::Frac => "Frac",
         }
     }
 }
@@ -493,6 +498,7 @@ impl Value {
                 Kind::Data
             }
             Value::Func(_) | Value::Builtin(_) => Kind::Func,
+            Value::Frac(_) => Kind::Frac,
         }
     }
 
@@ -1159,6 +1165,7 @@ pub fn key_hash(v: &Value) -> u64 {
         }
         Value::Func(f) => mix(Rc::as_ptr(f) as u64),
         Value::Builtin(b) => mix(*b as u64 + 0xB1),
+        Value::Frac(f) => mix((f.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ f.1 as u64 ^ 0xF4AC),
     }
 }
 
@@ -1225,7 +1232,8 @@ pub fn equal(a: &Value, b: &Value) -> bool {
         }
         (Value::Func(x), Value::Func(y)) => Rc::ptr_eq(x, y),
         (Value::Builtin(x), Value::Builtin(y)) => x == y,
-        _ => false,
+        (Value::Frac(x), Value::Frac(y)) => x == y,
+        _ => crate::frac::mixed(a, b) && crate::frac::equal(a, b),
     }
 }
 
@@ -1279,6 +1287,7 @@ pub fn compare(a: &Value, b: &Value) -> Result<Ordering, String> {
                 })
             });
         }
+        _ if crate::frac::mixed(a, b) => crate::frac::compare(a, b),
         _ if a.kind() != b.kind() => {
             return Err(format!("cannot compare {} with {}", a.kind().name(), b.kind().name()));
         }
@@ -1299,6 +1308,9 @@ pub fn show(p: &Program, v: &Value) -> String {
 pub fn display(p: &Program, v: &Value) -> String {
     if let Value::Grid(g) = v {
         return grid_text(p, g);
+    }
+    if let Value::Frac(f) = v {
+        return crate::frac::text(f.0, f.1);
     }
     match v.as_str() {
         Some(s) => s.to_string(),
@@ -1435,6 +1447,7 @@ pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
         Value::Builtin(b) => {
             let _ = write!(sb, "<builtin {}>", crate::builtins::BUILTINS[*b as usize].name);
         }
+        Value::Frac(f) => sb.push_str(&crate::frac::literal(f.0, f.1)),
     }
 }
 

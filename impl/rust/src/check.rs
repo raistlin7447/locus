@@ -26,10 +26,12 @@ enum Task {
     Neg {
         pos: Pos,
     },
-    /// `+` or `-`: Int, Float or Pos.
-    AddSub {
+    /// An arithmetic operator on two sides of one type: Int, Float or Frac, and Pos for `+` and `-`
+    /// (scale is false).
+    Arith {
         pos: Pos,
         op: &'static str,
+        scale: bool,
     },
     Elem {
         pos: Pos,
@@ -91,13 +93,20 @@ enum Pending {
         args: Vec<Ty>,
         s: Ty,
     },
-    /// `*`, `/` or `%`, waiting for a side that could be a Pos (see mulop).
-    MulOp {
+    /// `+ - * / %`, waiting for a side that could be a Pos, or an Int or Frac (see arithop).
+    ArithOp {
         pos: Pos,
         op: BinOp,
         l: Ty,
         r: Ty,
         res: Ty,
+    },
+    /// A comparison, waiting for a side that could be an Int or a Frac (see cmpop).
+    CmpOp {
+        pos: Pos,
+        op: BinOp,
+        l: Ty,
+        r: Ty,
     },
 }
 
@@ -271,10 +280,14 @@ impl<'a, 'm> Checker<'a, 'm> {
             return true;
         }
         let (g, w) = (self.c.ty.name(got).to_string(), self.c.ty.name(want).to_string());
-        let fix = if g == "Int" && w == "Float" || g == "Float" && w == "Int" {
-            "there are no implicit conversions: use to_float(x), or floor/round/trunc"
-        } else {
-            ""
+        let fix = match (g.as_str(), w.as_str()) {
+            ("Int", "Float") | ("Float", "Int") => {
+                "there are no implicit conversions: use to_float(x), or floor/round/trunc"
+            }
+            ("Frac", "Float") | ("Float", "Frac") => "a Frac mixes with an Int, not a Float: use to_float(f)",
+            ("Int", "Frac") => "frac(n) makes an Int a Frac",
+            ("Frac", "Int") => "to_int(f) for a whole Frac, or floor/ceil/round/trunc",
+            _ => "",
         };
         let msg = format!("{what}: expected {}, got {}", self.show(want), self.show(got));
         self.err(pos, "E-TYPE-MISMATCH", fix, msg);
@@ -366,7 +379,8 @@ impl<'a, 'm> Checker<'a, 'm> {
                 }
                 true
             }
-            Pending::MulOp { pos, op, l, r, res } => self.try_mulop(pos, op, l, r, res, fin),
+            Pending::ArithOp { pos, op, l, r, res } => self.try_arithop(pos, op, l, r, res, fin),
+            Pending::CmpOp { pos, op, l, r } => self.try_cmpop(pos, op, l, r, fin),
         }
     }
 
@@ -379,27 +393,31 @@ impl<'a, 'm> Checker<'a, 'm> {
                     } else {
                         ""
                     };
-                    let msg = format!("{what} needs Int or Float, got {}", self.show(t));
+                    let msg = format!("{what} needs Int, Float or Frac, got {}", self.show(t));
                     self.err(pos, "E-TYPE-OPERAND", fix, msg);
                 }
             }
             Task::Neg { pos } => {
                 if !self.is_num(t) && !self.is_pos(t) {
-                    let msg = format!("unary `-` needs Int, Float or Pos, got {}", self.show(t));
+                    let msg = format!("unary `-` needs Int, Float, Frac or Pos, got {}", self.show(t));
                     self.err(pos, "E-TYPE-OPERAND", "", msg);
                 }
             }
-            Task::AddSub { pos, op } => {
+            Task::Arith { pos, op, scale } => {
                 let name = self.c.ty.name(t);
-                if !self.is_num(t) && !(name == "Pos" && !self.c.ty.is_rigid(t)) {
+                if !self.is_num(t) && !(!scale && self.is_pos(t)) {
                     let fix = if name == "Text" && op == "+" {
                         "join text with ++"
-                    } else if name != "Text" && !self.c.ty.is_rigid(t) && self.c.records.contains_key(name) {
+                    } else if !scale && name != "Text" && !self.c.ty.is_rigid(t) && self.c.records.contains_key(name) {
                         "`+` and `-` work on Int, Float and the built-in `Pos { r: Int, c: Int }`"
                     } else {
                         ""
                     };
-                    let msg = format!("`{op}` needs Int, Float or Pos, got {}", self.show(t));
+                    let msg = if scale {
+                        format!("`{op}` needs Int, Float or Frac, got {}", self.show(t))
+                    } else {
+                        format!("`{op}` needs Int, Float, Frac or Pos, got {}", self.show(t))
+                    };
                     self.err(pos, "E-TYPE-OPERAND", fix, msg);
                 }
             }
@@ -568,10 +586,10 @@ impl<'a, 'm> Checker<'a, 'm> {
     }
 
     fn is_num(&self, t: Ty) -> bool {
-        !self.c.ty.is_rigid(t) && matches!(self.c.ty.name(t), "Int" | "Float")
+        !self.c.ty.is_rigid(t) && matches!(self.c.ty.name(t), "Int" | "Float" | "Frac")
     }
 
-    /// Requires t to be Int or Float, for the operator or builtin named by what.
+    /// Requires t to be Int, Float or Frac, for the operator or builtin named by what.
     fn numeric(&mut self, pos: Pos, t: Ty, what: &str) {
         self.when_known(t, Task::Numeric { pos, what: what.into() });
     }
@@ -915,22 +933,16 @@ impl<'a, 'm> Checker<'a, 'm> {
             self.expect(pos, r, BOOL, &what);
             return BOOL;
         }
-        if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Mod) {
-            return self.mulop(pos, op, l, r);
-        }
-        self.expect(
-            pos,
-            r,
-            l,
-            &format!("both sides of `{}` must have one type", op.as_str()),
-        );
-        if matches!(op, BinOp::Add | BinOp::Sub) {
-            self.when_known(l, Task::AddSub { pos, op: op.as_str() });
-            return l;
+        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod) {
+            return self.arithop(pos, op, l, r);
         }
         if op == BinOp::Concat {
+            self.expect(pos, r, l, "both sides of `++` must have one type");
             self.when_known(l, Task::Concat { pos });
             return l;
+        }
+        if !self.try_cmpop(pos, op, l, r, false) {
+            self.pending.push(Pending::CmpOp { pos, op, l, r });
         }
         BOOL
     }
@@ -939,23 +951,39 @@ impl<'a, 'm> Checker<'a, 'm> {
         !self.c.ty.is_rigid(t) && self.c.ty.name(t) == "Pos"
     }
 
-    /// Types `*`, `/` and `%`: two Ints or two Floats, or a Pos scaled by an Int (`k * p`, `p * k`,
-    /// `p / k`, `p % k`). While a side that could be the Pos is unknown (a lambda parameter), it waits; if
-    /// that side stays unknown, both sides take one type, as for numbers.
-    fn mulop(&mut self, pos: Pos, op: BinOp, l: Ty, r: Ty) -> Ty {
+    fn is_frac(&self, t: Ty) -> bool {
+        !self.c.ty.is_rigid(t) && self.c.ty.name(t) == "Frac"
+    }
+
+    /// Whether t is Int or Frac, the two types an operator mixes (`f * 2`, `f == 0`).
+    fn mixable(&self, t: Ty) -> bool {
+        !self.c.ty.is_rigid(t) && matches!(self.c.ty.name(t), "Int" | "Frac")
+    }
+
+    /// Whether l and r are an Int and a Frac, in either order.
+    fn mixed(&self, l: Ty, r: Ty) -> bool {
+        self.mixable(l) && self.mixable(r) && self.is_frac(l) != self.is_frac(r)
+    }
+
+    /// Types `+ - * / %`: two Ints, Floats or Fracs, or an Int with a Frac (exact, so the result is a
+    /// Frac); `+` and `-` on two Pos; and a Pos scaled by an Int (`k * p`, `p * k`, `p / k`, `p % k`).
+    /// While a side is unknown (a lambda parameter) and the other is an Int or Frac, or could be scaled,
+    /// the check waits; a side that stays unknown takes the plain rule: both sides one type.
+    fn arithop(&mut self, pos: Pos, op: BinOp, l: Ty, r: Ty) -> Ty {
         let res = self.c.ty.var();
-        if !self.try_mulop(pos, op, l, r, res, false) {
-            self.pending.push(Pending::MulOp { pos, op, l, r, res });
+        if !self.try_arithop(pos, op, l, r, res, false) {
+            self.pending.push(Pending::ArithOp { pos, op, l, r, res });
         }
         res
     }
 
-    fn try_mulop(&mut self, pos: Pos, op: BinOp, l: Ty, r: Ty, res: Ty, fin: bool) -> bool {
+    fn try_arithop(&mut self, pos: Pos, op: BinOp, l: Ty, r: Ty, res: Ty, fin: bool) -> bool {
         let o = op.as_str();
+        let scale = matches!(op, BinOp::Mul | BinOp::Div | BinOp::Mod);
         let (lp, rp, fp) = (self.is_pos(l), self.is_pos(r), self.is_pos(res));
         let (lv, rv, fv) = (self.c.ty.is_var(l), self.c.ty.is_var(r), self.c.ty.is_var(res));
         let what = format!("`{o}` result");
-        if lp && rp {
+        if scale && lp && rp {
             let fix = format!("apply it to each field: `Pos(a.r {o} b.r, a.c {o} b.c)`");
             self.err(
                 pos,
@@ -963,26 +991,52 @@ impl<'a, 'm> Checker<'a, 'm> {
                 &fix,
                 format!("`{o}` scales a Pos by an Int, not by another Pos"),
             );
-        } else if lp {
+        } else if scale && lp {
             self.expect(pos, r, INT, "a Pos scales by an Int");
-        } else if rp && op == BinOp::Mul {
+        } else if scale && rp && op == BinOp::Mul {
             self.expect(pos, l, INT, "a Pos scales by an Int");
-        } else if rp {
+        } else if scale && rp {
             let msg = format!(
                 "`{o}` needs the Pos on the left and an Int on the right: `p {o} k`, got {} {o} Pos",
                 self.show(l)
             );
             self.err(pos, "E-TYPE-OPERAND", "", msg);
-        } else if !fin && (fv || fp) && (lv || rv && op == BinOp::Mul) {
+        } else if self.mixed(l, r) {
+            let frac = self.c.ty.con("Frac", &[]);
+            self.expect(pos, frac, res, &what);
+            return true;
+        } else if !fin
+            && (fv || fp || self.is_frac(res))
+            && (scale && (lv || rv && op == BinOp::Mul) || lv && self.mixable(r) || rv && self.mixable(l))
+        {
             return false;
         } else {
             self.expect(pos, r, l, &format!("both sides of `{o}` must have one type"));
-            self.numeric(pos, l, &format!("`{o}`"));
+            self.when_known(l, Task::Arith { pos, op: o, scale });
             self.expect(pos, l, res, &what);
             return true;
         }
         let pos_ty = self.c.ty.con("Pos", &[]);
         self.expect(pos, pos_ty, res, &what);
+        true
+    }
+
+    /// Types a comparison: both sides one type, or an Int and a Frac. A side that is unknown while the
+    /// other is an Int or Frac waits, as in arithop.
+    fn try_cmpop(&mut self, pos: Pos, op: BinOp, l: Ty, r: Ty, fin: bool) -> bool {
+        let (lv, rv) = (self.c.ty.is_var(l), self.c.ty.is_var(r));
+        if self.mixed(l, r) {
+            return true;
+        }
+        if !fin && (lv && self.mixable(r) || rv && self.mixable(l)) {
+            return false;
+        }
+        self.expect(
+            pos,
+            r,
+            l,
+            &format!("both sides of `{}` must have one type", op.as_str()),
+        );
         true
     }
 

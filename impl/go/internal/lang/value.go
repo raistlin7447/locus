@@ -28,11 +28,12 @@ const (
 	KRange
 	KData // record or union variant
 	KFunc // user function, closure or builtin
+	KFrac // exact rational (frac.go)
 	kIter // a for loop's iterator, held in a hidden local
 )
 
 var kindNames = [...]string{"Unit", "Bool", "Int", "Float", "Text", "List", "Map", "Set", "Heap", "Grid", "Range",
-	"Data", "Fn", "Iter"}
+	"Data", "Fn", "Frac", "Iter"}
 
 func (k Kind) String() string { return kindNames[k] }
 
@@ -810,6 +811,7 @@ const (
 	hkData1
 	hkData2
 	hkEnc
+	hkFrac
 )
 
 func keyOf(v Value) hkey {
@@ -824,6 +826,10 @@ func keyOf(v Value) hkey {
 		return hkey{k: hkFloat, n: v.N}
 	case KUnit:
 		return hkey{k: hkUnit}
+	case KFrac:
+		if f := v.fr(); f.d == int64(int32(f.d)) {
+			return hkey{k: hkFrac, c: int32(f.d), n: f.n}
+		}
 	case KData:
 		switch n := v.nfields(); {
 		case n == 1 && v.field(0).IsInt():
@@ -892,6 +898,8 @@ func encode(sb *strings.Builder, v Value) {
 		sb.WriteString("]")
 	case KRange:
 		fmt.Fprintf(sb, "%d..%d", v.R().lo, v.R().hi)
+	case KFrac:
+		sb.WriteString(fracShow(v.fr().n, v.fr().d))
 	default:
 		fmt.Fprintf(sb, "%d:%d", v.K(), v.N)
 	}
@@ -1119,7 +1127,7 @@ func (h *HeapObj) pop() (Value, Value) {
 
 func equal(a, b Value) bool {
 	if a.K() != b.K() {
-		return false
+		return mixedFrac(a, b) && fracEqual(a, b)
 	}
 	switch a.K() {
 	case KUnit:
@@ -1191,6 +1199,8 @@ func equal(a, b Value) bool {
 		return true
 	case KRange:
 		return *a.R() == *b.R()
+	case KFrac:
+		return fracEqual(a, b)
 	}
 	return a.p == b.p
 }
@@ -1207,7 +1217,10 @@ func cmpInt(a, b int64) int {
 
 // compare orders values of the same kind; lists and records compare lexicographically.
 func compare(a, b Value) int {
-	if a.K() != b.K() {
+	if a.K() != b.K() || a.K() == KFrac {
+		if mixedFrac(a, b) {
+			return fracCompare(a, b)
+		}
 		panic(rtErr("E-RT-TYPE", "cannot compare %s with %s", a.K(), b.K()))
 	}
 	switch a.K() {
@@ -1276,6 +1289,8 @@ func Display(v Value) string {
 		return v.S()
 	case KGrid:
 		return gridText(v.G())
+	case KFrac:
+		return fracText(v.fr().n, v.fr().d)
 	}
 	return Show(v)
 }
@@ -1391,6 +1406,8 @@ func show(sb *strings.Builder, v Value, quote bool) {
 		sb.WriteString("])")
 	case KRange:
 		fmt.Fprintf(sb, "%d..%d", v.R().lo, v.R().hi)
+	case KFrac:
+		sb.WriteString(fracShow(v.fr().n, v.fr().d))
 	case KData:
 		ci := v.ctor()
 		sb.WriteString(ci.Name)

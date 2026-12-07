@@ -267,6 +267,7 @@ impl<'m> Compiler<'m> {
                         "`Pos` is built in: `Pos(r, c)` with fields `r` and `c`, and `+`/`-`; use it or rename yours"
                     }
                     "Grid" => "`Grid[T]` is built in: `grid(text)` reads one; rename yours",
+                    "Frac" => "`Frac` is built in: `frac(n, d)` is an exact fraction; use it or rename yours",
                     _ => "",
                 };
                 self.err_at(

@@ -11,6 +11,7 @@ mod check;
 mod codegen;
 mod compiler;
 mod diag;
+mod frac;
 mod hints;
 mod lexer;
 #[cfg(all(feature = "native", target_arch = "x86_64"))]

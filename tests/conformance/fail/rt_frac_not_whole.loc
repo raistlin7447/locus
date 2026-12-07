@@ -1,0 +1,10 @@
+// expect: E-RT-ARG
+// `to_int` takes a whole Frac out exactly; a fraction aborts (floor, ceil, round or trunc choose).
+def whole(f: Frac) -> Int
+body
+  to_int(f)
+end whole
+
+test half_is_not_whole
+  whole(frac(7, 2)) == 3
+end half_is_not_whole

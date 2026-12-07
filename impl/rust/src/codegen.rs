@@ -403,6 +403,11 @@ impl<'a, 'm> Gen<'a, 'm> {
         }
     }
 
+    /// Whether e has static type Frac (`sum` and `product` then start from frac(0), frac(1)).
+    fn is_frac(&self, e: &Expr) -> bool {
+        self.ty_name(e).as_deref() == Some("Frac")
+    }
+
     /// The static type's constructor name, when known and not rigid.
     fn ty_name(&self, e: &Expr) -> Option<String> {
         let t = self.c.ty_at(e)?;
@@ -1259,14 +1264,16 @@ impl<'a, 'm> Gen<'a, 'm> {
                 self.check_effects(e.pos, name, &[b.effect.to_string()]);
             }
             let mut bi = builtins::lookup(name).unwrap();
-            if name == "sum"
+            if (name == "sum" || name == "product")
                 && let Some(t) = self.c.ty_at(e)
                 && self.c.ty.name(t) == "Fn"
             {
                 let n = self.c.ty.nargs(t);
                 let r = self.c.ty.arg(t, n - 1);
-                if self.c.ty.scalar(r) == Scalar::Float {
+                if name == "sum" && self.c.ty.scalar(r) == Scalar::Float {
                     bi = builtins::lookup("__fsum").unwrap();
+                } else if !self.c.ty.is_rigid(r) && self.c.ty.name(r) == "Frac" {
+                    bi = builtins::lookup(&format!("__q{name}")).unwrap();
                 }
             }
             self.emit(e.pos, Op::BuiltinV { dst, b: bi as u32 });
@@ -1574,6 +1581,9 @@ impl<'a, 'm> Gen<'a, 'm> {
             }
             if name == "sum" && self.scalar(e) == Scalar::Float {
                 bi = builtins::lookup("__fsum").unwrap();
+            }
+            if (name == "sum" || name == "product") && self.is_frac(e) {
+                bi = builtins::lookup(&format!("__q{name}")).unwrap();
             }
             if name == "bfs" && self.bfs_many(e, &args[0]) {
                 bi = builtins::lookup("__bfs_many").unwrap();
@@ -2877,6 +2887,10 @@ impl<'a, 'm> Gen<'a, 'm> {
             "list" => {
                 let like = if chars || is_list { src_reg } else { NO_REG };
                 self.emit(pos, Op::ListNew { dst: acc, like });
+            }
+            "sum" | "product" if self.is_frac(e) => {
+                let k = self.const_idx(crate::frac::mk(i64::from(sink == "product"), 1));
+                self.emit(pos, Op::Const { dst: acc, k });
             }
             "count" | "sum" => {
                 if sink == "sum" && self.scalar(e) == Scalar::Float {

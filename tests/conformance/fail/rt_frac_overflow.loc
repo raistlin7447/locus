@@ -1,0 +1,10 @@
+// expect: E-RT-OVERFLOW
+// A Frac's numerator and denominator are Ints: a result whose reduced denominator does not fit aborts.
+def tiny(n: Int) -> Frac
+body
+  frac(1, n) + frac(1, n - 1)
+end tiny
+
+test sum_of_tiny
+  tiny(9_223_372_036_854_775_807) > 0
+end sum_of_tiny

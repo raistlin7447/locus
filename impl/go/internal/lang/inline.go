@@ -139,9 +139,15 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 	case "count", "sum", "product":
 		acc = fs.newSlot()
 		start := Int(0)
-		if sink == "product" {
+		switch {
+		case fs.isFracAt(e):
+			start = mkFrac(0, 1)
+			if sink == "product" {
+				start = mkFrac(1, 1)
+			}
+		case sink == "product":
 			start = Int(1)
-		} else if sink == "sum" && fs.typeOf(e) == tFloat {
+		case sink == "sum" && fs.typeOf(e) == tFloat:
 			start = Float(0)
 		}
 		fs.emit(pos, OpConst, fs.constIdx(start))

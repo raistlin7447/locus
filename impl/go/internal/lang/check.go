@@ -157,8 +157,15 @@ func (k *checker) expect(pos Pos, got, want *Ty, what string) bool {
 	}
 	fix := ""
 	g, w := got.prune(), want.prune()
-	if g.name == "Int" && w.name == "Float" || g.name == "Float" && w.name == "Int" {
+	switch {
+	case g.name == "Int" && w.name == "Float" || g.name == "Float" && w.name == "Int":
 		fix = "there are no implicit conversions: use to_float(x), or floor/round/trunc"
+	case g.name == "Frac" && w.name == "Float" || g.name == "Float" && w.name == "Frac":
+		fix = "a Frac mixes with an Int, not a Float: use to_float(f)"
+	case g.name == "Int" && w.name == "Frac":
+		fix = "frac(n) makes an Int a Frac"
+	case g.name == "Frac" && w.name == "Int":
+		fix = "to_int(f) for a whole Frac, or floor/ceil/round/trunc"
 	}
 	k.err(pos, "E-TYPE-MISMATCH", fix, "%s: expected %s, got %s", what, want, got)
 	return false
@@ -218,9 +225,9 @@ func (k *checker) lookup(name string) *Ty {
 	return nil
 }
 
-func isNum(t *Ty) bool { return !t.rigid && (t.name == "Int" || t.name == "Float") }
+func isNum(t *Ty) bool { return !t.rigid && (t.name == "Int" || t.name == "Float" || t.name == "Frac") }
 
-// numeric requires t to be Int or Float, for the operator or builtin named by what.
+// numeric requires t to be Int, Float or Frac, for the operator or builtin named by what.
 func (k *checker) numeric(pos Pos, t *Ty, what string) {
 	k.whenKnown(t, func(t *Ty) {
 		if !isNum(t) {
@@ -228,7 +235,7 @@ func (k *checker) numeric(pos Pos, t *Ty, what string) {
 			if t.name == "Text" && what == "`+`" {
 				fix = "join text with ++"
 			}
-			k.err(pos, "E-TYPE-OPERAND", fix, "%s needs Int or Float, got %s", what, t)
+			k.err(pos, "E-TYPE-OPERAND", fix, "%s needs Int, Float or Frac, got %s", what, t)
 		}
 	})
 }
@@ -422,7 +429,7 @@ func (k *checker) infer(e Expr, want bool) *Ty {
 		}
 		k.whenKnown(xt, func(t *Ty) {
 			if !isNum(t) && !isPos(t) {
-				k.err(e.Pos, "E-TYPE-OPERAND", "", "unary `-` needs Int, Float or Pos, got %s", t)
+				k.err(e.Pos, "E-TYPE-OPERAND", "", "unary `-` needs Int, Float, Frac or Pos, got %s", t)
 			}
 		})
 		return xt
@@ -550,26 +557,10 @@ func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
 		k.expect(pos, l, tyBool, "`"+op+"`")
 		k.expect(pos, r, tyBool, "`"+op+"`")
 		return tyBool
-	case "*", "/", "%":
-		return k.mulop(pos, op, l, r)
-	}
-	k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
-	switch op {
-	case "+", "-":
-		k.whenKnown(l, func(t *Ty) {
-			if !isNum(t) && !(t.name == "Pos" && !t.rigid) {
-				fix := ""
-				if t.name == "Text" && op == "+" {
-					fix = "join text with ++"
-				}
-				if t.name != "Text" && !t.rigid && k.c.prog.Types[t.name] != nil {
-					fix = "`+` and `-` work on Int, Float and the built-in `Pos { r: Int, c: Int }`"
-				}
-				k.err(pos, "E-TYPE-OPERAND", fix, "`%s` needs Int, Float or Pos, got %s", op, t)
-			}
-		})
-		return l
+	case "+", "-", "*", "/", "%":
+		return k.arithop(pos, op, l, r)
 	case "++":
+		k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
 		k.whenKnown(l, func(t *Ty) {
 			if t.rigid || t.name != "Text" && t.name != "List" {
 				k.err(pos, "E-TYPE-OPERAND", "convert with str(x)", "`++` joins two Texts or two Lists, got %s", t)
@@ -577,39 +568,68 @@ func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
 		})
 		return l
 	}
+	k.cmpop(pos, op, l, r)
 	return tyBool
 }
 
-func isPos(t *Ty) bool { return t.name == "Pos" && !t.rigid }
+func isPos(t *Ty) bool  { return t.name == "Pos" && !t.rigid }
+func isFrac(t *Ty) bool { return t.name == "Frac" && !t.rigid }
 
-// mulop types `*`, `/` and `%`: two Ints or two Floats, or a Pos scaled by an Int (`k * p`, `p * k`,
-// `p / k`, `p % k`). While a side that could be the Pos is unknown (a lambda parameter), it waits; if
-// that side stays unknown, both sides take one type, as for numbers.
-func (k *checker) mulop(pos Pos, op string, l, r *Ty) *Ty {
+// mixable reports whether t is Int or Frac, the two types an operator mixes (`f * 2`, `f == 0`).
+func mixable(t *Ty) bool { return isFrac(t) || t.name == "Int" && !t.rigid }
+
+// mixed reports whether l and r are an Int and a Frac, in either order.
+func mixed(l, r *Ty) bool { return mixable(l) && mixable(r) && isFrac(l) != isFrac(r) }
+
+// arithop types `+ - * / %`: two Ints, Floats or Fracs, or an Int with a Frac (exact, so the result is
+// a Frac); `+` and `-` on two Pos; and a Pos scaled by an Int (`k * p`, `p * k`, `p / k`, `p % k`).
+// While a side is unknown (a lambda parameter) and the other is an Int or Frac, or could be scaled, the
+// check waits; a side that stays unknown takes the plain rule: both sides one type.
+func (k *checker) arithop(pos Pos, op string, l, r *Ty) *Ty {
 	res := newVar()
+	scale := op == "*" || op == "/" || op == "%"
 	try := func(final bool) bool {
 		lt, rt, ft := l.prune(), r.prune(), res.prune()
 		result := func(t *Ty) { k.expect(pos, t, res, "`"+op+"` result") }
 		switch {
-		case isPos(lt) && isPos(rt):
+		case scale && isPos(lt) && isPos(rt):
 			k.err(pos, "E-TYPE-OPERAND", "apply it to each field: `Pos(a.r "+op+" b.r, a.c "+op+" b.c)`",
 				"`%s` scales a Pos by an Int, not by another Pos", op)
 			result(tyPos)
-		case isPos(lt):
+		case scale && isPos(lt):
 			k.expect(pos, r, tyInt, "a Pos scales by an Int")
 			result(tyPos)
-		case isPos(rt) && op == "*":
+		case scale && isPos(rt) && op == "*":
 			k.expect(pos, l, tyInt, "a Pos scales by an Int")
 			result(tyPos)
-		case isPos(rt):
+		case scale && isPos(rt):
 			k.err(pos, "E-TYPE-OPERAND", "", "`%s` needs the Pos on the left and an Int on the right: `p %s k`, "+
 				"got %s %s Pos", op, op, lt, op)
 			result(tyPos)
-		case !final && (ft.isVar() || isPos(ft)) && (lt.isVar() || rt.isVar() && op == "*"):
+		case mixed(lt, rt):
+			result(tyFrac)
+		case !final && (ft.isVar() || isPos(ft) || isFrac(ft)) &&
+			(scale && (lt.isVar() || rt.isVar() && op == "*") || lt.isVar() && mixable(rt) || rt.isVar() && mixable(lt)):
 			return false
 		default:
 			k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
-			k.numeric(pos, l, "`"+op+"`")
+			k.whenKnown(l, func(t *Ty) {
+				if isNum(t) || !scale && isPos(t) {
+					return
+				}
+				fix := ""
+				if t.name == "Text" && op == "+" {
+					fix = "join text with ++"
+				}
+				if !scale && t.name != "Text" && !t.rigid && k.c.prog.Types[t.name] != nil {
+					fix = "`+` and `-` work on Int, Float and the built-in `Pos { r: Int, c: Int }`"
+				}
+				if scale {
+					k.err(pos, "E-TYPE-OPERAND", fix, "`%s` needs Int, Float or Frac, got %s", op, t)
+				} else {
+					k.err(pos, "E-TYPE-OPERAND", fix, "`%s` needs Int, Float, Frac or Pos, got %s", op, t)
+				}
+			})
 			result(l)
 		}
 		return true
@@ -618,6 +638,25 @@ func (k *checker) mulop(pos Pos, op string, l, r *Ty) *Ty {
 		k.pending = append(k.pending, try)
 	}
 	return res
+}
+
+// cmpop types a comparison: both sides one type, or an Int and a Frac. A side that is unknown while
+// the other is an Int or Frac waits, as in arithop.
+func (k *checker) cmpop(pos Pos, op string, l, r *Ty) {
+	try := func(final bool) bool {
+		lt, rt := l.prune(), r.prune()
+		switch {
+		case mixed(lt, rt):
+		case !final && (lt.isVar() && mixable(rt) || rt.isVar() && mixable(lt)):
+			return false
+		default:
+			k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
+		}
+		return true
+	}
+	if !try(false) {
+		k.pending = append(k.pending, try)
+	}
 }
 
 func (k *checker) ident(e *Ident) *Ty {
