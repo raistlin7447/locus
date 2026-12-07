@@ -162,6 +162,9 @@ func pair(a, b Value) Value {
 	if v, ok := pairCtor.pack2(a, b); ok {
 		return v
 	}
+	if v, ok := pairCtor.pack2Chars(a, b); ok {
+		return v
+	}
 	d := (*data2)(unsafe.Pointer(newData(pairCtor, 2)))
 	d.f[0], d.f[1] = a, b
 	return dataVal(&d.DataObj)

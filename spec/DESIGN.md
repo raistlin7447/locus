@@ -398,16 +398,22 @@ Rust 20x and 70x slower. Profiles put day 3's time in building the record (an al
 hashing it (Go: a Go map keyed by a struct holding a string), and day 4's in dispatch and value moves.
 The changes, the same in both implementations:
 
-- **Small all-Int constructors are stored in the value.** A constructor other than `Some` with two
-  Int fields, or one, keeps them in the 16-byte value instead of an object, as `Some` already did:
-  - Go: the value points at a header shared by all of the constructor's packed values (`hdr.packed`,
-    made with the `CtorInfo`) and keeps the fields in `N`: two fields of -2^27 to 2^27 - 1, as
-    `(a + 2^27) << 28 | (b + 2^27)`, or one field of -2^55 to 2^55 - 1. `N` stays below the `someStep`
-    bit, so a `Some` still packs around it, and the packing keeps the fields' order, so equal headers
-    compare by `N` alone. The builtin constructors (`Ok`, `Err`, `Pair`) that the compiler registers
-    again per program share the builtins' header, so a `Pair` from `enumerate` and one from `Pair(a, b)`
-    look alike.
-  - Rust: two new variants, `Rec2(ctor, i32, i32)` and `Rec1(ctor, i64)`, among those that own no `Rc`.
+- **Small constructors are stored in the value.** A constructor other than `Some` with two fields that
+  are each a small Int or a one-character ASCII Text, or with one Int field, keeps them in the 16-byte
+  value instead of an object, as `Some` already did:
+  - Go: the value points at a header shared by all of the constructor's packed values of one layout
+    (`hdr.packed`: the field count, and a flag per field that is a character; four headers made with the
+    `CtorInfo`) and keeps the fields in `N`: two fields of 28 bits, an Int x of -2^27 to 2^27 - 1 as
+    x + 2^27 and a character as its code, at `a << 28 | b`; or one Int field of -2^55 to 2^55 - 1. `N`
+    stays below the `someStep` bit, so a `Some` still packs around it, and the packing keeps the fields'
+    order, so values with one header compare by `N` alone. The builtin constructors (`Ok`, `Err`, `Pair`)
+    that the compiler registers again per program share the builtins' headers, so a `Pair` from
+    `enumerate` and one from `Pair(a, b)` look alike. The all-Int case is small enough for Go to inline
+    into the VM; characters take a call.
+  - Rust: two new variants among those that own no `Rc`: `Rec2(word, i32, i32)`, whose first word is the
+    constructor id with a flag bit per field that is a character, and `Rec1(ctor, i64)`.
+  - Characters are what day 4 needs: `chars(b).enumerate()` makes `Pair(Int, Text)`s, and its loop
+    reads one per step. Other Texts (longer, empty, non-ASCII) keep the object.
   - Every constructor path (the `DATA` instruction, `with`, and the builtins' `pair`/`mkData` in Go,
     `Value::pair`/`Value::data` in Rust) packs when
     the fields allow, so equal values have one representation; outside the value code, fields are
@@ -417,7 +423,7 @@ The changes, the same in both implementations:
     `Rec2` as one word.
   Values outside the ranges get an object as before, so nothing changes for a program.
   `pass/small_records.loc` checks equality, keys, order, `with` and display on both sides of each limit.
-  Day 3 part 2: Go 57 to 40 ms from this alone.
+  Day 3 part 2: Go 57 to 40 ms from this alone; day 4 part 1 (6,757 Pairs built) Go 1.85 to 1.69 ms.
 - **Field reads of packed values in place.** Go's `FIELD_LL` and `FIELD_STORE` decode a packed record
   and unwrap a `Some` packed into its value's object without calling `field` (Go does not inline it):
   day 3 part 2 40 to 36 ms.
@@ -425,9 +431,11 @@ The changes, the same in both implementations:
   by one that copies the register as 16 bytes, stalls the CPU's store forwarding (a load cannot take its
   bytes from two stores; about 12 cycles). `Value` is now `repr(u8)`, so the VM writes Int, Float and
   Bool results, and `Some` of a short Text (an SText's bytes with another tag), as one 16-byte store
-  (`set_words`). `FieldAt` writes a packed field on its own path rather than through the merged arms,
-  which built the Int in a stack temporary the same way: with `Rec2` and the old `FieldAt`, day 3 was no
-  faster than with an `Rc` per `Point`. Day 4 part 2 12.6 to 11.2 ms.
+  (`set_words`). `FieldAt` and `ListPairStep` write a packed field on their own path rather than through
+  the merged arms, which built the value in a stack temporary the same way: with `Rec2` and the old
+  `FieldAt`, day 3 was no faster than with an `Rc` per `Point`, and packing day 4's `Pair(i, c)` lost
+  1.3 ms until `ListPairStep` stored the character whole (the next instruction, `Some(c)`, copies it).
+  Day 4 part 2 12.6 to 11.2 ms, then to 10.0 ms with packed Pairs.
 - **Short Text equality in two words** (Rust): an SText's bytes past its length are zero, so two are
   equal when their 15 bytes are, two overlapping 8-byte compares; the slice compare called `memcmp`.
   `JmpEqT`/`EqT` use it without the general `equal`. Day 3 part 1 0.85 to 0.72 ms.
@@ -436,10 +444,21 @@ The changes, the same in both implementations:
   `copy`, one write-barrier check per copy instead of per element; Rust: plain stores for a value without
   an `Rc` instead of a clone call each).
 
-Results (release, warm median of `--repeat 40`): day 3 part 2 Go 57 to 36 ms, Rust 51 to 36 ms; day 4
-part 2 Go 10.4 to 9.5 ms, Rust 12.6 to 11.1 ms; no other part slower by more than noise. What is left on
-both days is dispatch: day 3's pair loop is 12 instructions per pair at 2.5 ns each, and day 4's is 6
-per step. Fewer, larger instructions (or the native tier) are the next lever, not value layout.
+Results (AoC2026 TIMINGS.md, release, median of 11 single runs, before and after; Go / Rust):
+
+| Part | Go | Rust |
+| --- | ---: | ---: |
+| Day 3 part 1 | 0.76 to 0.77 ms | 0.89 to 0.76 ms |
+| Day 3 part 2 | 58.9 to 36.6 ms | 52.2 to 37.7 ms |
+| Day 4 part 1 | 2.15 to 1.96 ms | 1.79 to 1.68 ms |
+| Day 4 part 2 | 10.5 to 9.6 ms | 12.6 to 10.0 ms |
+| Day 5 part 2 | 8.34 to 8.26 ms | 6.10 to 5.58 ms |
+
+Other parts are level within noise (Go's day 2 part 2, 0.054 to 0.060 ms on single cold runs, is level
+in repeated ones). Claude's Rust still takes 2.6 and 0.16 ms on the two targets: what is left on both
+days is dispatch. Day 3's pair loop is 12 instructions per pair at about 2.5 ns each and day 4's is 6
+per step, with the list read a chain of dependent loads. Fewer, larger instructions or the native
+tier are the next lever, not value layout.
 
 Notes for the next change to the dispatch loops: in Go, any edit to `run` moves the other handlers'
 code, and day 3 part 1 moved by 5% with handlers it does not run; in Rust, adding cases to `run` changed

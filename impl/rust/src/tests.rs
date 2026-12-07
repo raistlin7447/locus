@@ -99,6 +99,8 @@ fn value_tags() {
     assert!(matches!(v, Value::Bool(true)));
     v.set_float(2.5);
     assert!(matches!(v, Value::Float(f) if f == 2.5));
+    v.set_ascii(b'z');
+    assert!(equal(&v, &Value::ascii(b'z')));
     assert!(v.set_some_stext(&Value::ascii(b'q')));
     assert!(equal(&v, &Value::some(Value::ascii(b'q'))));
 }

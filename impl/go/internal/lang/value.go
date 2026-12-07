@@ -49,7 +49,7 @@ type hdr struct {
 	builtin bool  // functions: a *Builtin rather than a *Closure
 	someOf  Kind  // someScalar headers: 1 + the kind of the Unit, Bool, Int or Float inside the Some
 	nf      uint8 // data objects: the number of fields stored inline after the object, or bigData
-	packed  uint8 // packed constructor headers: the number of Int fields kept in N (see packData)
+	packed  uint8 // packed constructor headers: the number of fields kept in N, | packChar0/1 flags
 }
 
 var (
@@ -415,47 +415,86 @@ type CtorInfo struct {
 	Siblings []string // all constructors of the union, for exhaustiveness
 	// FieldTypes are the fields' annotated scalar types, checked whenever a value is built (nil: none).
 	FieldTypes []sType
-	// packed is the shared header of this constructor's values that keep their fields in N, or nil.
-	packed *DataObj
+	// packed are the shared headers of this constructor's values that keep their fields in N, one per
+	// layout (which fields are one-character Texts: packChar0, packChar1), or nil.
+	packed *[4]DataObj
 }
 
-// Constructor values with one or two small Int fields need no object (AoC day 3 probes a Set with a
-// fresh `Point(r, c)` millions of times). Such a value points at its constructor's packed header and
-// keeps the fields in N, below someStep, so a Some can still be packed around it:
-//   - one field a, with -2^55 <= a < 2^55: N = a + 2^55;
-//   - two fields a, b, each in -2^27 <= x < 2^27: N = (a + 2^27) << 28 | (b + 2^27).
+// Constructor values with one or two small fields need no object (AoC day 3 probes a Set with a fresh
+// `Point(r, c)` millions of times; day 4 loops over `Pair(i, c)`s of an index and a character). Such a
+// value points at one of its constructor's packed headers and keeps the fields in N, below someStep,
+// so a Some can still be packed around it:
+//   - one Int field a, with -2^55 <= a < 2^55: N = a + 2^55;
+//   - two fields, each an Int x with -2^27 <= x < 2^27, kept as x + 2^27, or a one-character ASCII
+//     Text, kept as its code (the header's packChar0/packChar1 bit says which): N = a << 28 | b.
 //
 // Every constructor path packs when the fields allow it, so equal values look alike and one record
 // type's Set keys hash as a word (keyIndex). Other code reads fields only through field and nfields.
 const (
-	packBits = 28
-	packOff  = 1 << (packBits - 1)
-	packMask = 1<<packBits - 1
-	pack1Off = 1 << 55
+	packBits  = 28
+	packOff   = 1 << (packBits - 1)
+	packMask  = 1<<packBits - 1
+	pack1Off  = 1 << 55
+	packChar0 = 4 // hdr.packed: field 0 is a one-character ASCII Text
+	packChar1 = 8 // hdr.packed: field 1 is
 )
 
-// initPacked gives ci a packed header if its values can have one. Some has its own packing.
+// initPacked gives ci packed headers if its values can have them. Some has its own packing.
 func (ci *CtorInfo) initPacked() {
 	if n := len(ci.Fields); (n == 1 || n == 2) && ci.ID != someID {
-		ci.packed = &DataObj{hdr{kind: KData, packed: uint8(n)}, ci}
+		ci.packed = new([4]DataObj)
+		for layout := range ci.packed {
+			ci.packed[layout] = DataObj{hdr{kind: KData, packed: uint8(n | layout<<2)}, ci}
+		}
 	}
 }
 
 // pack1 is ci(a) without an object, when ci and a allow it.
 func (ci *CtorInfo) pack1(a Value) (Value, bool) {
 	if ci.packed != nil && a.IsInt() && uint64(a.N+pack1Off) < someStep {
-		return Value{p: unsafe.Pointer(ci.packed), N: a.N + pack1Off}, true
+		return Value{p: unsafe.Pointer(&ci.packed[0]), N: a.N + pack1Off}, true
 	}
 	return Value{}, false
 }
 
-// pack2 is ci(a, b) without an object, when ci, a and b allow it.
+// pack2 is ci(a, b) without an object for two Ints, the common case, when ci allows it. Small enough
+// for Go to inline into the VM; pack2Chars covers the rest.
 func (ci *CtorInfo) pack2(a, b Value) (Value, bool) {
-	if ci.packed != nil && a.IsInt() && b.IsInt() && uint64(a.N+packOff) <= packMask &&
-		uint64(b.N+packOff) <= packMask {
-		return Value{p: unsafe.Pointer(ci.packed), N: (a.N+packOff)<<packBits | (b.N + packOff)}, true
+	if a.IsInt() && b.IsInt() && uint64(a.N+packOff)|uint64(b.N+packOff) <= packMask && ci.packed != nil {
+		return Value{p: unsafe.Pointer(&ci.packed[0]), N: (a.N+packOff)<<packBits | (b.N + packOff)}, true
 	}
 	return Value{}, false
+}
+
+// pack2Chars is ci(a, b) without an object, when ci, a and b allow it.
+//
+//go:noinline
+func (ci *CtorInfo) pack2Chars(a, b Value) (Value, bool) {
+	if ci.packed == nil {
+		return Value{}, false
+	}
+	x, cx, ok := packSlot(a)
+	if !ok {
+		return Value{}, false
+	}
+	y, cy, ok := packSlot(b)
+	if !ok {
+		return Value{}, false
+	}
+	return Value{p: unsafe.Pointer(&ci.packed[cx|cy<<1]), N: x<<packBits | y}, true
+}
+
+// packSlot is v as a packed field: its bits, and 1 if it is a character.
+func packSlot(v Value) (int64, int, bool) {
+	switch {
+	case v.IsInt():
+		return v.N + packOff, 0, uint64(v.N+packOff) <= packMask
+	case v.p != nil && (*hdr)(v.p).kind == KText && v.N == 1:
+		if s := v.S(); len(s) == 1 && s[0] < utf8.RuneSelf {
+			return int64(s[0]), 1, true
+		}
+	}
+	return 0, 0, false
 }
 
 // makeData is ci(fields...), packed when it can be. The caller has checked the field types.
@@ -469,21 +508,25 @@ func makeData(ci *CtorInfo, fields []Value) Value {
 		if v, ok := ci.pack2(fields[0], fields[1]); ok {
 			return v
 		}
+		if v, ok := ci.pack2Chars(fields[0], fields[1]); ok {
+			return v
+		}
 	}
 	d := newData(ci, len(fields))
 	copy(d.fields(), fields)
 	return dataVal(d)
 }
 
-// packedField is field i of a packed value v (not wrapped in a Some).
-func packedField(v Value, n uint8, i int) Value {
-	if n == 1 {
+// packedField is field i of a packed value v (not wrapped in a Some) whose header has packed p.
+func packedField(v Value, p uint8, i int) Value {
+	if p == 1 {
 		return Int(v.N - pack1Off)
 	}
-	if i == 0 {
-		return Int(v.N>>packBits - packOff)
+	bits := v.N >> (packBits * (1 - i)) & packMask
+	if p&(packChar0<<i) != 0 {
+		return asciiText[bits]
 	}
-	return Int(v.N&packMask - packOff)
+	return Int(bits - packOff)
 }
 
 // isPacked reports whether v is a constructor value kept in N (not wrapped in a Some).
@@ -583,7 +626,7 @@ func (v Value) nfields() int {
 	}
 	if d := v.data(); d.nf != bigData {
 		if d.packed != 0 {
-			return int(d.packed)
+			return int(d.packed & 3)
 		}
 		return int(d.nf)
 	}
@@ -598,7 +641,7 @@ func (v Value) field(i int) Value {
 		return Value{p: v.p, N: v.N - someStep}
 	}
 	if d := v.data(); d.nf != bigData {
-		if d.packed != 0 && uint(i) < uint(d.packed) {
+		if d.packed != 0 && uint(i) < uint(d.packed&3) {
 			return packedField(v, d.packed, i)
 		}
 		if uint(i) >= uint(d.nf) {

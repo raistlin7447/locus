@@ -36,6 +36,11 @@
   edit to the VM or checker, build 1.3 to 2.0 s against 0.95 s, then tests 2.8 s against 2.2 s; `build.ps1`
   10 s against 6 to 9 s. How: one crate, incremental release builds, in-crate tests run in-process
   (DESIGN.md "Rust implementation").
+- Cheaper values (2026-12-07): small constructors (one Int, or two fields each a small Int or an ASCII
+  character) live in the value in both implementations, and Rust writes scalars as whole 16-byte stores.
+  AoC release, Go / Rust: day 3 part 2 58.9 to 36.6 / 52.2 to 37.7 ms, day 4 part 2 10.5 to 9.6 / 12.6
+  to 10.0 ms; no part slower. Claude's Rust is still 14x and 60x ahead on these two: what is left is
+  dispatch (DESIGN.md "Records without objects").
 
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
@@ -59,8 +64,10 @@
 - Toward the two goals in DESIGN.md:
   - Baselines (AoC2026, from day 6): Claude solves each day in Python and Rust too, in fresh sessions,
     with the same logging, so "faster than today's languages" is measured, not assumed.
-  - A Rust implementation in `impl/rust/`: done (2026-12-07), see "Done". Next for it: day 4 part 2
-    (12.5 ms against Go's 10.6), keeping it in step with Go as the language changes, then the native tier.
+  - A Rust implementation in `impl/rust/`: done (2026-12-07), see "Done". Next for it: keeping it in
+    step with Go as the language changes, then the native tier. Day 4 part 2 is now 10.0 ms against
+    Go's 9.6 (it was 12.5 against 10.6).
+  - Next speed sessions, chosen by the user: a grid type in the stdlib, then the Cranelift tier.
   - A native tier in the Rust implementation: Cranelift for `locus run` on real input, while `check`
     and `test` keep the instant-start VM. LLVM for `--release` only if Cranelift leaves a gap.
   - Speed that only Locus can have: automatic parallelism for pure `map`/`filter`/`fold` over large

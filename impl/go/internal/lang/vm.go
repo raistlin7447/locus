@@ -467,6 +467,11 @@ func (vm *VM) run(stopAt int) Value {
 					vm.stack[base+int(in.B)+1] = share(*(*Value)(unsafe.Add(f, unsafe.Sizeof(Value{}))))
 					break
 				}
+				if h := (*hdr)(x.p); h.packed&3 == 2 && uint64(x.N) < someStep {
+					vm.stack[base+int(in.B)] = packedField(x, h.packed, 0)
+					vm.stack[base+int(in.B)+1] = packedField(x, h.packed, 1)
+					break
+				}
 				vm.stack[base+int(in.B)] = share(x.field(0))
 				vm.stack[base+int(in.B)+1] = share(x.field(1))
 			} else {
@@ -747,6 +752,11 @@ func (vm *VM) run(stopAt int) Value {
 			if f := x.inlineFields(2); f != nil {
 				vm.stack[base+int(in.B)] = share(*(*Value)(f))
 				vm.stack[base+int(in.C)] = share(*(*Value)(unsafe.Add(f, unsafe.Sizeof(Value{}))))
+				break
+			}
+			if h := (*hdr)(x.p); h.packed&3 == 2 && uint64(x.N) < someStep {
+				vm.stack[base+int(in.B)] = packedField(x, h.packed, 0)
+				vm.stack[base+int(in.C)] = packedField(x, h.packed, 1)
 				break
 			}
 			vm.stack[base+int(in.B)] = share(x.field(0))

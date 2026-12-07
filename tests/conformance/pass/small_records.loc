@@ -51,7 +51,8 @@ test equality_across_the_limits
   let ps = points()
   ps == edges.map(fn(e) => Point(e, -e)) and ps.all(fn(p) => p == Point(p.x, p.y))
     and Point(134_217_727, 0) != Point(134_217_728, 0) and Point(0, -134_217_728) != Point(0, -134_217_729)
-    and Point(2_147_483_647, 1) != Point(2_147_483_648, 1) and Turn(36_028_797_018_963_967) != Turn(36_028_797_018_963_968)
+    and Point(2_147_483_647, 1) != Point(2_147_483_648, 1)
+    and Turn(36_028_797_018_963_967) != Turn(36_028_797_018_963_968)
     and Step(1, 2) != Jump(1, 2) and Step(1, 2) == Step(1, 2) and Turn(5) == Turn(5) and Turn(5) != Stop
     and Some(Point(1, 2)) == Some(Point(1, 2)) and Some(Point(1, 2)) != Some(Point(2, 1))
     and Some(Some(Point(-1, 5))) == Some(Some(Point(-1, 5))) and Ok(3) == Ok(3) and Ok(3) != Ok(4)
@@ -80,7 +81,8 @@ end set_and_map_keys
 
 test order_is_lexicographic
   let ps = points()
-  sort(ps).map(_.x) == sort(edges) and sort([Point(1, 5), Point(1, -5), Point(-1, 9)]) == [Point(-1, 9), Point(1, -5), Point(1, 5)]
+  sort(ps).map(_.x) == sort(edges)
+    and sort([Point(1, 5), Point(1, -5), Point(-1, 9)]) == [Point(-1, 9), Point(1, -5), Point(1, 5)]
     and Point(134_217_727, 0) < Point(134_217_728, -9) and Point(-134_217_729, 0) < Point(-134_217_728, 0)
     and Point(0, 2_147_483_647) < Point(0, 2_147_483_648) and min(ps).x == -9_223_372_036_854_775_807
     and sort([Turn(2), Turn(-36_028_797_018_963_969), Turn(36_028_797_018_963_968)])
@@ -97,3 +99,20 @@ test with_and_pairs
     and [1, 2, 3].pairs().map(fn(q) => q.first * 10 + q.second) == [12, 13, 23]
     and zip([1, 2], [3, 4]) == [pair(1, 3), Pair(2, 4)] and pair(1, 2).second == 2
 end with_and_pairs
+
+// A field that is a one-character ASCII Text packs too; other Texts keep the object.
+test character_fields
+  let cs = chars("ab?é").enumerate()
+  let mixed = [Pair(1, "a"), Pair(1, "ab"), Pair(1, "é"), Pair(1, ""), Pair(134_217_728, "a")]
+  cs == [Pair(0, "a"), Pair(1, "b"), Pair(2, "?"), Pair(3, "é")] and cs.map(_.second) == ["a", "b", "?", "é"]
+    and cs.filter(_.second != "?").map(_.first) == [0, 1, 3] and set_of(cs).contains(pair(1, "b"))
+    and not set_of(cs).contains(Pair(1, "a")) and set_of(mixed).length() == 5
+    and mixed.map(show) == ["Pair { first: 1, second: \"a\" }", "Pair { first: 1, second: \"ab\" }",
+      "Pair { first: 1, second: \"é\" }", "Pair { first: 1, second: \"\" }",
+      "Pair { first: 134217728, second: \"a\" }"]
+    and sort(mixed) == [Pair(1, ""), Pair(1, "a"), Pair(1, "ab"), Pair(1, "é"), Pair(134_217_728, "a")]
+    and Pair("a", "b") == pair("a", "b") and Pair("a", "b") < Pair("b", "a") and Pair("a", "b") != Pair("a", "c")
+    and (Pair(1, "a") with { second: "xyz" }).second == "xyz" and (Pair(1, "xyz") with { second: "q" }) == Pair(1, "q")
+    and Some(Pair(2, "z")) == Some(pair(2, "z")) and set_of([Some(Pair(2, "z"))]).contains(Some(Pair(2, "z")))
+    and zip(chars("xy"), [1, 2]) == [Pair("x", 1), Pair("y", 2)] and map_of(zip(chars("xy"), [1, 2]))["y"] == 2
+end character_fields

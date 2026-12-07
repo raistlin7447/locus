@@ -793,8 +793,13 @@ impl<'p> Vm<'p> {
                     // Its own write: merged with the arms below, the Int is built in a stack temporary
                     // by two narrow stores and reloaded whole, which stalls store forwarding.
                     match *r!(x) {
-                        Value::Rec2(_, a, b) => {
-                            r!(dst).set_int(if i == 0 { a } else { b } as i64);
+                        Value::Rec2(c, a, b) => {
+                            let x = if i == 0 { a } else { b };
+                            if c <= REC_CTOR {
+                                r!(dst).set_int(x as i64); // two Ints, the common case
+                            } else {
+                                r!(dst).set_rec2_field(c, x, i as usize);
+                            }
                             continue;
                         }
                         Value::SomeI(n) | Value::Rec1(_, n) => {
@@ -1066,7 +1071,14 @@ impl<'p> Vm<'p> {
                     if let Some(v) = l.get(i as usize) {
                         let (p, q) = match v {
                             Value::Data(d) => (d.fields()[0].clone(), d.fields()[1].clone()),
-                            Value::Rec2(_, x, y) => (Value::Int(*x as i64), Value::Int(*y as i64)),
+                            &Value::Rec2(c, x, y) => {
+                                // Each field in one store (see Value::set_words).
+                                r!(a).set_rec2_field(c, x, 0);
+                                r!(a + 1).set_rec2_field(c, y, 1);
+                                r!(idx).set_int(i + 1);
+                                ip = top as usize;
+                                continue;
+                            }
                             v => {
                                 let s = self.show(v);
                                 fail!("E-RT-FOR-PATTERN", "element {} does not match the `for` pattern", s)
@@ -1239,14 +1251,15 @@ impl<'p> Vm<'p> {
                     format!("{} has no field {name}", self.prog.ctors[d.ctor as usize].name),
                 ))
             }
-            Value::Rec2(c, ..) | Value::Rec1(c, _) => {
-                let i = self.prog.field_pos[field as usize][*c as usize];
+            Value::Rec2(..) | Value::Rec1(..) => {
+                let c = x.tag().unwrap();
+                let i = self.prog.field_pos[field as usize][c as usize];
                 if i >= 0 {
                     return Ok(x.field(i as usize));
                 }
                 Err(rt(
                     "E-RT-FIELD",
-                    format!("{} has no field {name}", self.prog.ctors[*c as usize].name),
+                    format!("{} has no field {name}", self.prog.ctors[c as usize].name),
                 ))
             }
             Value::SomeI(_) | Value::SomeS(_) => {

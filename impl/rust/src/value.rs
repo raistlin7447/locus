@@ -15,6 +15,7 @@ use crate::compiler::SOME_ID;
 pub const SMALL: usize = 14;
 
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub struct SmallStr {
     len: u8,
     buf: [u8; SMALL],
@@ -65,10 +66,12 @@ pub enum Value {
     /// `Value::some` always packs these two, so equal values have the same variant.
     SomeI(i64),
     SomeS(SmallStr),
-    /// A constructor value other than `Some` with two Int fields that fit an i32 (AoC day 3's
-    /// `Point(r, c)`, probed in a Set millions of times), or with one Int field: no object, and a Set
-    /// key hashes as two words. Every constructor path packs these (`Value::rec2`, `Value::rec1`), so
-    /// equal values have the same variant.
+    /// A constructor value other than `Some` with two fields that are each an Int that fits an i32 or
+    /// a one-character ASCII Text (AoC day 3's `Point(r, c)`, probed in a Set millions of times; day 4's
+    /// `Pair(i, c)`), or with one Int field: no object, and a Set key hashes as two words. Rec2's first
+    /// word is the constructor id with REC_CHAR0/REC_CHAR1 set for a field that is a character, kept
+    /// as its code. Every constructor path packs these (`Value::rec2`, `Value::rec1`), so equal values
+    /// have the same variant.
     Rec2(u32, i32, i32),
     Rec1(u32, i64),
     Text(Rc<TextObj>),
@@ -146,6 +149,22 @@ impl Value {
         self.set_words(TAG_FLOAT as u64, f.to_bits());
     }
 
+    /// Replaces the value with the one-character Text of ASCII code c.
+    #[inline(always)]
+    pub fn set_ascii(&mut self, c: u8) {
+        self.set_words(TAG_STEXT as u64 | 1 << 8 | (c as u64) << 16, 0);
+    }
+
+    /// Replaces the value with field i of a Rec2 whose first word is cl, in one store.
+    #[inline(always)]
+    pub fn set_rec2_field(&mut self, cl: u32, x: i32, i: usize) {
+        if cl & (REC_CHAR0 >> i) != 0 {
+            self.set_ascii(x as u8);
+        } else {
+            self.set_int(x as i64);
+        }
+    }
+
     #[inline(always)]
     pub fn set_bool(&mut self, b: bool) {
         self.set_words(TAG_BOOL as u64 | (b as u64) << 8, 0);
@@ -198,7 +217,13 @@ const _: () = assert!(std::mem::size_of::<Value>() == 16);
 pub const TAG_BOOL: u8 = 1;
 pub const TAG_INT: u8 = 2;
 pub const TAG_FLOAT: u8 = 3;
+pub const TAG_STEXT: u8 = 4;
 pub const TAG_SOME_S: u8 = 8;
+
+/// Flags in a Rec2's first word: field 0 or 1 is a one-character Text. The rest is the constructor id.
+pub const REC_CHAR0: u32 = 1 << 31;
+pub const REC_CHAR1: u32 = 1 << 30;
+pub const REC_CTOR: u32 = REC_CHAR1 - 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -350,15 +375,44 @@ impl Value {
         }
     }
 
-    /// ctor(a, b) for any constructor but `Some`, packed when both fields are small Ints.
-    #[inline]
+    /// ctor(a, b) for any constructor but `Some`, packed when each field is a small Int or a
+    /// one-character ASCII Text.
+    #[inline(always)]
     pub fn rec2(ctor: u32, a: Value, b: Value) -> Value {
         if let (Value::Int(x), Value::Int(y)) = (&a, &b)
             && let (Ok(x), Ok(y)) = (i32::try_from(*x), i32::try_from(*y))
         {
             return Value::Rec2(ctor, x, y);
         }
+        Value::rec2_chars(ctor, a, b)
+    }
+
+    #[inline(never)]
+    fn rec2_chars(ctor: u32, a: Value, b: Value) -> Value {
+        if let (Some((x, cx)), Some((y, cy))) = (a.rec_slot(), b.rec_slot()) {
+            let flags = if cx { REC_CHAR0 } else { 0 } | if cy { REC_CHAR1 } else { 0 };
+            return Value::Rec2(ctor | flags, x, y);
+        }
         Value::Data(Rc::new(DataObj::two(ctor, a, b)))
+    }
+
+    /// The value as a Rec2 field: its bits, and whether it is a character.
+    fn rec_slot(&self) -> Option<(i32, bool)> {
+        match self {
+            Value::Int(n) => i32::try_from(*n).ok().map(|x| (x, false)),
+            Value::SText(t) if t.len == 1 && t.buf[0] < 0x80 => Some((t.buf[0] as i32, true)),
+            _ => None,
+        }
+    }
+
+    /// Field i of a Rec2 whose first word is cl.
+    #[inline(always)]
+    pub fn rec2_field(cl: u32, x: i32, i: usize) -> Value {
+        if cl & (REC_CHAR0 >> i) != 0 {
+            Value::ascii(x as u8)
+        } else {
+            Value::Int(x as i64)
+        }
     }
 
     /// ctor(a) for any constructor but `Some`, packed when the field is an Int.
@@ -455,7 +509,8 @@ impl Value {
             Value::Tag(t) => Some(*t),
             Value::Data(d) => Some(d.ctor),
             Value::SomeI(_) | Value::SomeS(_) => Some(SOME_ID),
-            Value::Rec2(c, ..) | Value::Rec1(c, _) => Some(*c),
+            Value::Rec2(c, ..) => Some(*c & REC_CTOR),
+            Value::Rec1(c, _) => Some(*c),
             _ => None,
         }
     }
@@ -467,7 +522,7 @@ impl Value {
             Value::Data(d) => f(d.fields()),
             Value::SomeI(n) => f(&[Value::Int(*n)]),
             Value::SomeS(s) => f(&[Value::SText(*s)]),
-            Value::Rec2(_, a, b) => f(&[Value::Int(*a as i64), Value::Int(*b as i64)]),
+            Value::Rec2(c, a, b) => f(&[Value::rec2_field(*c, *a, 0), Value::rec2_field(*c, *b, 1)]),
             Value::Rec1(_, a) => f(&[Value::Int(*a)]),
             _ => f(&[]),
         }
@@ -480,7 +535,7 @@ impl Value {
             Value::Data(d) => d.fields()[i].clone(),
             Value::SomeI(n) => Value::Int(*n),
             Value::SomeS(s) => Value::SText(*s),
-            Value::Rec2(_, a, b) => Value::Int(if i == 0 { *a } else { *b } as i64),
+            Value::Rec2(c, a, b) => Value::rec2_field(*c, if i == 0 { *a } else { *b }, i),
             Value::Rec1(_, a) => Value::Int(*a),
             _ => panic!("field of a value that is not data"),
         }
