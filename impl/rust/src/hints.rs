@@ -139,3 +139,29 @@ pub fn token_hint(prev: Option<&Token>, t: &Token) -> &'static str {
         _ => "",
     }
 }
+
+/// The fix for what a match arm cannot hold: a `let`, or a second statement.
+pub const ARM_BODY_FIX: &str = "wrap statements in `do ... end do`: `pattern -> do ... end do`";
+
+/// Whether t, where the next match arm's pattern should start, can only start a statement: the line
+/// belongs to the arm above.
+pub fn arm_statement_start(t: &Token) -> bool {
+    match t.kind {
+        TokKind::Keyword => matches!(
+            t.text.as_str(),
+            "let" | "var" | "if" | "for" | "while" | "match" | "do" | "return" | "break" | "continue"
+        ),
+        TokKind::Punct => is_assign_op(&t.text),
+        _ => false,
+    }
+}
+
+/// Whether t, right after an arm's pattern, shows that the "pattern" was the start of a statement:
+/// `total += x`, `seen.add(p)`, `m[k] = v`, `print(x)`.
+pub fn arm_statement_after_pattern(t: &Token) -> bool {
+    t.kind == TokKind::Punct && (is_assign_op(&t.text) || t.text == "." || t.text == "[" || t.text == "(" && !t.nl)
+}
+
+fn is_assign_op(s: &str) -> bool {
+    matches!(s, "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "++=")
+}

@@ -73,7 +73,7 @@ Float, Bool and Text ones); the checker makes those failures unreachable from `l
 
 | Form | Example |
 | --- | --- |
-| Literals | `42`, `1_000_000`, `-3`, `2.5`, `true`, `"a\tb\n"`, `"""` multi-line `"""` |
+| Literals | `42`, `1_000_000`, `-3`, `2.5`, `true`, `unit` (the one Unit value), `"a\tb\n"`, `"""` multi-line `"""` |
 | List | `[1, 2, 3]` |
 | Record | `Point { x: 1, y: 2 }`, positional `Point(1, 2)`, update `p with { x: 5 }` |
 | Union | `Step(1, 0)`, `Stop`, `Some(3)`, `None` |
@@ -117,8 +117,12 @@ end match
 `"L"`, `true`), a constructor with sub-patterns (`Some(Pair(a, _))`; records match
 positionally), or a text pattern. A match over a union must cover every constructor or end with
 `_`/a name; a record pattern of names, `_` and such records always matches, so `Some(Pair(n, p))`
-covers `Some`. A match on literals or text patterns needs a final `_` arm. An arm body is one
-expression; use `do ... end do` for more.
+covers `Some`. A match on literals or text patterns needs a final `_` arm.
+
+An arm body is one expression (`break`, `continue` and `return x` are expressions) or one assignment
+(`Some(v) -> total += v`, `m[k] = v`), whose value is `unit`; `None -> unit` does nothing. A `let`
+or a second statement needs `do ... end do`. Blocks (`if` branches, loop bodies, `do`) hold any
+statements, and one whose last statement is not an expression has value `unit`.
 
 A text pattern joins text literals and names (or `_`) with `++`; each name binds Text. A name ends at
 the first occurrence of the literal after it, a leading literal must start the text and a trailing

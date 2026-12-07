@@ -1,0 +1,11 @@
+// expect: E-TYPE-MISMATCH
+// An assignment arm is Unit, so a match whose value is used cannot mix it with an Int arm.
+def f(o: Option[Int]) -> Int
+body
+  var n = 0
+  let r = match o
+    Some(x) -> n = x
+    None -> 0
+  end match
+  r
+end f

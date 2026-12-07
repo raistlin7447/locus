@@ -1,0 +1,10 @@
+// expect: E-PARSE-ARM-BODY
+// fix: wrap statements in `do ... end do`
+// A `let` in an arm would bind a name nothing can use: the arm holds one expression or assignment.
+def f(o: Option[Int]) -> Int
+body
+  match o
+    Some(x) -> let y = x * 2
+    None -> 0
+  end match
+end f

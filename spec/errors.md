@@ -21,6 +21,7 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | E-PARSE-CHAINED-COMPARISON | `a < b < c`; write `a < b and b < c` |
 | E-PARSE-VAR-PATTERN | `var` with a destructuring pattern |
 | E-PARSE-FOR-VARS | `for` binds one or two patterns |
+| E-PARSE-ARM-BODY † | A match arm holding a `let`, or a second statement on the lines after it; the fix wraps them in `do ... end do` |
 | E-PARSE-PLACEHOLDER † | `_` used twice in one call argument, outside any call argument, or for an explicit `fn`'s parameter |
 
 ## Checking

@@ -201,6 +201,22 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   and runtime error is appended to a file; the AoC repo counts them per day (`DRAFTS.md`). It is opt-in
   and an environment variable, so conformance runs and other users log nothing, and it never records
   answers or input.
+- **A match arm holds one expression or one assignment; `unit` is a literal** (AoC day 7). Day 7 needed
+  `do m[name] = Between(a, b) end do` in three arms, and `None -> unit` failed with
+  `E-NAME-UNDEFINED` though the spec said an `if` without `else` "has value `unit`"; the parse error at
+  the `=` read as a broken pattern. Rust (`pat => x += 1,`), Kotlin and Scala all take an assignment
+  as an arm, so an LLM writes one. The arm's value is Unit, like a block that ends in an assignment, so
+  a match whose value is used still cannot mix it with an Int arm (`E-TYPE-MISMATCH`). `break`,
+  `continue` and `return x` were already expressions. A `let` stays out (the name would die with the
+  arm), and so do several statements: arms end where the next pattern starts, and a pattern looks like
+  an expression (`total` in `total += x`), so a multi-statement arm would need lookahead to tell a
+  statement from the next arm, with `if` meaning both a guard and a statement. A one-statement arm
+  keeps the grammar simple; the line that follows instead gets `E-PARSE-ARM-BODY` with the
+  `do ... end do` fix, detected where the next arm should start (a statement keyword or an assignment
+  operator) or right after its "pattern" (`=`, `op=`, `.`, `[`, a same-line `(`). Blocks (`if`, loops,
+  `do`) keep holding any statements. The parser lowers an assignment arm to a one-statement block and
+  `unit` to an empty block, so the checker, both code generators and the native tier need nothing new.
+  `unit` is a keyword like `true`; no program used it as a name.
 
 ## Grid and Pos (AoC day 3, both implementations)
 

@@ -1073,6 +1073,15 @@ impl Parser {
                     self.next();
                     return Ok(self.mk(t.pos, ExprKind::Bool(t.text == "true")));
                 }
+                "unit" => {
+                    // `unit` is the empty block's value, so it needs no node of its own.
+                    self.next();
+                    let b = Block {
+                        pos: t.pos,
+                        stmts: vec![],
+                    };
+                    return Ok(self.mk(t.pos, ExprKind::Block(b)));
+                }
                 "if" => return self.if_expr(),
                 "match" => return self.match_expr(),
                 "do" => {
@@ -1169,14 +1178,20 @@ impl Parser {
             if self.cur().kind == TokKind::Eof {
                 self.close_block("match", start)?;
             }
+            if !arms.is_empty() && hints::arm_statement_start(self.cur()) {
+                return Err(self.arm_body_err());
+            }
             let pos = self.cur().pos;
             let pat = self.pattern()?;
+            if !arms.is_empty() && hints::arm_statement_after_pattern(self.cur()) {
+                return Err(self.arm_body_err());
+            }
             let mut guard = None;
             if self.accept(TokKind::Keyword, "if") {
                 guard = Some(self.expr()?);
             }
             self.expect_punct("->")?;
-            let body = self.expr()?;
+            let body = self.arm_body()?;
             arms.push(Arm { pat, guard, body, pos });
         }
         self.close_block("match", start)?;
@@ -1187,6 +1202,47 @@ impl Parser {
                 arms,
             },
         ))
+    }
+
+    /// A match arm's body: one expression, or one assignment, whose value is Unit.
+    fn arm_body(&mut self) -> PResult<Expr> {
+        let t = self.cur().clone();
+        if self.is_kw("let") || self.is_kw("var") {
+            return Err(Diag::new(
+                "E-PARSE-ARM-BODY",
+                &self.file,
+                t.pos,
+                format!("a match arm's body is one expression or assignment, not a `{}`", t.text),
+            )
+            .with_fix(hints::ARM_BODY_FIX));
+        }
+        match self.stmt()? {
+            s @ Stmt::Assign { .. } => {
+                let pos = match &s {
+                    Stmt::Assign { target, .. } => target.pos,
+                    _ => unreachable!(),
+                };
+                Ok(self.mk(pos, ExprKind::Block(Block { pos, stmts: vec![s] })))
+            }
+            Stmt::Expr { x, .. } => Ok(x),
+            Stmt::Let { .. } => unreachable!(),
+        }
+    }
+
+    /// The current token, where the next match arm should start, is a second statement of the arm above.
+    fn arm_body_err(&self) -> Diag {
+        let t = self.cur();
+        Diag::new(
+            "E-PARSE-ARM-BODY",
+            &self.file,
+            t.pos,
+            format!(
+                "a match arm's body is one expression or assignment; this line is a second statement for the \
+                 arm above (at {}), not the next arm",
+                describe(t)
+            ),
+        )
+        .with_fix(hints::ARM_BODY_FIX)
     }
 
     fn for_expr(&mut self) -> PResult<Expr> {

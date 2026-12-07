@@ -50,7 +50,7 @@ var keywords = map[string]bool{
 	"end": true, "if": true, "then": true, "elif": true, "else": true, "match": true, "for": true,
 	"in": true, "do": true, "while": true, "break": true, "continue": true, "return": true, "let": true, "var": true,
 	"fn": true, "and": true, "or": true, "not": true, "true": true, "false": true, "with": true,
-	"const": true,
+	"const": true, "unit": true,
 }
 
 // Longest punctuators first.

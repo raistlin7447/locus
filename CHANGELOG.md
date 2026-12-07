@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- A match arm's body may be one assignment as well as an expression (`Set(n, v) -> m[n] = v`,
+  `Some(v) -> total += v`, `"#" -> g[p] = "X"`); it has value Unit. `unit` is a literal of type Unit, so
+  `None -> unit` is a do-nothing arm (it reported `E-NAME-UNDEFINED`, AoC day 7). A `let` in an arm, or
+  a second statement on the next line, reports the new `E-PARSE-ARM-BODY` with the fix "wrap
+  statements in `do ... end do`" instead of `E-PARSE-PATTERN` at the `=`. A match whose value is used
+  still cannot mix a Unit arm with another type. `unit` is now a keyword. Both implementations (parser
+  only: an assignment arm is a one-statement block, `unit` an empty one); `pass/arm_assignments.loc`,
+  `fail/arm_let.loc`, `fail/arm_second_statement.loc`, `fail/arm_second_statement_keyword.loc`,
+  `fail/type_arm_unit_mix.loc`.
 - A record pattern whose parts are names, `_` or such record patterns always matches, so it covers its
   constructor in a match at any depth: `Some(Pair(n, p))` and `None` is exhaustive (it reported
   `E-MATCH-NONEXHAUSTIVE: match does not cover: Some`, AoC day 7). A literal or union constructor

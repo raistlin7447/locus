@@ -114,6 +114,41 @@ func tokenHint(prev, t Token) string {
 	return ""
 }
 
+// armBodyFix is the fix for what a match arm cannot hold: a `let`, or a second statement.
+const armBodyFix = "wrap statements in `do ... end do`: `pattern -> do ... end do`"
+
+// armStatementStart reports whether t, where the next match arm's pattern should start, can only
+// start a statement: the line belongs to the arm above.
+func armStatementStart(t Token) bool {
+	switch t.Kind {
+	case TKeyword:
+		switch t.Text {
+		case "let", "var", "if", "for", "while", "match", "do", "return", "break", "continue":
+			return true
+		}
+	case TPunct:
+		return isAssignOp(t.Text)
+	}
+	return false
+}
+
+// armStatementAfterPattern reports whether t, right after an arm's pattern, shows that the "pattern"
+// was the start of a statement: `total += x`, `seen.add(p)`, `m[k] = v`, `print(x)`.
+func armStatementAfterPattern(t Token) bool {
+	if t.Kind != TPunct {
+		return false
+	}
+	return isAssignOp(t.Text) || t.Text == "." || t.Text == "[" || t.Text == "(" && !t.NL
+}
+
+func isAssignOp(s string) bool {
+	switch s {
+	case "=", "+=", "-=", "*=", "/=", "%=", "++=":
+		return true
+	}
+	return false
+}
+
 // charHint is the fix for a character that Locus does not use at all.
 func charHint(src string) string {
 	switch {

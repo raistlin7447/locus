@@ -71,6 +71,7 @@ pub const KEYWORDS: &[&str] = &[
     "false",
     "with",
     "const",
+    "unit",
 ];
 
 pub fn is_keyword(s: &str) -> bool {

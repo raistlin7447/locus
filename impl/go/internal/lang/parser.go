@@ -725,6 +725,10 @@ func (p *parser) primary() Expr {
 		case "true", "false":
 			p.next()
 			return &BoolLit{Pos: t.Pos, V: t.Text == "true"}
+		case "unit":
+			// `unit` is the empty block's value, so it needs no node of its own.
+			p.next()
+			return &BlockExpr{Pos: t.Pos, B: &Block{Pos: t.Pos}}
 		case "if":
 			return p.ifExpr()
 		case "match":
@@ -795,16 +799,47 @@ func (p *parser) matchExpr() Expr {
 		if p.cur().Kind == TEOF {
 			p.closeBlock("match", start)
 		}
+		if len(m.Arms) > 0 && armStatementStart(p.cur()) {
+			p.armBodyFail(p.cur())
+		}
 		arm := &Arm{Pos: p.cur().Pos, Pat: p.pattern()}
+		if len(m.Arms) > 0 && armStatementAfterPattern(p.cur()) {
+			p.armBodyFail(p.cur())
+		}
 		if p.accept(TKeyword, "if") {
 			arm.Guard = p.expr()
 		}
 		p.expectPunct("->")
-		arm.Body = p.expr()
+		arm.Body = p.armBody()
 		m.Arms = append(m.Arms, arm)
 	}
 	p.closeBlock("match", start)
 	return m
+}
+
+// armBody parses a match arm's body: one expression, or one assignment, whose value is Unit.
+func (p *parser) armBody() Expr {
+	if t := p.cur(); p.isKw("let") || p.isKw("var") {
+		panic(parseErr{&Diag{Code: "E-PARSE-ARM-BODY", File: p.file, Pos: t.Pos,
+			Msg: fmt.Sprintf("a match arm's body is one expression or assignment, not a `%s`", t.Text),
+			Fix: armBodyFix}})
+	}
+	switch s := p.stmt().(type) {
+	case *AssignStmt:
+		pos := s.Target.P()
+		return &BlockExpr{Pos: pos, B: &Block{Pos: pos, Stmts: []Stmt{s}}}
+	case *ExprStmt:
+		return s.X
+	}
+	panic("unreachable")
+}
+
+// armBodyFail reports t, where the next match arm should start, as a second statement of the arm above.
+func (p *parser) armBodyFail(t Token) {
+	panic(parseErr{&Diag{Code: "E-PARSE-ARM-BODY", File: p.file, Pos: t.Pos,
+		Msg: fmt.Sprintf("a match arm's body is one expression or assignment; this line is a second "+
+			"statement for the arm above (at %s), not the next arm", describe(t)),
+		Fix: armBodyFix}})
 }
 
 func (p *parser) forExpr() Expr {

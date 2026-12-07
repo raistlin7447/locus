@@ -1,0 +1,125 @@
+// A match arm's body may be one assignment (`=`, `op=`, an index or Grid cell) as well as an
+// expression; such an arm, like `unit`, has value Unit.
+
+type Rule = union
+  Put(name: Text, v: Int)
+  Add(name: Text, v: Int)
+  Skip
+end Rule
+
+def apply(rules: List[Rule]) -> Map[Text, Int]
+body
+  var m = empty_map(0)
+  var total = 0
+  var last = ""
+  for r in rules do
+    match r
+      Put(name, v) -> m[name] = v
+      Add(name, v) -> m[name] += v
+      Skip -> last = "skip"
+    end match
+    match r
+      Skip -> unit
+      Put(_, v) -> total += v
+      Add(_, v) -> total -= v
+    end match
+  end for
+  m["total"] = total
+  m[last] = 1
+  m
+end apply
+
+def text_rules(lines: List[Text]) -> Map[Text, Text]
+body
+  var m = empty_map()
+  for line in lines do
+    match line
+      name ++ " is " ++ v -> m[name] = v
+      name ++ " gains " ++ v -> m[name] ++= v
+      _ -> continue
+    end match
+  end for
+  m
+end text_rules
+
+def first_even(xs: List[Int]) -> Int
+body
+  var found = -1
+  for x in xs do
+    match x % 2
+      0 -> do
+        found = x
+        break
+      end do
+      _ -> unit
+    end match
+  end for
+  found
+end first_even
+
+def count_some(xs: List[Option[Int]]) -> Int
+body
+  var n = 0
+  for x in xs do
+    match x
+      Some(_) -> n += 1
+      None -> unit
+    end match
+  end for
+  n
+end count_some
+
+def marks(input: Text) -> Int
+body
+  var g = grid(input)
+  for p, ch in g do
+    match ch
+      "#" -> g[p] = "X"
+      _ -> unit
+    end match
+  end for
+  g.count("X")
+end marks
+
+def nothing() -> Unit
+body
+  unit
+end nothing
+
+// The match's value is used: every arm is Unit.
+def each_unit(o: Option[Int]) -> Unit
+body
+  var n = 0
+  let u = match o
+    Some(x) -> n = x
+    None -> unit
+  end match
+  u
+end each_unit
+
+test assignment_arms
+  let m = apply([Put("a", 2), Add("a", 3), Skip, Add("b", 1)])
+  m["a"] == 5 and m["b"] == 1 and m["total"] == -2 and m["skip"] == 1
+end assignment_arms
+
+test text_assignment_arms
+  let m = text_rules(["x is 1", "x gains 2", "junk", "y is 3"])
+  m["x"] == "12" and m["y"] == "3" and m.length() == 2
+end text_assignment_arms
+
+test break_in_arm
+  first_even([3, 5, 8, 10]) == 8 and first_even([1]) == -1
+end break_in_arm
+
+test none_is_unit
+  count_some([Some(1), None, Some(3)]) == 2
+end none_is_unit
+
+test grid_cell_arm
+  marks("#.#\n.#.") == 3
+end grid_cell_arm
+
+test unit_value
+  show(nothing()) == "unit" and show(unit) == "unit" and show(each_unit(Some(4))) == "unit"
+    and [unit, nothing()].length() == 2
+end unit_value

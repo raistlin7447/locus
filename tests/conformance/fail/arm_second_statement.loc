@@ -1,0 +1,16 @@
+// expect: E-PARSE-ARM-BODY
+// fix: wrap statements in `do ... end do`
+// An arm's body is one expression or assignment; the next line is not a pattern.
+def f(xs: List[Option[Int]]) -> Int
+body
+  var n = 0
+  var total = 0
+  for x in xs do
+    match x
+      Some(v) -> n += 1
+        total += v
+      None -> unit
+    end match
+  end for
+  n + total
+end f
