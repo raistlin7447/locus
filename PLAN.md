@@ -247,6 +247,8 @@
      and the checker's arm-type rule; Rust: parser.rs and check.rs, with matching diagnostics. If
      declined, at least a hint (hints.go / hints.rs): `E-PARSE-PATTERN` on an `=` after an arm body says
      to wrap it in `do ... end do`. Medium in both.
+     Done in 2c2a124: one expression or assignment per arm, `unit` a keyword; `let` or a second statement
+     is `E-PARSE-ARM-BODY` with the `do ... end do` fix. Parser-only lowering in both.
   3. Exact rationals (`Frac`, gcd-reduced, overflow-checked): the second day of linear algebra (day 6
      used integer Cramer's rule). Python's whole solver leans on `Fraction`; expected about 500
      characters off day 7, and a general solver becomes the cheap first idea. Risk: Int64 overflow
