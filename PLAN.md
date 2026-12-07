@@ -27,6 +27,10 @@
   every update repeated its target, `total = total + hop(at, next)` and `left[next] = left[next] - 1`.
   Added compound assignment. Also noticed, not changed yet: "decrement a count, drop the key at zero"
   is a multiset pattern (`left.remove(next)` after the check). Worth a builtin if it recurs.
+- Day 3 (count grid-aligned squares with a tree at each corner): pairing every tree in a row with every
+  later one needed `for i, a in cols do for b in cols.drop(i + 1) do`. Added `pairs(xs)` and patterns
+  in `for`. Also noticed, not changed yet: "columns where the row has a `#`" was
+  `(0..row.length()).filter(fn(c) => row[c] == "#")`; fine for now, but grids will keep coming.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

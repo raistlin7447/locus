@@ -1,0 +1,74 @@
+namespace for_patterns
+
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+test pairs_lists_every_unordered_pair_in_order
+  [1, 2, 3].pairs() == [pair(1, 2), pair(1, 3), pair(2, 3)]
+end pairs_lists_every_unordered_pair_in_order
+
+test pairs_of_short_sequences_is_empty
+  [[].pairs().length(), [7].pairs().length()] == [0, 0]
+end pairs_of_short_sequences_is_empty
+
+test pairs_takes_any_sequence
+  [(0..4).pairs().length(), set_of("abc").pairs().length()] == [6, 3]
+end pairs_takes_any_sequence
+
+test for_destructures_pairs
+  do
+    var total = 0
+    for Pair(a, b) in [10, 20, 30].pairs() do
+      total += a * b
+    end for
+    total == 200 + 300 + 600
+  end do
+end for_destructures_pairs
+
+test for_destructures_records_and_nested_patterns
+  do
+    var xs = []
+    for Point(x, _) in [Point(1, 2), Point(3, 4)] do
+      xs.push(x)
+    end for
+    for Pair(Point(_, y), n) in [pair(Point(5, 6), 7)] do
+      xs.push(y + n)
+    end for
+    xs == [1, 3, 13]
+  end do
+end for_destructures_records_and_nested_patterns
+
+test for_index_with_pattern
+  do
+    var out = []
+    for i, Pair(a, b) in [pair("a", 1), pair("b", 2)] do
+      out.push(str(i) ++ a ++ str(b))
+    end for
+    out == ["0a1", "1b2"]
+  end do
+end for_index_with_pattern
+
+test for_wildcard_ignores_the_element
+  do
+    var n = 0
+    for _ in 0..5 do
+      n += 1
+    end for
+    for _, x in ["p", "q"] do
+      n += length(x)
+    end for
+    n == 7
+  end do
+end for_wildcard_ignores_the_element
+
+test for_matches_union_constructors
+  do
+    var total = 0
+    for Some(x) in [Some(1), Some(2)] do
+      total += x
+    end for
+    total == 3
+  end do
+end for_matches_union_constructors

@@ -39,6 +39,7 @@ of one).
 | `zip(a, b)`, `enumerate(xs)` | `List[Pair]` |
 | `unique(xs)`, `flatten(xss)`, `to_list(seq)` | `List` |
 | `windows(xs, n)`, `chunks(xs, n)`, `transpose(rows)` | `List[List[T]]` |
+| `pairs(xs)` | `List[Pair]` of every `xs[i]`, `xs[j]` with `i < j`, in order |
 | `counts(xs)` | `Map[T, Int]` |
 | `range(a, b)`, `range(a, b, step)` | `List[Int]` (`a..b` is a lazy Range) |
 | `repeat(x, n)` | `List` of n copies |

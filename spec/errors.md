@@ -19,7 +19,7 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | E-PARSE-CLAUSE-ORDER † | Clauses must go effects, requires, ensures, why, test |
 | E-PARSE-CHAINED-COMPARISON | `a < b < c`; write `a < b and b < c` |
 | E-PARSE-VAR-PATTERN | `var` with a destructuring pattern |
-| E-PARSE-FOR-VARS | `for` binds one or two names |
+| E-PARSE-FOR-VARS | `for` binds one or two patterns |
 
 ## Checking
 | Code | Meaning |
@@ -52,7 +52,7 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | E-RT-TYPE † | Value of the wrong kind (argument and result checks, operators, builtins) |
 | E-RT-REQUIRES †, E-RT-ENSURES † | A contract clause was false; argument values and result shown |
 | E-RT-DEPTH † | Recursion deeper than the limit (1,000,000 frames) |
-| E-RT-MATCH, E-RT-LET-PATTERN | No arm matched / a `let` pattern failed |
+| E-RT-MATCH, E-RT-LET-PATTERN, E-RT-FOR-PATTERN | No arm matched / a `let` or `for` pattern failed |
 | E-RT-UNWRAP | `unwrap` of `None` or `Err` |
 | E-RT-EMPTY | `first`, `last`, `min`, `max`, `pop` on an empty collection |
 | E-RT-PARSE | `to_int` / `to_float` on malformed text |

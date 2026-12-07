@@ -117,6 +117,7 @@ seen.add(p)                   // mutating builtins need a var receiver
 for x in xs do ... end for            // lists, sets, maps (keys), ranges
 for i, x in xs do ... end for         // index and element
 for k, v in m do ... end for          // map key and value
+for Pair(a, b) in xs.pairs() do ... end for   // each name is a pattern, as in `let`
 while queue_has_work do ... end while
 break / continue                      // innermost loop
 ```

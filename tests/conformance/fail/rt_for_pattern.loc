@@ -1,0 +1,10 @@
+// expect: E-RT-FOR-PATTERN
+test none_does_not_match_some
+  do
+    var total = 0
+    for Some(x) in [Some(1), None] do
+      total += x
+    end for
+    total == 1
+  end do
+end none_does_not_match_some

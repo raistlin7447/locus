@@ -713,13 +713,14 @@ func (p *parser) forExpr() Expr {
 	start := p.expectKw("for").Pos
 	f := &For{Pos: start}
 	for {
-		f.Vars = append(f.Vars, p.ident().Text)
+		f.Pats = append(f.Pats, p.pattern())
 		if !p.accept(TPunct, ",") {
 			break
 		}
 	}
-	if len(f.Vars) > 2 {
-		p.fail(start, "E-PARSE-FOR-VARS", "`for` binds one or two names (`for x in xs` or `for i, x in xs`)")
+	if len(f.Pats) > 2 {
+		p.fail(start, "E-PARSE-FOR-VARS",
+			"`for` binds one or two patterns (`for x in xs`, `for i, x in xs`, `for Pair(a, b) in ps`)")
 	}
 	p.expectKw("in")
 	f.Iter = p.expr()

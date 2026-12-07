@@ -76,6 +76,10 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
 - **Compound assignment** (`+= -= *= /= %= ++=`) is a statement on a var or an element of one, like
   `=`. AoC day 2 kept writing `total = total + d` and `left[c] = left[c] - 1`. Index expressions are
   evaluated once, so `m[f()] += 1` calls `f` once and the container is not copied. No `++`/`--`.
+- **`for` binds patterns, and `pairs(xs)` lists unordered pairs.** AoC day 3 compared every pair of trees
+  in a row, which took a nested loop over `xs.drop(i + 1)`. `for Pair(a, b) in xs.pairs()` says it
+  directly. `for` takes the same patterns as `let`, so records destructure too; an element that does not
+  match aborts (`E-RT-FOR-PATTERN`) rather than being skipped, so a typo cannot hide data.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

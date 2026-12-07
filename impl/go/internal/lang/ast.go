@@ -147,7 +147,7 @@ type (
 	}
 	For struct {
 		Pos  Pos
-		Vars []string
+		Pats []Pattern // one (`for x`) or two (`for i, x` / `for k, v`)
 		Iter Expr
 		Body *Block
 	}

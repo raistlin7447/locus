@@ -537,15 +537,7 @@ func (fs *funcState) stmt(s Stmt, keep bool) {
 		fs.emit(s.Pos, OpStore, tmp)
 		var fails []int
 		fs.pattern(tmp, s.Pat, &fails)
-		if len(fails) > 0 {
-			skip := fs.emit(s.Pos, OpJmp, 0)
-			for _, f := range fails {
-				fs.patch(f)
-			}
-			fs.emit(s.Pos, OpFail, fs.constIdx(Text("value does not match the `let` pattern")),
-				fs.constIdx(Text("E-RT-LET-PATTERN")))
-			fs.patch(skip)
-		}
+		fs.failUnmatched(s.Pos, fails, "value does not match the `let` pattern", "E-RT-LET-PATTERN")
 	case *AssignStmt:
 		fs.assign(s)
 	case *ExprStmt:
@@ -644,6 +636,19 @@ func (fs *funcState) value(s *AssignStmt) {
 // ---- patterns ----
 
 // pattern tests the value in slot against pat, binding names; failed tests append jumps to fails.
+// failUnmatched aborts with code when control reaches any of the fails jumps from pattern.
+func (fs *funcState) failUnmatched(pos Pos, fails []int, msg, code string) {
+	if len(fails) == 0 {
+		return
+	}
+	skip := fs.emit(pos, OpJmp, 0)
+	for _, f := range fails {
+		fs.patch(f)
+	}
+	fs.emit(pos, OpFail, fs.constIdx(Text(msg)), fs.constIdx(Text(code)))
+	fs.patch(skip)
+}
+
 func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 	switch p := pat.(type) {
 	case *PWild:
@@ -1188,7 +1193,17 @@ func (fs *funcState) forExpr(e *For) {
 	fs.push()
 	var top, exitJ int
 	var counter int
-	if r, ok := e.Iter.(*Range); ok && len(e.Vars) == 1 {
+	single, simple := "", len(e.Pats) == 1
+	if simple {
+		switch p := e.Pats[0].(type) {
+		case *PBind:
+			single = p.Name
+		case *PWild:
+		default:
+			simple = false
+		}
+	}
+	if r, ok := e.Iter.(*Range); ok && simple {
 		fs.expr(r.Lo)
 		fs.expr(r.Hi)
 		if r.Inclusive {
@@ -1197,7 +1212,11 @@ func (fs *funcState) forExpr(e *For) {
 		}
 		end := fs.newSlot()
 		fs.emit(e.Pos, OpStore, end)
-		counter = fs.declare(e.Pos, e.Vars[0], false)
+		if single != "" {
+			counter = fs.declare(e.Pos, single, false)
+		} else {
+			counter = fs.newSlot()
+		}
 		fs.emit(e.Pos, OpStore, counter)
 		top = fs.here()
 		exitJ = fs.emit(e.Pos, OpForRange, counter, end, 0)
@@ -1206,14 +1225,25 @@ func (fs *funcState) forExpr(e *For) {
 		it := fs.newSlot()
 		fs.emit(e.Pos, OpIterInit, it)
 		top = fs.here()
-		exitJ = fs.emit(e.Pos, OpIterNext, it, len(e.Vars), 0)
-		slots := make([]int, len(e.Vars))
-		for i, v := range e.Vars {
-			slots[i] = fs.declare(e.Pos, v, false)
+		exitJ = fs.emit(e.Pos, OpIterNext, it, len(e.Pats), 0)
+		slots := make([]int, len(e.Pats))
+		for i, pat := range e.Pats {
+			if b, ok := pat.(*PBind); ok {
+				slots[i] = fs.declare(b.Pos, b.Name, false)
+			} else {
+				slots[i] = fs.newSlot()
+			}
 		}
 		for i := len(slots) - 1; i >= 0; i-- {
 			fs.emit(e.Pos, OpStore, slots[i])
 		}
+		var fails []int
+		for i, pat := range e.Pats {
+			if _, ok := pat.(*PBind); !ok {
+				fs.pattern(slots[i], pat, &fails)
+			}
+		}
+		fs.failUnmatched(e.Pos, fails, "element does not match the `for` pattern", "E-RT-FOR-PATTERN")
 		counter = -1
 	}
 	fs.loops = append(fs.loops, loop)

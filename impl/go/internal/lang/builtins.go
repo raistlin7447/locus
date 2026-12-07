@@ -727,6 +727,23 @@ func registerList() {
 		}
 		return NewList(out)
 	}).borrow()
+	def("pairs", 1, 1, func(vm *VM, a []Value) Value {
+		xs := seq("pairs", a[0])
+		n := len(xs)
+		if n > 1 && n/2*(n-1) > 100_000_000 {
+			panic(rtErr("E-RT-RANGE", "pairs: %d elements make too many pairs to materialize", n))
+		}
+		var out []Value
+		if n > 1 {
+			out = make([]Value, 0, n*(n-1)/2)
+		}
+		for i := 0; i < n; i++ {
+			for j := i + 1; j < n; j++ {
+				out = append(out, pair(share(xs[i]), share(xs[j])))
+			}
+		}
+		return NewList(out)
+	}).borrow()
 	def("chunks", 2, 2, func(vm *VM, a []Value) Value {
 		xs := seq("chunks", a[0])
 		n := int(argInt("chunks", a[1]))
