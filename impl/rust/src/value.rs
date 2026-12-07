@@ -848,6 +848,16 @@ impl MapObj {
         }
     }
 
+    /// Keeps the keys at the positions where keep is true (false at holes), in order, and drops every
+    /// hole.
+    pub fn keep_where(&mut self, keep: &[bool]) {
+        let drop: Vec<bool> = keep.iter().map(|k| !k).collect();
+        retain_live(&mut self.keys, &drop);
+        retain_live(&mut self.vals, &drop);
+        self.holes = Holes::default();
+        self.idx.grow(&self.keys, &[]);
+    }
+
     pub fn remove(&mut self, k: &Value) -> bool {
         let Some(i) = self.idx.find(&self.keys, k) else {
             return false;
@@ -954,6 +964,15 @@ impl SetObj {
         self.items.push(v);
         self.holes.pushed();
         true
+    }
+
+    /// Keeps the elements at the positions where keep is true (false at holes), in order, and drops
+    /// every hole.
+    pub fn keep_where(&mut self, keep: &[bool]) {
+        let drop: Vec<bool> = keep.iter().map(|k| !k).collect();
+        retain_live(&mut self.items, &drop);
+        self.holes = Holes::default();
+        self.idx.grow(&self.items, &[]);
     }
 
     pub fn remove(&mut self, v: &Value) -> bool {

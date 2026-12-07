@@ -77,6 +77,11 @@ var gridHints = map[string]string{
 	"find":     "use `positions(g, f)`",
 }
 
+// mapHints are fixes for a builtin called on a Map with arguments it does not take.
+var mapHints = map[string]string{
+	"retain": "a Map's `retain` passes the key and the value: `m.retain(fn(k, v) => v != 0)`",
+}
+
 // foreignHint returns the fix for a name another language uses, or "".
 func foreignHint(name string) string {
 	return foreignNames[name]

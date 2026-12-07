@@ -165,6 +165,14 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
             "(Heap[P, V]) -> Unit",
         ],
     ),
+    (
+        "retain",
+        &[
+            "(List[T], Fn(T) -> Bool) -> Unit",
+            "(Set[T], Fn(T) -> Bool) -> Unit",
+            "(Map[K, V], Fn(K, V) -> Bool) -> Unit",
+        ],
+    ),
     ("abs", &["(N) -> N"]),
     ("sign", &["(Int) -> Int"]),
     ("pow", &["(Int, Int) -> Int", "(Float, Float) -> Float"]),

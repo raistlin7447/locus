@@ -1125,8 +1125,8 @@ func (vm *VM) mutate(fr *frame, in Instr) {
 	for k := 0; k < depth; k++ {
 		target = uniqueChild(target, vm.stack[pathStart+k])
 	}
-	// The builtin's arguments are laid out above the stack top instead of in a new slice; mutating
-	// builtins never call back into the VM, so nothing else writes there meanwhile.
+	// The builtin's arguments are laid out above the stack top instead of in a new slice. Only retain
+	// calls back into the VM, which then writes there, so it reads its arguments before calling f.
 	if need := vm.sp + argc + 1; need > len(vm.stack) {
 		vm.grow(need)
 	}

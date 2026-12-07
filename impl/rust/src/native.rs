@@ -301,6 +301,10 @@ extern "sysv64" fn h_callb(vm: *mut Vm<'static>, b: u64, n: u64, args: *mut Valu
             let (t, rest) = a[..n].split_first_mut().unwrap();
             f(vm.prog, t, rest)
         }
+        crate::builtins::BFn::MutVm(f) => {
+            let (t, rest) = a[..n].split_first_mut().unwrap();
+            f(vm, t, rest)
+        }
     };
     match r {
         Ok(v) => {

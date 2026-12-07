@@ -217,6 +217,28 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   `do`) keep holding any statements. The parser lowers an assignment arm to a one-statement block and
   `unit` to an empty block, so the checker, both code generators and the native tier need nothing new.
   `unit` is a keyword like `true`; no program used it as a name.
+- **`retain(c, f)` filters a List, Set or Map in place; a Map's f takes `fn(k, v)`** (AoC day 7). Day 7
+  dropped zero coefficients with `map_of(coef.entries().filter(_.second != 0))`: a list of entries, a
+  filtered list and a new map on every call of a function part 2 calls thousands of times, because
+  `filter` on a Map walks its keys and returns a List. Python pops in place or rebuilds with a dict
+  comprehension; Rust has `HashMap::retain(|k, v| ...)`. `retain` takes the name and the shape from
+  Rust, Kotlin (`retainAll`) and C++ (`erase_if`), all of which keep what f approves: a mutating builtin
+  on a var, O(n) in place when the var is the only holder, insertion order kept. A Map's f gets the key
+  and the value, like `for k, v in m` and Rust's closure, because a test on either is common and the key
+  alone would make f index the map it is changing. That rules out the placeholder (`_` makes a
+  one-parameter lambda), so `m.retain(_ != 0)` reports `E-TYPE-OPERAND` with the fix
+  `m.retain(fn(k, v) => v != 0)`; a value-only f for the one-parameter form was rejected, since a
+  one-parameter f on a Map would then mean the value in `retain` and the key in `filter`, `count` and
+  `any`. A Set's and a List's f takes the element, so the name means one thing everywhere. f decides
+  every element before any is dropped, so it sees the collection as it was (it captured a copy anyway),
+  and a failing f leaves it unchanged. `filter` on a Map still returns a List of its keys: every other
+  reader of a Map as a sequence (`map`, `count`, `any`, `sum`, `sort`) sees its keys, chains like
+  `m.filter(f).map(g)` fuse into one loop over them, no AoC day filtered a Map directly (days 6 and 7
+  went through `keys()` and `entries()`), and `retain` covers keeping a map a map.
+  Go's `retain` reads its arguments before calling f, since the VM lays a mutating builtin's arguments
+  above the stack top; Rust's is the only `BFn::MutVm`, which the VM runs on the place moved out of its
+  register and puts back after, since f may move the registers. `pass/retain.loc`,
+  `pass/retain_release.loc`, `fail/hint_retain_map.loc`.
 
 ## Grid and Pos (AoC day 3, both implementations)
 

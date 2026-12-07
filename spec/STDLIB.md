@@ -46,6 +46,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `range(a, b)`, `range(a, b, step)` | `List[Int]` (`a..b` is a lazy Range) |
 | `repeat(x, n)` | `List` of n copies |
 | `push(xs, x)`, `pop(xs)`, `extend(xs, ys)`, `swap(xs, i, j)`, `sort_in_place(xs)`, `clear(xs)` | **mut** |
+| `retain(xs, f)` | **mut**: keeps the elements where `f(x)`, in order (also on a Set) |
 
 ## Maps and sets
 | Function | Result |
@@ -55,6 +56,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `m[k]`, `get(m, k)`, `get_or(m, k, d)`, `contains(m, k)` | lookup |
 | `keys(m)`, `values(m)`, `entries(m)` | `List`, `List`, `List[Pair]` |
 | `m[k] = v`, `remove(m, k)`, `clear(m)` | **mut** |
+| `retain(m, fn(k, v) => v != 0)` | **mut**: keeps the entries where f is true, in order. `filter(m, f)` is a List of keys |
 | `empty_set()`, `set_of(seq_or_text)` | `Set`; insertion-ordered like a Map |
 | `contains(s, x)`, `union(a, b)`, `intersect(a, b)`, `difference(a, b)` | |
 | `add(s, x)` → `Bool` (true if new), `remove(s, x)` → `Bool` | **mut** |

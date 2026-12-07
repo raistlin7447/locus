@@ -507,7 +507,34 @@ impl<'p> Vm<'p> {
                 let (t, rest) = args.split_first_mut().unwrap();
                 f(self.prog, t, rest)
             }
+            BFn::MutVm(f) => {
+                let (t, rest) = args.split_first_mut().unwrap();
+                f(self, t, rest)
+            }
         }
+    }
+
+    /// Runs a mutating builtin that calls back into the VM (retain) on the place root[path]. The target is
+    /// moved out for the call and put back after, also when f fails; meanwhile the place holds Unit, which
+    /// no function can see (captures are by value). The call may move the registers, so `root` finds the
+    /// root register again each time.
+    fn mutate_vm(
+        &mut self,
+        f: builtins::MutVmFn,
+        root: impl Fn(&mut Self) -> *mut Value,
+        path: &[Value],
+        args: &mut [Value],
+    ) -> R<Value> {
+        let prog = self.prog;
+        // SAFETY: root gives a live register, and nothing else touches it until navigate is done.
+        let mut t = std::mem::take(navigate(prog, unsafe { &mut *root(self) }, path)?);
+        let res = f(self, &mut t, args);
+        // The path was made unique on the way in and nothing could reach it since, so this finds the
+        // same place without copying.
+        if let Ok(place) = navigate(prog, unsafe { &mut *root(self) }, path) {
+            *place = t;
+        }
+        res
     }
 
     fn push_frame(&mut self, p: u32, base: usize, dst: u32, caps: Option<Rc<Closure>>) -> R<()> {
@@ -1120,6 +1147,10 @@ impl<'p> Vm<'p> {
                             let (t, rest) = args[..n as usize].split_first_mut().unwrap();
                             f(prog, t, rest)
                         }
+                        BFn::MutVm(f) => {
+                            let (t, rest) = args[..n as usize].split_first_mut().unwrap();
+                            f(self, t, rest)
+                        }
                     };
                     reload!();
                     let v = tri!(v);
@@ -1137,11 +1168,18 @@ impl<'p> Vm<'p> {
                     } else {
                         s.path.iter().map(|&p| r!(p).clone()).collect()
                     };
-                    let BFn::Mut(f) = builtins::BUILTINS[s.b as usize].f else {
-                        unreachable!()
+                    let res = match builtins::BUILTINS[s.b as usize].f {
+                        BFn::Mut(f) => navigate(prog, r!(s.root), &path).and_then(|t| f(prog, t, &mut args[..n])),
+                        BFn::MutVm(f) => {
+                            save_ip!();
+                            let at = base + (s.root & !TAKE) as usize;
+                            let res =
+                                self.mutate_vm(f, |vm| unsafe { vm.regs.as_mut_ptr().add(at) }, &path, &mut args[..n]);
+                            reload!();
+                            res
+                        }
+                        BFn::Pure(_) => unreachable!(),
                     };
-                    let root = r!(s.root);
-                    let res = navigate(prog, root, &path).and_then(|t| f(prog, t, &mut args[..n]));
                     let v = tri!(res);
                     r!(dst).set(v);
                 }
@@ -1734,6 +1772,10 @@ impl<'p> Vm<'p> {
                         let (t, rest) = args[..n as usize].split_first_mut().unwrap();
                         f(prog, t, rest)
                     }
+                    BFn::MutVm(f) => {
+                        let (t, rest) = args[..n as usize].split_first_mut().unwrap();
+                        f(self, t, rest)
+                    }
                 }?;
                 r!(dst).set(v);
             }
@@ -1745,11 +1787,14 @@ impl<'p> Vm<'p> {
                     args[i] = get!(a);
                 }
                 let path: Vec<Value> = s.path.iter().map(|&p| r!(p).clone()).collect();
-                let BFn::Mut(f) = builtins::BUILTINS[s.b as usize].f else {
-                    unreachable!()
+                let v = match builtins::BUILTINS[s.b as usize].f {
+                    BFn::Mut(f) => navigate(prog, r!(s.root), &path).and_then(|t| f(prog, t, &mut args[..n]))?,
+                    BFn::MutVm(f) => {
+                        let at = (s.root & !TAKE) as usize;
+                        self.mutate_vm(f, |_| unsafe { regs.add(at) }, &path, &mut args[..n])?
+                    }
+                    BFn::Pure(_) => unreachable!(),
                 };
-                let root = r!(s.root);
-                let v = navigate(prog, root, &path).and_then(|t| f(prog, t, &mut args[..n]))?;
                 r!(dst).set(v);
             }
             Op::SetIndex { root, i, v } => {

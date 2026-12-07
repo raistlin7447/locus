@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -261,6 +262,20 @@ func keepLive(xs []Value, h *holes) []Value {
 		}
 	}
 	return out
+}
+
+// keepWhere moves the elements of xs where keep is true to its front, in order, clears the rest
+// (so they can be collected) and returns the shortened slice.
+func keepWhere(xs []Value, keep []bool) []Value {
+	n := 0
+	for i, x := range xs {
+		if keep[i] {
+			xs[n] = x
+			n++
+		}
+	}
+	clear(xs[n:])
+	return xs[:n]
 }
 
 // keyIndex maps a key to its position in a Map's or Set's slice. Int keys, the common case, live in
@@ -965,6 +980,20 @@ func (m *MapObj) remove(k Value) bool {
 	return true
 }
 
+// keepWhere keeps the keys at the positions where keep is true (false at holes), in order, and drops
+// every hole.
+func (m *MapObj) keepWhere(keep []bool) {
+	if !slices.Contains(keep, false) {
+		return
+	}
+	m.keys, m.vals = keepWhere(m.keys, keep), keepWhere(m.vals, keep)
+	m.holes = holes{}
+	m.idx = keyIndex{}
+	for i, k := range m.keys {
+		m.idx.put(k, i)
+	}
+}
+
 func (s *SetObj) has(v Value) bool { _, ok := s.idx.get(v); return ok }
 
 func (s *SetObj) add(v Value) bool {
@@ -992,6 +1021,20 @@ func (s *SetObj) compact() {
 		return
 	}
 	s.items = keepLive(s.items, &s.holes)
+	s.holes = holes{}
+	s.idx = keyIndex{}
+	for i, x := range s.items {
+		s.idx.put(x, i)
+	}
+}
+
+// keepWhere keeps the elements at the positions where keep is true (false at holes), in order, and
+// drops every hole.
+func (s *SetObj) keepWhere(keep []bool) {
+	if !slices.Contains(keep, false) {
+		return
+	}
+	s.items = keepWhere(s.items, keep)
 	s.holes = holes{}
 	s.idx = keyIndex{}
 	for i, x := range s.items {

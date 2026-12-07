@@ -105,6 +105,14 @@ pub fn grid_hint(name: &str) -> &'static str {
     }
 }
 
+/// Fixes for a builtin called on a Map with arguments it does not take.
+pub fn map_hint(name: &str) -> &'static str {
+    match name {
+        "retain" => "a Map's `retain` passes the key and the value: `m.retain(fn(k, v) => v != 0)`",
+        _ => "",
+    }
+}
+
 /// The fix for a name another language uses, or "".
 pub fn foreign_hint(name: &str) -> &'static str {
     FOREIGN_NAMES.iter().find(|(n, _)| *n == name).map_or("", |(_, h)| h)

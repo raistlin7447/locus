@@ -115,6 +115,8 @@ var builtinSigSrc = map[string][]string{
 	"add":        {"(Set[T], T) -> Bool"},
 	"remove":     {"(Set[T], T) -> Bool", "(Map[K, V], K) -> Bool"},
 	"clear":      {"(List[T]) -> Unit", "(Set[T]) -> Unit", "(Map[K, V]) -> Unit", "(Heap[P, V]) -> Unit"},
+	"retain": {"(List[T], Fn(T) -> Bool) -> Unit", "(Set[T], Fn(T) -> Bool) -> Unit",
+		"(Map[K, V], Fn(K, V) -> Bool) -> Unit"},
 
 	"abs":       {"(N) -> N"},
 	"sign":      {"(Int) -> Int"},

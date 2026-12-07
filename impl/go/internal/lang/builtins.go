@@ -1249,6 +1249,37 @@ func registerCollections() {
 		}
 		return Unit
 	}).mut()
+	// retain calls back into the VM, which may write over a (it sits above the stack top; see mutate),
+	// so it reads a first. It decides every element before dropping any, then compacts in one pass.
+	def("retain", 2, 2, func(vm *VM, a []Value) Value {
+		t, f := a[0], argFn("retain", a[1])
+		switch t.K() {
+		case KList:
+			l := t.L()
+			keep := make([]bool, len(l.items))
+			for i, x := range l.items {
+				keep[i] = truthy("retain", vm.call1(f, share(x)))
+			}
+			l.items = keepWhere(l.items, keep)
+		case KMap:
+			m := t.M()
+			keep := make([]bool, len(m.keys))
+			for i := range m.keys {
+				keep[i] = m.isLive(i) && truthy("retain", vm.call2(f, share(m.keys[i]), share(m.vals[i])))
+			}
+			m.keepWhere(keep)
+		case KSet:
+			s := t.St()
+			keep := make([]bool, len(s.items))
+			for i, x := range s.items {
+				keep[i] = !s.holes.isDead(i) && truthy("retain", vm.call1(f, share(x)))
+			}
+			s.keepWhere(keep)
+		default:
+			panic(typeErr("retain", "a List, Set or Map", t))
+		}
+		return Unit
+	}).mut()
 }
 
 func registerMath() {

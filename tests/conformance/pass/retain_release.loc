@@ -1,0 +1,44 @@
+// flags: --release
+// retain in hot loops in --release mode, where the Rust native tier compiles what it can.
+
+// Day 7's shape: combine two coefficient maps, then drop the zeros, thousands of times.
+def combine(a: Map[Text, Int], b: Map[Text, Int], k: Int) -> Map[Text, Int]
+body
+  var coef = a
+  for name, v in b do
+    coef[name] = get_or(coef, name, 0) + k * v
+  end for
+  coef.retain(fn(name, v) => v != 0)
+  coef
+end combine
+
+test combine_many_times
+  do
+    var acc = map_of([pair("x", 1), pair("y", 2)])
+    let step = map_of([pair("y", -1), pair("z", 1)])
+    let back = map_of([pair("y", 1), pair("z", -1)])
+    for i in 0..3000 do
+      acc = combine(acc, step, 1)
+      acc = combine(acc, back, 1)
+    end for
+    keys(acc) == ["x", "y"] and acc["y"] == 2
+  end do
+end combine_many_times
+
+test retain_in_a_loop
+  do
+    var xs = []
+    var s = empty_set()
+    var total = 0
+    for i in 0..2000 do
+      xs.push(i)
+      add(s, i)
+      if i % 100 == 99 then
+        xs.retain(_ % 2 == 0)
+        s.retain(fn(x) => x % 3 != 0)
+        total += length(xs) + length(s)
+      end if
+    end for
+    length(xs) == 1000 and xs.take(3) == [0, 2, 4] and length(s) == 1333 and not contains(s, 3) and total > 0
+  end do
+end retain_in_a_loop

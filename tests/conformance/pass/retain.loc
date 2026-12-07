@@ -1,0 +1,133 @@
+// `retain(c, f)` keeps only the elements for which f is true, in place and in their order: a Map's f takes
+// the key and the value (`fn(k, v)`, like `for k, v in m`), a Set's and a List's take the element.
+
+test map_retain_by_value_keeps_order
+  do
+    var coef = map_of([pair("x", 3), pair("y", 0), pair("z", -1), pair("w", 0)])
+    coef.retain(fn(k, v) => v != 0)
+    coef["y"] = 7
+    keys(coef) == ["x", "z", "y"] and values(coef) == [3, -1, 7] and length(coef) == 3
+      and not contains(coef, "w") and coef["z"] == -1
+  end do
+end map_retain_by_value_keeps_order
+
+test map_retain_by_key
+  do
+    var m = map_of([pair(1, "a"), pair(2, "b"), pair(3, "c"), pair(4, "d")])
+    retain(m, fn(k, v) => k % 2 == 0)
+    show(m) == "map_of([Pair { first: 2, second: \"b\" }, Pair { first: 4, second: \"d\" }])"
+  end do
+end map_retain_by_key
+
+// A copy taken before retain keeps every key: collections are values.
+test map_copy_before_retain_is_unchanged
+  do
+    var m = map_of([pair("a", 1), pair("b", 2), pair("c", 3)])
+    let before = m
+    m.retain(fn(k, v) => v > 1)
+    keys(before) == ["a", "b", "c"] and keys(m) == ["b", "c"]
+  end do
+end map_copy_before_retain_is_unchanged
+
+// Removed keys, retain, then adding: order is still insertion order and lookups see only live keys.
+test map_retain_after_removals
+  do
+    var m = empty_map()
+    for i in 0..100 do
+      m[i] = i * i
+    end for
+    for i in 0..100 do
+      if i % 3 == 0 then
+        remove(m, i)
+      end if
+    end for
+    m.retain(fn(k, v) => k % 2 == 0)
+    m[0] = 0
+    keys(m).take(4) == [2, 4, 8, 10] and keys(m).last() == 0 and length(m) == 34
+      and m[98] == 9604 and get(m, 6) == None and get(m, 7) == None
+  end do
+end map_retain_after_removals
+
+test map_retain_keeps_the_default
+  do
+    var tally = empty_map(0)
+    for w in words("a b a c b a") do
+      tally[w] += 1
+    end for
+    tally.retain(fn(w, n) => n > 1)
+    tally["c"] += 1
+    keys(tally) == ["a", "b", "c"] and tally["c"] == 1 and tally["zzz"] == 0
+  end do
+end map_retain_keeps_the_default
+
+test set_retain
+  do
+    var s = set_of([5, 1, 4, 2, 3])
+    let before = s
+    s.retain(_ % 2 == 1)
+    let added = add(s, 4)
+    to_list(s) == [5, 1, 3, 4] and added and contains(s, 1) and not contains(s, 2)
+      and to_list(before) == [5, 1, 4, 2, 3]
+  end do
+end set_retain
+
+test list_retain
+  do
+    var xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    let before = xs
+    let limit = 2
+    xs.retain(_ > limit)
+    xs.push(0)
+    xs == [3, 4, 5, 9, 6, 0] and before == [3, 1, 4, 1, 5, 9, 2, 6]
+  end do
+end list_retain
+
+test retain_everything_and_nothing
+  do
+    var all = [1, 2, 3]
+    all.retain(fn(x) => true)
+    var none = set_of("abc")
+    none.retain(fn(x) => false)
+    var empty = empty_map()
+    empty["k"] = 1
+    empty.retain(fn(k, v) => false)
+    all == [1, 2, 3] and is_empty(none) and is_empty(empty) and keys(empty) == []
+  end do
+end retain_everything_and_nothing
+
+// The element of a var can be the receiver, like push.
+test retain_an_element_of_a_var
+  do
+    var groups = empty_map([])
+    for x in [1, 2, 3, 4, 5, 6] do
+      groups[x % 2].push(x)
+    end for
+    groups[0].retain(_ > 2)
+    var rows = [[1, 2], [3, 4]]
+    rows[1].retain(_ != 3)
+    groups[0] == [4, 6] and groups[1] == [1, 3, 5] and rows == [[1, 2], [4]]
+  end do
+end retain_an_element_of_a_var
+
+// f sees the collection as it was when f was made, not as retain changes it.
+test retain_with_f_capturing_the_var
+  do
+    var xs = [1, 2, 3, 4]
+    xs.retain(fn(x) => xs.contains(x + 1))
+    xs == [1, 2, 3]
+  end do
+end retain_with_f_capturing_the_var
+
+def drop_zeros(coef: Map[Text, Int]) -> Map[Text, Int]
+body
+  var c = coef
+  c.retain(fn(k, v) => v != 0)
+  c
+end drop_zeros
+
+test retain_in_a_def_leaves_the_argument
+  do
+    let coef = map_of([pair("a", 0), pair("b", 2)])
+    keys(drop_zeros(coef)) == ["b"] and keys(coef) == ["a", "b"]
+  end do
+end retain_in_a_def_leaves_the_argument

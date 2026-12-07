@@ -14,11 +14,15 @@ use crate::vm::{R, Vm, index_error, list_index, mul_int, rt};
 
 pub type PureFn = fn(&mut Vm, &mut [Value]) -> R<Value>;
 pub type MutFn = fn(&Program, &mut Value, &mut [Value]) -> R<Value>;
+/// A mutating builtin that calls back into the VM (retain): the VM moves the target out of its place
+/// for the call and puts it back after.
+pub type MutVmFn = fn(&mut Vm, &mut Value, &mut [Value]) -> R<Value>;
 
 #[derive(Clone, Copy)]
 pub enum BFn {
     Pure(PureFn),
     Mut(MutFn),
+    MutVm(MutVmFn),
 }
 
 pub struct Builtin {
@@ -49,6 +53,17 @@ const fn m(name: &'static str, min: u8, max: u8, f: MutFn) -> Builtin {
         effect: "",
         mutates: true,
         f: BFn::Mut(f),
+    }
+}
+
+const fn mv(name: &'static str, min: u8, max: u8, f: MutVmFn) -> Builtin {
+    Builtin {
+        name,
+        min,
+        max,
+        effect: "",
+        mutates: true,
+        f: BFn::MutVm(f),
     }
 }
 
@@ -205,6 +220,7 @@ pub static BUILTINS: &[Builtin] = &[
     m("add", 2, 2, m_add),
     m("remove", 2, 2, m_remove),
     m("clear", 1, 1, m_clear),
+    mv("retain", 2, 2, m_retain),
     p("abs", 1, 1, b_abs),
     p("sign", 1, 1, |vm, a| {
         Ok(Value::Int(arg_int(vm, "sign", &a[0])?.signum()))
@@ -1520,6 +1536,54 @@ fn m_clear(p: &Program, t: &mut Value, _: &mut [Value]) -> R<Value> {
                 format!("clear expects a collection, got {}", show(p, v)),
             ));
         }
+    }
+    Ok(Value::Unit)
+}
+
+/// Decides every element before dropping any, then compacts in one pass.
+fn m_retain(vm: &mut Vm, t: &mut Value, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "retain", &a[0])?;
+    let f = std::mem::take(&mut a[0]);
+    match t {
+        Value::List(l) => {
+            let mut keep = Vec::with_capacity(l.len());
+            for x in l.iter() {
+                let r = vm.call1(&f, x.clone())?;
+                keep.push(truthy(vm, "retain", r)?);
+            }
+            if keep.contains(&false) {
+                let mut i = 0;
+                Rc::make_mut(l).retain(|_| {
+                    i += 1;
+                    keep[i - 1]
+                });
+            }
+        }
+        Value::Map(m) => {
+            let mut keep = vec![false; m.slots()];
+            for (i, k) in keep.iter_mut().enumerate() {
+                if m.is_live(i) {
+                    let r = vm.call2(&f, m.key_at(i).clone(), m.val_at(i).clone())?;
+                    *k = truthy(vm, "retain", r)?;
+                }
+            }
+            if keep.contains(&false) {
+                Rc::make_mut(m).keep_where(&keep);
+            }
+        }
+        Value::Set(s) => {
+            let mut keep = vec![false; s.slots()];
+            for (i, k) in keep.iter_mut().enumerate() {
+                if s.is_live(i) {
+                    let r = vm.call1(&f, s.item_at(i).clone())?;
+                    *k = truthy(vm, "retain", r)?;
+                }
+            }
+            if keep.contains(&false) {
+                Rc::make_mut(s).keep_where(&keep);
+            }
+        }
+        v => return Err(type_err(vm, "retain", "a List, Set or Map", v)),
     }
     Ok(Value::Unit)
 }

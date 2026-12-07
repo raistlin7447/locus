@@ -1,0 +1,9 @@
+// expect: E-TYPE-OPERAND
+// fix: a Map's `retain` passes the key and the value
+// A placeholder makes a one-parameter function, but a Map's retain takes `fn(k, v)`.
+def nonzero(coef: Map[Text, Int]) -> Map[Text, Int]
+body
+  var c = coef
+  c.retain(_ != 0)
+  c
+end nonzero

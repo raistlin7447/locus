@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- `retain(c, f)` keeps only the elements of a var's List or Set where `f(x)`, or the entries of its Map
+  where `f(k, v)`, in place and in insertion order (AoC day 7 rebuilt a map with
+  `map_of(coef.entries().filter(_.second != 0))`). It is **mut** like `push`, O(n) and copy-free when
+  the var is the only holder; a copy taken before is unchanged. `m.retain(_ != 0)` reports
+  `E-TYPE-OPERAND` with the fix `m.retain(fn(k, v) => v != 0)`. `filter` on a Map still returns a List
+  of keys. Both implementations; the Rust native tier runs it through its VM fallback.
+  `pass/retain.loc`, `pass/retain_release.loc`, `fail/hint_retain_map.loc`.
 - An Int scales a `Pos`: `k * p` and `p * k` multiply both fields, `p / k` and `p % k` divide each field
   and floor like Int `/` and `%` (`Pos(7, -3) / 2 == Pos(3, -2)`), and `-p` negates both (it reported
   `E-TYPE-OPERAND`, AoC day 7, which doubled with `p + p` and halved with a `half` def). Overflow and
