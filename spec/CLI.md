@@ -31,7 +31,8 @@ stack traces are the same either way. Environment variables for testing it, whic
 implementations ignore: `LOCUS_NATIVE=off` is `--no-native`; `LOCUS_NATIVE=all` compiles every
 function at its first call, in `run` and `test`, with or without `--release`, so the conformance suite
 runs through the native tier; `LOCUS_NATIVE_STATS=1` prints to stderr which functions were compiled
-and which instructions ran most often through the VM from native code.
+and which instructions ran most often through the VM from native code; `LOCUS_NATIVE_BUDGET=n` sets
+how much VM work a function does before it is compiled.
 
 ## Exit codes
 

@@ -991,6 +991,23 @@ impl<'a, 'm> Gen<'a, 'm> {
     }
 
     fn expr_to(&mut self, e: &Expr, dst: Reg) {
+        self.expr_to_raw(e, dst);
+        // For the native tier: the instruction that wrote e's value has its static kind.
+        let kind = match self.scalar(e) {
+            Scalar::Int => Kind::Int,
+            Scalar::Float => Kind::Float,
+            Scalar::Bool => Kind::Bool,
+            _ => return,
+        };
+        let p = &mut self.f().proto;
+        if let Some(i) = p.code.len().checked_sub(1)
+            && crate::bytecode::dst_of(&p.code[i]) == Some(dst & !TAKE)
+        {
+            p.dst_kinds.push((i as u32, kind));
+        }
+    }
+
+    fn expr_to_raw(&mut self, e: &Expr, dst: Reg) {
         match &e.kind {
             ExprKind::Int(v) => {
                 if *v == *v as i32 as i64 {

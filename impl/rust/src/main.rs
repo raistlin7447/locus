@@ -351,7 +351,12 @@ fn native_budget(o: &Opts, run: bool) -> Option<i32> {
     match std::env::var("LOCUS_NATIVE").as_deref() {
         Ok("off") | Ok("0") => None,
         Ok("all") => Some(0),
-        _ if run && o.release && !o.no_native => Some(NATIVE_BUDGET),
+        _ if run && o.release && !o.no_native => Some(
+            std::env::var("LOCUS_NATIVE_BUDGET")
+                .ok()
+                .and_then(|b| b.parse().ok())
+                .unwrap_or(NATIVE_BUDGET),
+        ),
         _ => None,
     }
 }

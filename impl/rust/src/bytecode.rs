@@ -495,6 +495,58 @@ pub fn thread_jumps(code: &mut [Op]) {
 
 pub const NO_REG: Reg = !TAKE;
 
+/// The one register op writes as its result, if it writes exactly one.
+pub fn dst_of(op: &Op) -> Option<Reg> {
+    match *op {
+        Op::Const { dst, .. }
+        | Op::IntK { dst, .. }
+        | Op::Unit { dst }
+        | Op::Bool { dst, .. }
+        | Op::Move { dst, .. }
+        | Op::Global { dst, .. }
+        | Op::Cap { dst, .. }
+        | Op::Func { dst, .. }
+        | Op::BuiltinV { dst, .. }
+        | Op::ListNew { dst, .. }
+        | Op::Some { dst, .. }
+        | Op::Closure { dst, .. }
+        | Op::Bin { dst, .. }
+        | Op::Neg { dst, .. }
+        | Op::Not { dst, .. }
+        | Op::AddI { dst, .. }
+        | Op::SubI { dst, .. }
+        | Op::MulI { dst, .. }
+        | Op::DivI { dst, .. }
+        | Op::ModI { dst, .. }
+        | Op::AddIK { dst, .. }
+        | Op::SubIK { dst, .. }
+        | Op::MulIK { dst, .. }
+        | Op::DivIK { dst, .. }
+        | Op::ModIK { dst, .. }
+        | Op::ArithF { dst, .. }
+        | Op::CmpI { dst, .. }
+        | Op::CmpF { dst, .. }
+        | Op::EqT { dst, .. }
+        | Op::ConcatT { dst, .. }
+        | Op::TestTag { dst, .. }
+        | Op::List { dst, .. }
+        | Op::Data { dst, .. }
+        | Op::Range { dst, .. }
+        | Op::Field { dst, .. }
+        | Op::FieldAt { dst, .. }
+        | Op::Index { dst, .. }
+        | Op::IndexL { dst, .. }
+        | Op::Grid { dst, .. }
+        | Op::With { dst, .. }
+        | Op::Call { dst, .. }
+        | Op::CallDef { dst, .. }
+        | Op::CallB { dst, .. }
+        | Op::Mut { dst, .. }
+        | Op::TestEq { dst, .. } => Some(dst & !TAKE),
+        _ => None,
+    }
+}
+
 /// The operation of an `Op::Grid`. For At, GetOr and Has, a holds the Grid and b the Pos, or with
 /// c != NO_REG, b and c hold its two Ints (for `g[Pos(r, c)]`, which then builds no Pos); d holds
 /// get_or's default. Add and Sub are `a + b` and `a - b` on two Pos values.
@@ -588,6 +640,9 @@ pub struct Proto {
     pub withs: Vec<WithSpec>,
     /// (message, code) of failures: a pattern that does not match, a match with no arm.
     pub fails: Vec<(String, String)>,
+    /// Instructions whose result (`dst_of`) the checker proved an Int, Float or Bool, for the native
+    /// tier; the VM does not read them.
+    pub dst_kinds: Vec<(u32, crate::value::Kind)>,
 }
 
 #[derive(Clone, Debug)]

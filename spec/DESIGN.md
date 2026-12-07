@@ -602,14 +602,19 @@ quickly; Rust has the native tier (below). Its only dependencies are the Craneli
   and errors are the VM's: same codes, messages and traces (each native frame adds its line on the way
   out). A differential run over every conformance and AoC program (`test --json` with every function
   native against the VM, and `run` of each day) finds no difference.
-- **Registers: memory, or machine registers where the kind is known.** A register that holds one kind
-  (Int, Bool or Float) wherever it is live and at every write lives in a Cranelift variable with no tag
-  (loop counters, indexes, totals). Every other register stays in the frame's spill area, where the
-  slow path's handler reads it in place: making them all variables cost twice the compile time (phis
-  and register pressure across every slow path) for no faster code. A forward analysis of register kinds
-  drops type checks and reference-count traffic it proves unneeded; Cranelift's alias analysis, told
-  that the spill area, objects and the VM's fields are disjoint, forwards stores to loads in straight
-  code.
+- **Registers: a spill area always current, machine registers where the kind is known.** Every
+  register has a 16-byte place in the frame's spill area, written on every write, so a slow path's
+  handler reads and writes it in place with no spilling. Where a forward analysis proves a register an
+  Int, Bool or Float, a Cranelift variable also holds its payload and reads use that (loop counters,
+  indexes, totals, the fields read out of a `Pos`). The analysis starts from what the checker proved:
+  codegen records each instruction whose result the checker typed Int, Float or Bool
+  (`Proto::dst_kinds`; the VM ignores it), and a def's parameters have their declared kinds. A first
+  version kept each register in one place for the whole function (a variable when it held one scalar
+  kind everywhere it was live); codegen reuses registers across kinds, so day 3's temporaries stayed in
+  memory, and making every register a variable instead doubled compile time (phis and register
+  pressure across every slow path). The analysis also drops type checks and reference-count traffic it
+  proves unneeded, and each register's place is an alias region of its own, so Cranelift forwards a
+  stored value to a later read of the same register.
 - **Native frames are real native frames.** A compiled function calls another through a table of code
   addresses (filled as functions compile), and the VM through `Vm::step`. Recursion depth counts native
   frames with the VM's (E-RT-DEPTH at the same call), and below a stack limit calls go through the VM, so
@@ -618,10 +623,14 @@ quickly; Rust has the native tier (below). Its only dependencies are the Craneli
 - **Compile only what is hot, off the main thread.** Each proto has a budget of VM work (20,000 loop
   back edges, a call counting 4); when it is spent, a background thread compiles it while the VM goes on,
   and the VM switches at the next call or, for a running loop, at its next back edge (on-stack
-  replacement: the frame's registers move into the native code, which starts at that instruction). Short
-  runs compile nothing and pay nothing but the counters, so whole runs never get slower; compiling a
-  40-instruction function takes about 2 ms. `LOCUS_NATIVE=all` instead compiles every function at its
-  first call, on the main thread, to run the conformance suite natively.
+  replacement: the frame's registers move into the native code, which starts at that instruction). The
+  thread takes the newest request first (day 3 part 1's request, too late to help it, delayed part 2's
+  by 2 ms) and starts at the first request: starting it with every run to warm Cranelift up made the
+  runs that compile nothing 0.1 to 0.3 ms slower. Short runs compile nothing and pay only the counters
+  (under 2% in the VM), so whole runs do not get slower; compiling a 40-instruction function takes
+  about 2 ms. Budgets from 5,000 to 20,000 gave the same times; 50,000 cost day 3 part 2 0.7 ms.
+  `LOCUS_NATIVE=all` instead compiles every function at its first call, on the main thread, to run the
+  conformance suite natively; `LOCUS_NATIVE_BUDGET=n` sets the budget for experiments.
 - **Dependencies:** `cranelift-codegen`, `-frontend` and `-native` 0.138.1, pinned, behind the default
   `native` feature. Code goes into pages the tier allocates itself (`VirtualAlloc`/`mmap`) and calls
   runtime functions through absolute addresses, so `cranelift-jit` and `-module` are not needed. The

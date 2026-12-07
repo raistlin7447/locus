@@ -753,7 +753,8 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
         }
         Op::CharsStep { idx, x, .. } => {
             set(k, idx, Int);
-            set(k, idx + 1, Int);
+            // Checked only when the loop goes on.
+            k[(idx + 1) as usize] = k[(idx + 1) as usize].join(Int);
             set(k, x, Any);
         }
         Op::ListPairStep { idx, a, .. } => {
@@ -787,6 +788,29 @@ struct Flow {
     leader: Vec<bool>,
     kinds: Vec<Option<Vec<K>>>,
     osr: Vec<usize>,
+    /// Per instruction: the kind the checker proved for its result (Proto::dst_kinds).
+    hints: Vec<Option<K>>,
+    /// The kinds on entry: parameters of a def have their declared kinds.
+    init: Vec<K>,
+}
+
+/// effect, then the checker's kind for the instruction's result.
+fn effect_at(fl_hints: &[Option<K>], i: usize, p: &Proto, prog: &Program, k: &mut [K]) {
+    effect(&p.code[i], p, prog, k);
+    if let Some(h) = fl_hints[i]
+        && let Some(d) = dst_of(&p.code[i])
+    {
+        k[d as usize] = h;
+    }
+}
+
+fn kind_of(k: Kind) -> Option<K> {
+    match k {
+        Kind::Int => Some(K::Int),
+        Kind::Float => Some(K::Float),
+        Kind::Bool => Some(K::Bool),
+        _ => None,
+    }
 }
 
 fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
@@ -813,18 +837,29 @@ fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
         }
     }
     let nregs = p.nregs as usize;
+    let mut hints = vec![None; n];
+    for &(i, k) in &p.dst_kinds {
+        hints[i as usize] = kind_of(k);
+    }
     let mut kinds: Vec<Option<Vec<K>>> = vec![None; n + 1];
     let mut init = vec![K::Scal; nregs];
-    for k in init.iter_mut().take(p.nparams as usize) {
-        *k = K::Any;
+    for (r, k) in init.iter_mut().enumerate().take(p.nparams as usize) {
+        // The checker proves a def's arguments; the CLI checks those of part1, part2 and main.
+        *k = p
+            .param_kinds
+            .get(r)
+            .copied()
+            .flatten()
+            .and_then(kind_of)
+            .unwrap_or(K::Any);
     }
-    kinds[0] = Some(init);
+    kinds[0] = Some(init.clone());
     let mut work = vec![0usize];
     while let Some(l) = work.pop() {
         let mut k = kinds[l].clone().unwrap();
         let mut i = l;
         loop {
-            effect(&p.code[i], p, prog, &mut k);
+            effect_at(&hints, i, p, prog, &mut k);
             let ss = succ(i);
             let ss = match ss {
                 None if i + 1 < n && !leader[i + 1] => {
@@ -862,93 +897,13 @@ fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
             break;
         }
     }
-    Flow { leader, kinds, osr }
-}
-
-/// The registers native code keeps in machine registers: those that hold one kind (an Int, Bool or
-/// Float) wherever they are live and at every write, which need no tag and own nothing. The rest live
-/// in the frame's spill area, where the VM's handlers can reach them.
-fn homes(p: &Proto, prog: &Program, fl: &Flow, release: bool) -> Vec<Option<K>> {
-    let n = p.code.len();
-    let nregs = p.nregs as usize;
-    let rws: Vec<Rw> = p.code.iter().map(|op| rw(op, p, prog)).collect();
-    let succ = |i: usize| -> Vec<usize> {
-        let ss = match p.code[i] {
-            Op::SwitchTag { table, .. } => Some(switch_targets(p, table)),
-            ref op => succs(op, i, release),
-        };
-        match ss {
-            Some(v) => v.into_iter().filter(|&s| s < n).collect(),
-            None if i + 1 < n => vec![i + 1],
-            None => vec![],
-        }
-    };
-    let succ_of: Vec<Vec<usize>> = (0..n).map(succ).collect();
-    // Liveness, backward to a fixed point; only a straight-line instruction's writes are certain.
-    let mut live = vec![vec![false; nregs]; n];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for i in (0..n).rev() {
-            let mut l = vec![false; nregs];
-            for &s in &succ_of[i] {
-                for (a, &b) in l.iter_mut().zip(&live[s]) {
-                    *a |= b;
-                }
-            }
-            if succs(&p.code[i], i, release).is_none() && !matches!(p.code[i], Op::SwitchTag { .. }) {
-                for &r in &rws[i].outs {
-                    l[r as usize] = false;
-                }
-            }
-            for &r in &rws[i].reads {
-                l[r as usize] = true;
-            }
-            if l != live[i] {
-                live[i] = l;
-                changed = true;
-            }
-        }
+    Flow {
+        leader,
+        kinds,
+        osr,
+        hints,
+        init,
     }
-    let mut home: Vec<Option<Option<K>>> = vec![None; nregs];
-    let meet = |home: &mut Vec<Option<Option<K>>>, r: usize, k: K| {
-        let ok = matches!(k, K::Int | K::Bool | K::Float);
-        home[r] = match home[r] {
-            None if ok => Some(Some(k)),
-            Some(Some(h)) if ok && h == k => Some(Some(k)),
-            _ => Some(None),
-        };
-    };
-    let mut k: Vec<K> = vec![];
-    for i in 0..n {
-        if fl.leader[i] {
-            match &fl.kinds[i] {
-                Some(kk) => k = kk.clone(),
-                None => k.clear(),
-            }
-        }
-        if k.is_empty() {
-            continue; // unreachable
-        }
-        for r in 0..nregs {
-            if live[i][r] {
-                meet(&mut home, r, k[r]);
-            }
-        }
-        effect(&p.code[i], p, prog, &mut k);
-        for &r in &rws[i].outs {
-            meet(&mut home, r as usize, k[r as usize]);
-        }
-    }
-    (0..nregs)
-        .map(|r| {
-            if r < p.nparams as usize {
-                None
-            } else {
-                home[r].flatten()
-            }
-        })
-        .collect()
 }
 
 /// Executable memory, a whole number of pages per function, never freed (a run compiles few).
@@ -1149,8 +1104,7 @@ impl Compiler {
                 callb: b.import_signature(sig(&[I64; 4], &[I64, I64])),
             };
             let nregs = p.nregs as usize;
-            let hm = homes(p, prog, &fl, release);
-            let var: Vec<Option<(Variable, K)>> = hm.iter().map(|h| h.map(|k| (b.declare_var(I64), k))).collect();
+            let var: Vec<Variable> = (0..nregs).map(|_| b.declare_var(I64)).collect();
             let region = |b: &mut FunctionBuilder, id: u32, d: &'static str| {
                 let r = b.func.dfg.alias_regions.insert(AliasRegionData {
                     user_id: id,
@@ -1162,6 +1116,7 @@ impl Compiler {
             let m_heap = region(&mut b, 2, "values");
             let m_vm = region(&mut b, 3, "vm");
             let m_args = region(&mut b, 4, "arguments");
+            let m_reg: Vec<MemFlagsData> = (0..nregs as u32).map(|r| region(&mut b, 16 + r, "register")).collect();
             let slot = b.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 ((nregs + 3) * 16) as u32,
@@ -1192,10 +1147,12 @@ impl Compiler {
                 var,
                 sp,
                 m_slot,
+                m_reg,
                 m_heap,
                 m_vm,
                 m_args,
-                k: vec![K::Any; nregs],
+                k: fl.init.clone(),
+                after: fl.init.clone(),
                 vm,
                 caps,
                 blk,
@@ -1207,7 +1164,7 @@ impl Compiler {
                 entry,
                 consts: Default::default(),
             };
-            l.entry(regs, ent, &fl.osr);
+            l.entry(regs, ent, &fl);
             l.body(&fl);
             l.err_exit();
             l.b.seal_all_blocks();
@@ -1282,7 +1239,19 @@ impl Jit {
             }
             return self.code(p);
         }
-        if self.tx.is_none() {
+        if !self.start() {
+            self.state[p as usize].store(REFUSED, Ordering::Release);
+            return 0;
+        }
+        let _ = self.tx.as_ref().unwrap().send(p);
+        0
+    }
+
+    /// Starts the compiling thread, at the first request: starting it with every run (to get Cranelift
+    /// ready early) made the runs that compile nothing 0.1 to 0.3 ms slower. False if it cannot start.
+    fn start(&mut self) -> bool {
+        if self.sync.is_none() && self.tx.is_none() {
+            let t0 = std::time::Instant::now();
             let (tx, rx) = channel::<u32>();
             let (table, state, stats) = (self.table.clone(), self.state.clone(), self.stats.clone());
             let (pr, release) = (ProgRef(self.prog), self.release);
@@ -1291,7 +1260,17 @@ impl Jit {
                 // SAFETY: ProgRef's contract.
                 let prog = unsafe { &*pr.0 };
                 let mut c = Compiler::new();
-                for p in rx {
+                // Newest request first: the function hot now matters more than one that was.
+                let mut queue: Vec<u32> = vec![];
+                loop {
+                    if queue.is_empty() {
+                        match rx.recv() {
+                            Ok(p) => queue.push(p),
+                            Err(_) => return,
+                        }
+                    }
+                    queue.extend(rx.try_iter());
+                    let p = queue.pop().unwrap();
                     match &mut c {
                         Some(c) => c.compile(prog, p, release, &table, &state, &stats),
                         None => state[p as usize].store(REFUSED, Ordering::Release),
@@ -1299,13 +1278,17 @@ impl Jit {
                 }
             });
             if spawned.is_err() {
-                self.state[p as usize].store(REFUSED, Ordering::Release);
-                return 0;
+                return false;
+            }
+            if std::env::var_os("LOCUS_NATIVE_DEBUG").is_some() {
+                eprintln!(
+                    "native: thread started in {:.3} ms",
+                    t0.elapsed().as_secs_f64() * 1000.0
+                );
             }
             self.tx = Some(tx);
         }
-        let _ = self.tx.as_ref().unwrap().send(p);
-        0
+        true
     }
 }
 
@@ -1325,16 +1308,22 @@ struct Lower<'a> {
     pid: u32,
     release: bool,
     table: i64,
-    /// A register kept in a machine register: its variable (the payload: the Int, the Float's bits, or
-    /// 0 or 1) and kind. The others live in the spill area at sp.
-    var: Vec<Option<(Variable, K)>>,
+    /// Per register: a variable that caches its payload (the Int, the Float's bits, or 0 or 1) where its
+    /// kind is Int, Float or Bool. The spill area at sp always holds every register's current value.
+    var: Vec<Variable>,
     sp: V,
+    /// The spill area's scratch values (builtin arguments).
     m_slot: MemFlagsData,
+    /// Each register's place in the spill area is an alias region of its own, so a store to one does
+    /// not hide an earlier store to another from Cranelift's store-to-load forwarding.
+    m_reg: Vec<MemFlagsData>,
     m_heap: MemFlagsData,
     m_vm: MemFlagsData,
     m_args: MemFlagsData,
-    /// The register kinds at the instruction being lowered.
+    /// The register kinds before and after the instruction being lowered: reads go by k, writes by
+    /// after (which decides whether a variable caches the value).
     k: Vec<K>,
+    after: Vec<K>,
     vm: V,
     caps: V,
     blk: Vec<Option<Block>>,
@@ -1391,8 +1380,19 @@ impl Lower<'_> {
         self.k[(r & !TAKE) as usize]
     }
 
-    fn var(&self, r: Reg) -> Option<(Variable, K)> {
+    fn var(&self, r: Reg) -> Variable {
         self.var[(r & !TAKE) as usize]
+    }
+
+    /// A word of register r's place in the spill area (each register is an alias region of its own).
+    fn load_reg(&mut self, r: Reg, off: i32) -> V {
+        let m = self.m_reg[(r & !TAKE) as usize];
+        self.b.ins().load(I64, m, self.sp, off)
+    }
+
+    fn store_reg(&mut self, r: Reg, x: V, off: i32) {
+        let m = self.m_reg[(r & !TAKE) as usize];
+        self.b.ins().store(m, x, self.sp, off);
     }
 
     fn off(r: Reg) -> i32 {
@@ -1401,24 +1401,24 @@ impl Lower<'_> {
 
     /// Register r's first word (tag and small fields).
     fn lo(&mut self, r: Reg) -> V {
-        match self.var(r) {
-            Some((_, K::Int)) => self.ic(T_INT),
-            Some((_, K::Float)) => self.ic(T_FLOAT),
-            Some((v, _)) => {
-                let x = self.b.use_var(v);
+        match self.kind(r) {
+            K::Int => self.ic(T_INT),
+            K::Float => self.ic(T_FLOAT),
+            K::Bool => {
+                let x = self.b.use_var(self.var(r));
                 let x = self.b.ins().ishl_imm_s(x, 8);
                 self.b.ins().bor_imm_s(x, T_BOOL)
             }
-            None => self.b.ins().load(I64, self.m_slot, self.sp, Self::off(r)),
+            _ => self.load_reg(r, Self::off(r)),
         }
     }
 
     /// Register r's second word (an Int, a Float's bits, a pointer).
     fn hi(&mut self, r: Reg) -> V {
-        match self.var(r) {
-            Some((v, K::Int | K::Float)) => self.b.use_var(v),
-            Some(_) => self.ic(0),
-            None => self.b.ins().load(I64, self.m_slot, self.sp, Self::off(r) + 8),
+        match self.kind(r) {
+            K::Int | K::Float => self.b.use_var(self.var(r)),
+            K::Bool => self.ic(0),
+            _ => self.load_reg(r, Self::off(r) + 8),
         }
     }
 
@@ -1426,27 +1426,39 @@ impl Lower<'_> {
         (self.lo(r), self.hi(r))
     }
 
+    /// Writes register r's words to the spill area, and caches the payload when its kind after this
+    /// instruction is Int, Float or Bool.
     fn def(&mut self, r: Reg, lo: V, hi: V) {
-        match self.var(r) {
-            Some((v, K::Int | K::Float)) => self.b.def_var(v, hi),
-            Some((v, _)) => {
+        self.store_reg(r, lo, Self::off(r));
+        self.store_reg(r, hi, Self::off(r) + 8);
+        self.cache(r, lo, hi);
+    }
+
+    fn cache(&mut self, r: Reg, lo: V, hi: V) {
+        match self.after[(r & !TAKE) as usize] {
+            K::Int | K::Float => self.b.def_var(self.var(r), hi),
+            K::Bool => {
                 let x = self.b.ins().ushr_imm_s(lo, 8);
                 let x = self.b.ins().band_imm_s(x, 1);
-                self.b.def_var(v, x);
+                self.b.def_var(self.var(r), x);
             }
-            None => {
-                self.b.ins().store(self.m_slot, lo, self.sp, Self::off(r));
-                self.b.ins().store(self.m_slot, hi, self.sp, Self::off(r) + 8);
-            }
+            _ => {}
+        }
+    }
+
+    /// Caches register r from the spill area if its kind after this instruction asks for it.
+    fn recache(&mut self, r: Reg) {
+        if matches!(self.after[(r & !TAKE) as usize], K::Int | K::Float | K::Bool) {
+            let lo = self.load_reg(r, Self::off(r));
+            let hi = self.load_reg(r, Self::off(r) + 8);
+            self.cache(r, lo, hi);
         }
     }
 
     /// Empties register r (its value was moved out).
     fn def_unit(&mut self, r: Reg) {
-        if self.var(r).is_none() {
-            let z = self.ic(0);
-            self.def(r, z, z);
-        }
+        let z = self.ic(0);
+        self.def(r, z, z);
     }
 
     fn tag(&mut self, lo: V) -> V {
@@ -1506,20 +1518,11 @@ impl Lower<'_> {
     }
 
     fn set_int(&mut self, r: Reg, n: V) {
-        if let Some((v, _)) = self.var(r) {
-            self.b.def_var(v, n);
-            return;
-        }
         let t = self.ic(T_INT);
         self.set(r, t, n);
     }
 
     fn set_bool(&mut self, r: Reg, c: V) {
-        if let Some((v, _)) = self.var(r) {
-            let x = self.b.ins().uextend(I64, c);
-            self.b.def_var(v, x);
-            return;
-        }
         let lo = self.bool_lo(c);
         let z = self.ic(0);
         self.set(r, lo, z);
@@ -1545,35 +1548,42 @@ impl Lower<'_> {
 
     /// The Int in register r; goes to slow if it holds something else.
     fn int(&mut self, r: Reg, slow: Block) -> V {
-        if self.kind(r) != K::Int {
-            let lo = self.lo(r);
-            let c = self.is_tag(lo, T_INT);
-            self.guard(c, slow);
+        if self.kind(r) == K::Int {
+            return self.b.use_var(self.var(r));
         }
-        self.hi(r)
+        let lo = self.lo(r);
+        let c = self.is_tag(lo, T_INT);
+        self.guard(c, slow);
+        let hi = self.hi(r);
+        self.cache(r, lo, hi);
+        hi
     }
 
     fn float(&mut self, r: Reg, slow: Block) -> V {
-        if self.kind(r) != K::Float {
+        let hi = if self.kind(r) == K::Float {
+            self.b.use_var(self.var(r))
+        } else {
             let lo = self.lo(r);
             let c = self.is_tag(lo, T_FLOAT);
             self.guard(c, slow);
-        }
-        let hi = self.hi(r);
+            let hi = self.hi(r);
+            self.cache(r, lo, hi);
+            hi
+        };
         self.b.ins().bitcast(F64, MemFlagsData::new(), hi)
     }
 
     /// The Bool in register r as an i8 (0 or 1).
     fn boolean(&mut self, r: Reg, slow: Block) -> V {
-        if let Some((v, _)) = self.var(r) {
-            let x = self.b.use_var(v);
+        if self.kind(r) == K::Bool {
+            let x = self.b.use_var(self.var(r));
             return self.b.ins().ireduce(I8, x);
         }
         let lo = self.lo(r);
-        if self.kind(r) != K::Bool {
-            let c = self.is_tag(lo, T_BOOL);
-            self.guard(c, slow);
-        }
+        let c = self.is_tag(lo, T_BOOL);
+        self.guard(c, slow);
+        let z = self.ic(0);
+        self.cache(r, lo, z);
         let x = self.b.ins().ushr_imm_s(lo, 8);
         let x = self.b.ins().band_imm_s(x, 1);
         self.b.ins().ireduce(I8, x)
@@ -1582,28 +1592,6 @@ impl Lower<'_> {
     /// The address of register r in the spill area.
     fn slot_addr(&mut self, r: Reg) -> V {
         self.b.ins().iadd_imm_s(self.sp, Self::off(r) as i64)
-    }
-
-    /// Stores the machine-register registers among regs to the spill area.
-    fn spill(&mut self, regs: &[Reg]) {
-        for &r in regs {
-            if self.var(r).is_some() {
-                let (lo, hi) = self.rd(r);
-                self.b.ins().store(self.m_slot, lo, self.sp, Self::off(r));
-                self.b.ins().store(self.m_slot, hi, self.sp, Self::off(r) + 8);
-            }
-        }
-    }
-
-    /// Loads the machine-register registers among regs from the spill area.
-    fn reload(&mut self, regs: &[Reg]) {
-        for &r in regs {
-            if self.var(r).is_some() {
-                let lo = self.b.ins().load(I64, self.m_slot, self.sp, Self::off(r));
-                let hi = self.b.ins().load(I64, self.m_slot, self.sp, Self::off(r) + 8);
-                self.def(r, lo, hi);
-            }
-        }
     }
 
     fn goto_err(&mut self, i: usize) {
@@ -1615,9 +1603,6 @@ impl Lower<'_> {
     /// jumps. An error goes to the error exit.
     fn step(&mut self, i: usize) -> V {
         let w = rw(&self.p.code[i], self.p, self.prog);
-        // The handler's writes release old values, so outputs need a valid value there too.
-        self.spill(&w.reads);
-        self.spill(&w.outs);
         let f = self.ic(h_step as *const () as i64);
         let pid = self.ic(self.pid as i64);
         let ip = self.ic(i as i64);
@@ -1631,8 +1616,15 @@ impl Lower<'_> {
         let ok = self.b.create_block();
         self.brif(bad, self.fail, ok);
         self.goto(ok);
-        // What the handler moved out it left empty in the spill area, which is where those live.
-        self.reload(&w.outs);
+        // The handler worked on the spill area; cache what is now known to be an Int, Float or Bool.
+        for &r in &w.outs {
+            self.recache(r);
+        }
+        for &r in &w.reads {
+            if !matches!(self.k[r as usize], K::Int | K::Float | K::Bool) && !w.outs.contains(&r) {
+                self.recache(r);
+            }
+        }
         st
     }
 
@@ -1653,7 +1645,7 @@ impl Lower<'_> {
         self.brif(st, t, f);
     }
 
-    fn entry(&mut self, regs: V, ent: V, osr: &[usize]) {
+    fn entry(&mut self, regs: V, ent: V, fl: &Flow) {
         let call = self.b.create_block();
         let mid = self.b.create_block();
         let c = self.b.ins().icmp_imm_s(IntCC::Equal, ent, 0);
@@ -1665,9 +1657,6 @@ impl Lower<'_> {
                 let lo = self.b.ins().load(I64, self.m_args, regs, Self::off(r));
                 let hi = self.b.ins().load(I64, self.m_args, regs, Self::off(r) + 8);
                 self.def(r, lo, hi);
-            } else if let Some((v, _)) = self.var(r) {
-                let z = self.ic(0);
-                self.b.def_var(v, z);
             } else {
                 self.def_unit(r);
             }
@@ -1676,28 +1665,33 @@ impl Lower<'_> {
         self.jump(b0);
         self.goto(mid);
         let trap = self.b.create_block();
-        if !osr.is_empty() {
+        if !fl.osr.is_empty() {
+            // The VM's frame moves into the spill area; each entry point caches what its kinds allow.
             for r in 0..self.p.nregs {
                 let lo = self.b.ins().load(I64, self.m_args, regs, Self::off(r));
                 let hi = self.b.ins().load(I64, self.m_args, regs, Self::off(r) + 8);
-                if self.var(r).is_some() {
-                    // Dead here, it may hold anything in the VM's frame: release that.
-                    self.release_bits(lo, hi);
-                    let t = self.tag(lo);
-                    let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, t, T_RC);
-                    let z = self.ic(0);
-                    let lo2 = self.b.ins().select(ok, lo, z);
-                    let hi2 = self.b.ins().select(ok, hi, z);
-                    self.def(r, lo2, hi2);
-                } else {
-                    self.def(r, lo, hi);
-                }
+                self.store_reg(r, lo, Self::off(r));
+                self.store_reg(r, hi, Self::off(r) + 8);
             }
             let mut sw = Switch::new();
-            for &k in osr {
-                sw.set_entry(k as u128 + 1, self.blk(k));
+            let mut ents = vec![];
+            for &k in &fl.osr {
+                let e = self.b.create_block();
+                sw.set_entry(k as u128 + 1, e);
+                ents.push((k, e));
             }
             sw.emit(&mut self.b, ent, trap);
+            for (k, e) in ents {
+                self.goto(e);
+                if let Some(kk) = &fl.kinds[k] {
+                    self.after = kk.clone();
+                    for r in 0..self.p.nregs {
+                        self.recache(r);
+                    }
+                }
+                let bk = self.blk(k);
+                self.jump(bk);
+            }
         } else {
             self.jump(trap);
         }
@@ -1721,7 +1715,8 @@ impl Lower<'_> {
         let (lo, hi) = (self.b.block_params(self.ret)[0], self.b.block_params(self.ret)[1]);
         for q in 0..self.p.nregs {
             if self.rel[q as usize] {
-                let (a, b) = self.rd(q);
+                let a = self.load_reg(q, Self::off(q));
+                let b = self.load_reg(q, Self::off(q) + 8);
                 self.release_bits(a, b);
             }
         }
@@ -1747,8 +1742,10 @@ impl Lower<'_> {
                 continue;
             }
             let op = self.p.code[i];
+            self.after = self.k.clone();
+            effect_at(&fl.hints, i, self.p, self.prog, &mut self.after);
             let ends = self.op(i, &op);
-            effect(&op, self.p, self.prog, &mut self.k);
+            std::mem::swap(&mut self.k, &mut self.after);
             if ends {
                 open = false;
             }
@@ -2404,6 +2401,9 @@ impl Lower<'_> {
     }
 
     fn field_at(&mut self, i: usize, dst: Reg, x: Reg, f: i64) {
+        if self.after[(dst & !TAKE) as usize] == K::Int {
+            return self.int_field_at(i, dst, x, f);
+        }
         let slow = self.b.create_block();
         let done = self.b.create_block();
         let (lo, hi) = self.rd(x);
@@ -2439,6 +2439,29 @@ impl Lower<'_> {
         self.step(i);
         self.jump(done);
         self.goto(done);
+    }
+
+    /// A field the checker proved an Int: of a Rec2 (whose Int fields have no character flag), a Rec1
+    /// or a SomeI; any other value goes to slow.
+    fn int_field_at(&mut self, i: usize, dst: Reg, x: Reg, f: i64) {
+        let slow = self.b.create_block();
+        let (lo, hi) = self.rd(x);
+        let t = self.tag(lo);
+        let is_rec2 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC2);
+        let s7 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_SOMEI);
+        let s10 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC1);
+        let one = self.b.ins().bor(s7, s10);
+        let ok = self.b.ins().bor(one, is_rec2);
+        self.guard(ok, slow);
+        let fv = if f == 0 {
+            let x = self.b.ins().ireduce(I32, hi);
+            self.b.ins().sextend(I64, x)
+        } else {
+            self.b.ins().sshr_imm_s(hi, 32)
+        };
+        let v = self.b.ins().select(is_rec2, fv, hi);
+        self.set_int(dst, v);
+        self.join(i, slow);
     }
 
     /// Row and column of a Pos in register b, or of the Ints in b and c; anything else goes to slow.
@@ -2533,7 +2556,6 @@ impl Lower<'_> {
     fn call_def(&mut self, i: usize, dst: Reg, proto: u32, start: Reg) {
         let np = self.prog.protos[proto as usize].nparams;
         let args: Vec<Reg> = (start..start + np).collect();
-        self.spill(&args);
         let slow = self.b.create_block();
         let done = self.b.create_block();
         let faddr = self.ic(self.table + proto as i64 * 8);
