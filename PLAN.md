@@ -258,6 +258,8 @@
   4. Pos scaling: `k * p` and `p / k` (exact, aborting otherwise). `known[n] + known[n]`, `half`, and an
      `Eq` with `x`/`y` fields instead of a `Pos` right-hand side. Go: the checker's operator rule and the
      VM's Pos arithmetic. Rust: check.rs and vm.rs; the native tier can fall back. Small in both.
+     Done in 70f4274: `k * p`, `p * k`, `p / k`, `p % k` per field, floored like Int (not aborting), and
+     `-p`; `Pos * Pos` is `E-TYPE-OPERAND`. Generic VM instructions; the native tier's slow path.
   5. A map-keeping filter (`retain(m, f)` mut): `combine` went through `entries().filter(...)` and
      `map_of` to drop zero coefficients. A builtin in builtins.go and builtins.rs. Small in both.
   6. Speed, Go: a parameter the callee only reads (indexes, passes to non-retaining builtins or to
