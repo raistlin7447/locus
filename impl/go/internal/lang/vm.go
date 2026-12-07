@@ -234,6 +234,9 @@ func (vm *VM) run(stopAt int) Value {
 	for {
 		in := code[fr.ip]
 		fr.ip++
+		if verifyTypes {
+			vm.verifyTyped(in, fr)
+		}
 		switch in.Op {
 		case OpConst:
 			vm.push(fr.proto.Consts[in.A])

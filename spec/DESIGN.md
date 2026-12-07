@@ -219,6 +219,14 @@ holds the types and unification, `sigs.go` the builtin signatures. Codegen then 
 - **`sum` of Floats is a Float.** At run time an empty list does not know its element type and summed
   to Int 0; the compiler now calls a Float sum when the checker proves the elements are Floats.
 - **Tests must end in a Bool.** `?` in a test may leave with None or Err; the test then fails.
+- **Soundness: typed instructions trust only what the checker proved.** Every call site is checked
+  against the callee's annotations, so element types (`List[Pair[Int, Text]]`) hold whenever the
+  program runs; the one unchecked entry, the CLI calling `part1`/`part2`/`main`, passes Text and the VM
+  checks parameter kinds there. Two rules keep inference honest. A type variable never constrained has
+  no values (above). And a type parameter may not choose between overloads: `repeat(x, n)` with `x: T`
+  would be typed as a List but repeat text when T is Text, so it is `E-TYPE-OPERAND`. A
+  `-tags locusverify` build makes every typed instruction check its operands' kinds and panic on a
+  mismatch; `build.ps1` runs the Go tests in that mode as well, and the AoC days pass under it.
 - **The runtime checks stay.** Parameter, result and field kinds are still checked by the VM (scalars
   also in `--release`). The checker makes them unreachable from typed code, but they cost a pointer
   comparison and still guard `locus run` calling `part1`/`part2` and any checker bug.

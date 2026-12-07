@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Soundness of typed instructions: a generic def can no longer pass a type parameter to a builtin whose
+  overloads differ by type (`repeat(x, n)` with `x: T` is `E-TYPE-OPERAND`; it was typed as a List but
+  repeated text for a Text). A `-tags locusverify` Go build checks every typed instruction's operands at
+  run time; `build.ps1` runs the tests that way too.
 - Static type checking with inference. Every expression gets a type, generic element types included
   (`List[Pair[Int, Text]]`, Option, Result, records, unions, `Fn`), and a program whose types do not fit
   fails in `locus check` with a new code: `E-TYPE-MISMATCH` (`1 + 1.0`, a Float passed to an Int

@@ -1,0 +1,10 @@
+// expect: E-TYPE-OPERAND
+// `repeat` repeats a Text but makes a List of anything else, so a generic def cannot tell which it gets.
+def copies[T](x: T, n: Int) -> List[T]
+body
+  repeat(x, n)
+end copies
+
+test copies_of_text
+  copies("ab", 2) == ["ab", "ab"]
+end copies_of_text

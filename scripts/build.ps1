@@ -19,6 +19,9 @@ try {
             if ($unformatted) { Write-Error "gofmt needed: $unformatted"; exit 1 }
             go test ./...
             if (-not $?) { exit 1 }
+            # Again with every typed instruction checking its operands (verify.go).
+            go test -tags locusverify ./...
+            if (-not $?) { exit 1 }
         }
         'rust' {
             cargo build --release

@@ -716,6 +716,21 @@ func (k *checker) builtin(pos Pos, name string, args []*Ty, r *Ty) {
 			return true
 		}
 		s := cands[best]
+		// A type parameter can stand for any type at run time, so it cannot pick the catch-all
+		// alternative over a specific one: `repeat(x, n)` with `x: T` would repeat text when T is Text.
+		for i, p := range s.params {
+			if !args[i].prune().rigid || !(len(p.Args) == 0 && isTypeVar(p.Name)) {
+				continue
+			}
+			for _, o := range alts {
+				if q := o.params[i]; !(len(q.Args) == 0 && isTypeVar(q.Name)) {
+					k.err(pos, "E-TYPE-OPERAND", "it takes "+sigList(name),
+						"`%s` does different things for different types, so its argument %d cannot be the type "+
+							"parameter %s", name, i+1, args[i])
+					return true
+				}
+			}
+		}
 		env := map[string]*Ty{}
 		for i, p := range s.params {
 			k.expect(pos, args[i], sigTy(p, env), fmt.Sprintf("argument %d of `%s`", i+1, name))
