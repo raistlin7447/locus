@@ -35,6 +35,10 @@
   Part 2 (squares at any rotation) wanted point arithmetic: two four-line `plus`/`minus` defs on a
   `Point` record, and a nested loop to collect the `#` cells into a set. If the next grid day repeats
   both, consider a stdlib grid-to-positions helper and `+`/`-` on records whose fields are all Int.
+  Comparing with friends' solutions: counting each square once from one canonical corner beat counting
+  each side and dividing by 4 (564 ms to 290 ms). Building the 850k-element `pairs()` list cost about
+  80 ms, so `for` over `pairs(xs)` now iterates in place. Calling small defs such as `plus`/`minus`
+  per pair cost another ~80 ms; call overhead is worth profiling when the VM gets attention.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

@@ -72,3 +72,65 @@ test for_matches_union_constructors
     total == 3
   end do
 end for_matches_union_constructors
+
+test for_over_pairs_matches_the_pairs_list
+  do
+    var seen = []
+    for p in [1, 2, 3, 4].pairs() do
+      seen.push(p)
+    end for
+    var parts = []
+    for Pair(a, _) in pairs(0..3) do
+      parts.push(a)
+    end for
+    for Pair(_, b) in set_of("xyz").pairs() do
+      parts.push(b)
+    end for
+    [seen == [1, 2, 3, 4].pairs(), parts] == [true, [0, 0, 1, "y", "z", "z"]]
+  end do
+end for_over_pairs_matches_the_pairs_list
+
+test for_over_pairs_of_short_lists_runs_no_times
+  do
+    var n = 0
+    for Pair(a, b) in [].pairs() do
+      n += 1
+    end for
+    for Pair(a, b) in [5].pairs() do
+      n += 1
+    end for
+    n == 0
+  end do
+end for_over_pairs_of_short_lists_runs_no_times
+
+test break_and_continue_in_for_over_pairs
+  do
+    var out = []
+    for Pair(a, b) in [1, 2, 3, 4].pairs() do
+      if a == b - 1 then continue end if
+      if a == 2 then break end if
+      out.push(a * 10 + b)
+    end for
+    out == [13, 14]
+  end do
+end break_and_continue_in_for_over_pairs
+
+test for_over_pairs_with_nested_patterns_and_captures
+  do
+    var out = []
+    for Pair(Point(x, _), q) in [Point(1, 2), Point(3, 4), Point(5, 6)].pairs() do
+      out.push([q.y].map(fn(y) => x + y).first())
+    end for
+    out == [5, 7, 9]
+  end do
+end for_over_pairs_with_nested_patterns_and_captures
+
+test for_over_pairs_evaluates_its_sequence_once
+  do
+    var n = 0
+    for Pair(a, b) in [n, n + 1, n + 2].pairs() do
+      n += a + b
+    end for
+    n == 1 + 2 + 3
+  end do
+end for_over_pairs_evaluates_its_sequence_once

@@ -1,0 +1,17 @@
+namespace for_pairs_shadowed
+
+// A def named `pairs` replaces the builtin, also inside `for`.
+def pairs(xs: List[Int]) -> List[Pair[Int, Int]]
+body
+  xs.map(fn(x) => pair(x, x))
+end pairs
+
+test for_uses_the_def_not_the_builtin
+  do
+    var total = 0
+    for Pair(a, b) in [1, 2, 3].pairs() do
+      total += a * b
+    end for
+    total == 1 + 4 + 9
+  end do
+end for_uses_the_def_not_the_builtin

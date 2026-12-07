@@ -80,6 +80,10 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   in a row, which took a nested loop over `xs.drop(i + 1)`. `for Pair(a, b) in xs.pairs()` says it
   directly. `for` takes the same patterns as `let`, so records destructure too; an element that does not
   match aborts (`E-RT-FOR-PATTERN`) rather than being skipped, so a typo cannot hide data.
+  `for` over a direct `pairs(xs)` call compiles to two index loops, the way `for x in a..b` needs no
+  Range object: day 3's 850k pairs of trees spent a third of their time building the list.
+  `for Pair(a, b) in xs.pairs()` then binds the elements without making a Pair at all. The list
+  form stays for everything else (`map`, `filter`, `let ps = xs.pairs()`), with the same result.
 - **Placeholder lambdas: `_` in a call argument.** AoC day 1 wrote `fn(e) => e.first` and
   `fn(e) => e.second` around every sort and map; Lean's `(· == id)` in a friend's solution did the same
   job in one token. The scope is Scala's: the innermost call argument that is more than a bare `_`.

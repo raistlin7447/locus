@@ -9,7 +9,8 @@
   Reading a parameter named `_` (`fn(_, x) => _`) is no longer possible; `_` still ignores a parameter.
 - `for` binds patterns like `let`: `for Pair(a, b) in ps`, `for i, Point(x, _) in pts`, `for _ in 0..n`.
   An element that does not match aborts with `E-RT-FOR-PATTERN`.
-- `pairs(xs)`: every unordered pair `xs[i]`, `xs[j]` with `i < j`, in order.
+- `pairs(xs)`: every unordered pair `xs[i]`, `xs[j]` with `i < j`, in order. A `for` over
+  `xs.pairs()` runs as nested index loops without building the list (day 3 part 2: 212 ms to 135 ms).
 - `ms` timings in `run` and `test` output use a microsecond-resolution clock. On Windows, Go's clock
   only advanced in steps of about 0.5 ms.
 - Compound assignment `+=`, `-=`, `*=`, `/=`, `%=`, `++=` on a var or an element of one

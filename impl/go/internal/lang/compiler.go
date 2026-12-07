@@ -1194,7 +1194,115 @@ func (fs *funcState) checkExhaustive(e *Match) {
 		"match on literals needs a final `_` arm")
 }
 
+// callsBuiltin reports whether c calls the builtin name with argc arguments, not a def, constructor or
+// local function value of the same name.
+func (fs *funcState) callsBuiltin(c *Call, name string, argc int) bool {
+	id, ok := c.Fn.(*Ident)
+	if !ok || id.Name != name || len(c.Args) != argc {
+		return false
+	}
+	if _, ok := fs.c.prog.Defs[name]; ok {
+		return false
+	}
+	if fs.c.prog.Ctors[name] != nil {
+		return false
+	}
+	if !c.Method && (fs.lookupLocal(name) != nil || fs.isCapturable(name)) {
+		return false
+	}
+	_, ok = builtinIndex[name]
+	return ok
+}
+
+// forPairs compiles `for pat in pairs(xs)` as two index loops, so the pair list is never built.
+// A `Pair(a, b)` pattern whose parts are names or `_` binds the elements without making a Pair.
+func (fs *funcState) forPairs(e *For, xs Expr) {
+	mark := fs.newSlot()
+	fs.emit(e.Pos, OpMark, mark)
+	loop := &loopCtx{markSlot: mark}
+	fs.push()
+	fs.expr(xs)
+	fs.emit(e.Pos, OpCallBuiltin, builtinIndex["to_list"], 1)
+	list := fs.newSlot()
+	fs.emit(e.Pos, OpStore, list)
+	fs.emit(e.Pos, OpLoadB, list)
+	fs.emit(e.Pos, OpCallBuiltin, builtinIndex["length"], 1)
+	n := fs.newSlot()
+	fs.emit(e.Pos, OpStore, n)
+	i, j := fs.newSlot(), fs.newSlot()
+	fs.emit(e.Pos, OpConst, fs.constIdx(Int(0)))
+	fs.emit(e.Pos, OpStore, i)
+	outer := fs.here()
+	exitOuter := fs.emit(e.Pos, OpForRange, i, n, 0)
+	fs.emit(e.Pos, OpLoad, i)
+	fs.emit(e.Pos, OpConst, fs.constIdx(Int(1)))
+	fs.emit(e.Pos, OpAdd)
+	fs.emit(e.Pos, OpStore, j)
+	inner := fs.here()
+	exitInner := fs.emit(e.Pos, OpForRange, j, n, 0)
+	element := func(counter int) {
+		fs.emit(e.Pos, OpLoadB, list)
+		fs.emit(e.Pos, OpLoad, counter)
+		fs.emit(e.Pos, OpIndex)
+	}
+	pat := e.Pats[0]
+	if pc, ok := pat.(*PCtor); ok && pc.Name == "Pair" && len(pc.Args) == 2 && fs.c.prog.Ctors["Pair"] != nil &&
+		fs.c.prog.Ctors["Pair"].Type == "Pair" && isNameOrWild(pc.Args[0]) && isNameOrWild(pc.Args[1]) {
+		for k, a := range pc.Args {
+			if b, ok := a.(*PBind); ok {
+				slot := fs.declare(b.Pos, b.Name, false)
+				element([]int{i, j}[k])
+				fs.emit(b.Pos, OpStore, slot)
+			}
+		}
+	} else {
+		element(i)
+		element(j)
+		fs.emit(e.Pos, OpData, fs.c.prog.Ctors["Pair"].ID, 2)
+		if b, ok := pat.(*PBind); ok {
+			fs.emit(e.Pos, OpStore, fs.declare(b.Pos, b.Name, false))
+		} else {
+			tmp := fs.newSlot()
+			fs.emit(e.Pos, OpStore, tmp)
+			var fails []int
+			fs.pattern(tmp, pat, &fails)
+			fs.failUnmatched(e.Pos, fails, "element does not match the `for` pattern", "E-RT-FOR-PATTERN")
+		}
+	}
+	fs.loops = append(fs.loops, loop)
+	fs.push()
+	fs.block(e.Body, false)
+	fs.pop()
+	fs.loops = fs.loops[:len(fs.loops)-1]
+	for _, c := range loop.continues {
+		fs.patch(c)
+	}
+	fs.emit(e.Pos, OpIncr, j)
+	fs.emit(e.Pos, OpJmp, inner)
+	fs.patch(exitInner)
+	fs.emit(e.Pos, OpIncr, i)
+	fs.emit(e.Pos, OpJmp, outer)
+	fs.patch(exitOuter)
+	for _, b := range loop.breaks {
+		fs.patch(b)
+	}
+	fs.pop()
+	fs.emit(e.Pos, OpUnit)
+}
+
+func isNameOrWild(p Pattern) bool {
+	switch p.(type) {
+	case *PBind, *PWild:
+		return true
+	}
+	return false
+}
+
 func (fs *funcState) forExpr(e *For) {
+	if c, ok := e.Iter.(*Call); ok && len(e.Pats) == 1 && fs.callsBuiltin(c, "pairs", 1) {
+		fs.forPairs(e, c.Args[0])
+		return
+	}
 	mark := fs.newSlot()
 	fs.emit(e.Pos, OpMark, mark)
 	loop := &loopCtx{markSlot: mark}
