@@ -240,6 +240,7 @@
      recurses into record ctors (it needs `prog.Ctors`). Rust: `Pattern::irrefutable` in ast.rs
      only knows Wild and Bind, so add a ctor-aware version in codegen.rs's `check_exhaustive` (and check
      its other callers). A `pass/` case. Small in both.
+     Done in e2e976a: `alwaysMatches` / `always_matches` in check only; the fast paths stay shallow.
   2. Statements in match arms: an arm body may be an assignment (`=`, `op=`) as well as an expression,
      with value `unit`, and `unit` becomes a value (REFERENCE.md already names it) for a do-nothing arm.
      Two of the three compile errors and three `do ... end do` wrappers. Go: parser.go's arm parsing
