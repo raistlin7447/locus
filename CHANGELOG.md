@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Placeholder lambdas: a call argument containing `_` is `fn(x) => ...` with `x` for the `_`
+  (`xs.map(_.first)`, `xs.filter(_ > 0)`, `xs.filter(seen.contains(_))`). New code `E-PARSE-PLACEHOLDER`.
+  Reading a parameter named `_` (`fn(_, x) => _`) is no longer possible; `_` still ignores a parameter.
 - `for` binds patterns like `let`: `for Pair(a, b) in ps`, `for i, Point(x, _) in pts`, `for _ in 0..n`.
   An element that does not match aborts with `E-RT-FOR-PATTERN`.
 - `pairs(xs)`: every unordered pair `xs[i]`, `xs[j]` with `i < j`, in order.

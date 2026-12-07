@@ -1,0 +1,51 @@
+// `_` in a call argument makes that argument a one-parameter lambda.
+
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+test field_and_operator
+  let ps = [pair(1, "b"), pair(3, "a")]
+  ps.map(_.first) == [1, 3] and [1, 2, 3].map(_ * 2) == [2, 4, 6] and [5, -2, 7].filter(_ > 0) == [5, 7]
+end field_and_operator
+
+test sort_keys
+  let ps = [pair(1, "b"), pair(3, "a"), pair(2, "c")]
+  ps.sort_by(_.second).map(_.first) == [3, 1, 2] and ps.sort_by_desc(-_.first).map(_.first) == [1, 2, 3]
+end sort_keys
+
+test method_chain_on_placeholder
+  let words = ["ab", "cde", ""]
+  words.map(_.length() + 1) == [3, 4, 1] and words.filter(_.is_empty()) == [""]
+end method_chain_on_placeholder
+
+test bare_placeholder_belongs_to_enclosing_argument
+  let seen = set_of([2, 4])
+  [1, 2, 3, 4].filter(seen.contains(_)) == [2, 4] and [1, 2].map(Point(_, 0)) == [Point(1, 0), Point(2, 0)]
+end bare_placeholder_belongs_to_enclosing_argument
+
+test innermost_argument_wins
+  let rows = [[1, 5], [7, 8, 9]]
+  rows.map(_.count(_ > 4)) == [1, 3]
+end innermost_argument_wins
+
+test captures_and_explicit_fn_body
+  let limit = 3
+  let over = fn(xs) => xs.filter(_ > limit)
+  over([1, 4, 5]) == [4, 5]
+end captures_and_explicit_fn_body
+
+test fold_with_named_params_and_ignored_param
+  [1, 2, 3].fold(0, fn(acc, x) => acc + x) == 6 and [7, 8].map(fn(_) => 0) == [0, 0]
+end fold_with_named_params_and_ignored_param
+
+def positives(xs: List[Int]) -> List[Int]
+  ensures result.all(_ > 0)
+body
+  xs.filter(_ > 0)
+end positives
+
+test in_contracts
+  positives([3, -1, 2]) == [3, 2]
+end in_contracts

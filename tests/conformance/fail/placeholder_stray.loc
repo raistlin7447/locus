@@ -1,0 +1,6 @@
+// expect: E-PARSE-PLACEHOLDER
+// `_` outside any call argument has no lambda to belong to.
+test stray
+  let double = _ * 2
+  double(2) == 4
+end stray

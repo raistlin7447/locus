@@ -1,0 +1,6 @@
+// expect: E-PARSE-PLACEHOLDER
+// `_` does not stand for a parameter of an explicit `fn`.
+test in_fn
+  let add = fn(y) => y + _
+  add(1) == 2
+end in_fn

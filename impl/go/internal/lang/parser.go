@@ -9,6 +9,8 @@ type parser struct {
 	file string
 	toks []Token
 	i    int
+	// holes are the `_` placeholders not yet claimed by a call argument (see args).
+	holes []*Ident
 }
 
 type parseErr struct{ d *Diag }
@@ -127,6 +129,10 @@ func (p *parser) module() *Module {
 		default:
 			p.fail(p.cur().Pos, "E-PARSE-TOPLEVEL", "expected `def`, `type`, `const` or `test` at top level, found %s",
 				describe(p.cur()))
+		}
+		if len(p.holes) > 0 {
+			p.failHole(p.holes[0].Pos, "`_` stands for a value only inside a call argument",
+				"write `fn(x) => ...`, or use `_` in an argument such as `xs.map(_ * 2)`")
 		}
 	}
 	return m
@@ -537,13 +543,35 @@ func (p *parser) args() []Expr {
 	p.expectPunct("(")
 	var as []Expr
 	for !p.isPunct(")") {
-		as = append(as, p.expr())
+		as = append(as, p.placeholderArg())
 		if !p.accept(TPunct, ",") {
 			break
 		}
 	}
 	p.expectPunct(")")
 	return as
+}
+
+// placeholderArg parses one call argument. An argument that contains a `_` placeholder, other than a
+// bare `_`, becomes the lambda `fn(_) => argument`, so each `_` belongs to the innermost argument
+// around it. A bare `_` (and a `_` in a method receiver) is left for an enclosing argument:
+// `xs.filter(seen.contains(_))` is `xs.filter(fn(x) => seen.contains(x))`.
+func (p *parser) placeholderArg() Expr {
+	mark := len(p.holes)
+	a := p.expr()
+	own := p.holes[mark:]
+	if len(own) == 0 || (len(own) == 1 && a == Expr(own[0])) {
+		return a
+	}
+	if len(own) > 1 {
+		p.failHole(own[1].Pos, "a call argument may use `_` only once", "name the value: `fn(x) => ...`")
+	}
+	p.holes = p.holes[:mark]
+	return &Lambda{Pos: a.P(), Params: []Param{{Name: "_", Pos: own[0].Pos}}, Body: a}
+}
+
+func (p *parser) failHole(pos Pos, msg, fix string) {
+	panic(parseErr{&Diag{Code: "E-PARSE-PLACEHOLDER", File: p.file, Pos: pos, Msg: msg, Fix: fix}})
 }
 
 func (p *parser) fieldInits() []FieldInit {
@@ -611,7 +639,11 @@ func (p *parser) primary() Expr {
 		if isUpper(t.Text) && p.isPunct("{") {
 			return &RecordLit{Pos: t.Pos, Type: t.Text, Fields: p.fieldInits()}
 		}
-		return &Ident{Pos: t.Pos, Name: t.Text}
+		id := &Ident{Pos: t.Pos, Name: t.Text}
+		if t.Text == "_" {
+			p.holes = append(p.holes, id)
+		}
+		return id
 	case TPunct:
 		switch t.Text {
 		case "(":
@@ -664,7 +696,13 @@ func (p *parser) primary() Expr {
 			p.next()
 			params := p.params()
 			p.expectPunct("=>")
-			return &Lambda{Pos: t.Pos, Params: params, Body: p.expr()}
+			mark := len(p.holes)
+			body := p.expr()
+			if len(p.holes) > mark {
+				p.failHole(p.holes[mark].Pos, "`_` cannot stand for a parameter of an explicit `fn`",
+					"name the parameter, or move the `_` into a call argument")
+			}
+			return &Lambda{Pos: t.Pos, Params: params, Body: body}
 		}
 	}
 	p.fail(t.Pos, "E-PARSE-EXPR", "expected an expression, found %s", describe(t))

@@ -80,6 +80,14 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   in a row, which took a nested loop over `xs.drop(i + 1)`. `for Pair(a, b) in xs.pairs()` says it
   directly. `for` takes the same patterns as `let`, so records destructure too; an element that does not
   match aborts (`E-RT-FOR-PATTERN`) rather than being skipped, so a typo cannot hide data.
+- **Placeholder lambdas: `_` in a call argument.** AoC day 1 wrote `fn(e) => e.first` and
+  `fn(e) => e.second` around every sort and map; Lean's `(· == id)` in a friend's solution did the same
+  job in one token. The scope is Scala's: the innermost call argument that is more than a bare `_`.
+  So `_.first` and `_ > 0` close at their own argument, while `seen.contains(_)` closes one level out,
+  where it is useful. Unlike Scala, an argument may use `_` once: `_ + _` would mean two parameters to
+  some readers and one to others, so it is refused (`E-PARSE-PLACEHOLDER`). `_` never crosses an
+  explicit `fn`, and a stray `_` is an error rather than an undefined name. A field-only shorthand
+  (`.first`) was rejected: it would not cover `_ > 0` or `seen.contains(_)`.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

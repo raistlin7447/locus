@@ -1,0 +1,5 @@
+// expect: E-PARSE-PLACEHOLDER
+// One argument may use `_` once: `_ + _` could mean one value or two, so it is refused.
+test twice
+  [1, 2].map(_ + _) == [2, 4]
+end twice

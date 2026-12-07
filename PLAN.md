@@ -21,8 +21,9 @@
 
 - Day 1 (frequency ranking, most and least common IDs): no descending sort. `sort_by(fn(e) => -e.second)`
   only works for numeric keys, and `reverse(sort(...))` flips ties. Added `sort_desc` / `sort_by_desc`.
-  Also noticed, not changed yet: `map(fn(e) => e.first)` for a field is verbose; a field-access
-  shorthand may be worth it if it keeps coming up.
+  Also `map(fn(e) => e.first)` for a field was verbose; after comparing with a friend's Lean solution
+  (`(· == id)`), added `_` placeholder lambdas (`map(_.first)`). The Lean version also proved its
+  counting fold correct; Day 1 now states the same property as `ensures` clauses on `id_counts`.
 - Day 2 (robot hops round a 6-colour cycle; part 2 greedily picks the longest hop from a multiset):
   every update repeated its target, `total = total + hop(at, next)` and `left[next] = left[next] - 1`.
   Added compound assignment. Also noticed, not changed yet: "decrement a count, drop the key at zero"

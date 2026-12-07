@@ -71,6 +71,7 @@ which declared type a record/union value belongs to). Element types inside gener
 | Field / index | `p.x`, `xs[0]`, `grid[r][c]`, `m[key]` (missing key aborts; use `get`/`get_or`) |
 | Call | `f(a, b)`; method form `a.f(b)` means exactly `f(a, b)` |
 | Lambda | `fn(x) => x * 2`, `fn(acc, x) => acc + x`; captures are by value |
+| Placeholder | `xs.map(_.first)` is `xs.map(fn(x) => x.first)`; see below |
 | Ranges | `0..n` (excludes n), `1..=n` (includes n) |
 | Arithmetic | `+ - * / %`; Int `/` and `%` floor like Python: `-7 / 2 == -4`, `-7 % 3 == 2` |
 | Concat | `"a" ++ "b"`, `[1] ++ [2]`; `+` does not join text |
@@ -82,6 +83,12 @@ which declared type a record/union value belongs to). Element types inside gener
 Precedence, loosest first: `or`, `and`, `not`, comparisons, `..`, `+ - ++`, `* / %`, unary `-`,
 then postfix (call, `.field`, `.method()`, `[index]`, `?`, `with`).
 A call's `(` or index's `[` must be on the same line as what precedes it.
+
+A call argument that contains `_` becomes a one-parameter lambda: `xs.filter(_ > 0)`,
+`ps.sort_by(_.second)`, `rows.map(_.count(_ > 4))` (each `_` belongs to the innermost argument around it).
+A bare `_` argument, or `_` as a method receiver, belongs to the enclosing argument instead:
+`xs.filter(seen.contains(_))`. One `_` per argument; `_` outside a call argument or for an explicit
+`fn`'s parameter is an error. Use `fn(acc, x) => ...` for more than one parameter.
 
 ### Conditionals and matching
 
