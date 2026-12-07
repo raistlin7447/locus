@@ -1,0 +1,10 @@
+// expect: E-PARSE-PATTERN
+// fix: `++`
+// Text patterns are joined with `++`, as text is.
+def rest(t: Text) -> Text
+body
+  match t
+    "move " + r -> r
+    _ -> t
+  end match
+end rest

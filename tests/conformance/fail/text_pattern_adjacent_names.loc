@@ -1,0 +1,9 @@
+// expect: E-PARSE-PATTERN
+// Two names side by side cannot be split.
+def split_any(t: Text) -> Text
+body
+  match t
+    a ++ b -> a
+    _ -> t
+  end match
+end split_any

@@ -420,6 +420,49 @@ func (p *parser) stmt() Stmt {
 // ---- patterns ----
 
 func (p *parser) pattern() Pattern {
+	first := p.patternPart()
+	if p.isPunct("+") && !p.cur().NL {
+		panic(parseErr{&Diag{Code: "E-PARSE-PATTERN", File: p.file, Pos: p.cur().Pos,
+			Msg: "text patterns are joined with `++`, not `+`", Fix: "write `++`: `\"move \" ++ rest`"}})
+	}
+	if !p.isPunct("++") {
+		return first
+	}
+	pt := &PText{Pos: first.P(), Parts: []Pattern{first}}
+	for p.accept(TPunct, "++") {
+		pt.Parts = append(pt.Parts, p.patternPart())
+		if p.isPunct("+") && !p.cur().NL {
+			panic(parseErr{&Diag{Code: "E-PARSE-PATTERN", File: p.file, Pos: p.cur().Pos,
+				Msg: "text patterns are joined with `++`, not `+`", Fix: "write `++`: `\"move \" ++ rest`"}})
+		}
+	}
+	names, prevName := 0, false
+	for _, part := range pt.Parts {
+		switch q := part.(type) {
+		case *PBind, *PWild:
+			if prevName {
+				p.fail(q.P(), "E-PARSE-PATTERN", "two names side by side in a text pattern; put a text literal "+
+					"between them, such as `a ++ \",\" ++ b`")
+			}
+			names++
+			prevName = true
+		case *PLit:
+			if _, ok := q.X.(*TextLit); !ok {
+				p.fail(q.P(), "E-PARSE-PATTERN", "a text pattern joins text literals and names with `++`")
+			}
+			prevName = false
+		default:
+			p.fail(q.P(), "E-PARSE-PATTERN", "a text pattern joins text literals and names with `++`")
+		}
+	}
+	if names == 0 {
+		p.fail(pt.Pos, "E-PARSE-PATTERN", "a text pattern needs a name to bind, such as `\"move \" ++ rest`")
+	}
+	return pt
+}
+
+// patternPart parses one pattern that is not a text pattern.
+func (p *parser) patternPart() Pattern {
 	t := p.cur()
 	switch t.Kind {
 	case TIdent:

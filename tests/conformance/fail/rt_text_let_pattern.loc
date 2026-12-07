@@ -1,0 +1,6 @@
+// expect: E-RT-LET-PATTERN
+// A text pattern in `let` aborts when the text does not fit.
+test wrong_prefix
+  let "move " ++ n = "jump 3"
+  n == "3"
+end wrong_prefix

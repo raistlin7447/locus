@@ -114,6 +114,19 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   line is `-1` (or `-x`) after another statement had the same problem, and `-1 if` cannot be told
   from a statement followed by an `if` without more lookahead. Nothing in the suite or the AoC
   solutions continued a line with a leading `-`.
+- **Text patterns: `"[*" ++ n ++ "]"` in `match` and `let`.** AoC day 5 parsed buttons like `[*9]`,
+  `[1->9]` and `[oct]`; the first draft was an `if` chain of `starts_with` and
+  `slice(label, 1, length(label))`, the only index arithmetic in the solution, and every friend called
+  the parsing the tedious part (two used regexes). A pattern says the shape once and binds the pieces,
+  and arms keep the exhaustiveness rule of literal matches (a final `_`). The form follows Elixir's
+  `"move " <> rest`, generalized to names in the middle: a name ends at the first occurrence of the next
+  literal, and the last literal must end the text. Leftmost-first is what `split`/`index_of` already
+  do, so the result is predictable; two adjacent names are refused because no rule for dividing the
+  text would be obvious. Rejected: regex literals (a second language inside the first, with its own
+  escaping and no types for captures) and a `scan`-style format builtin (the result is a list of Text,
+  so the arity and names are lost). `strip_prefix`/`split_once` builtins would return Options that a
+  `match` then has to unpack; the pattern does both in one arm. Each pattern compiles to one
+  `TEXT_PAT` instruction that writes the captures straight into their slots.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

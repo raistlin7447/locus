@@ -114,9 +114,23 @@ end match
 ```
 
 `if` without `else` has value `unit`. Patterns: `_`, a name (binds), a literal (`0`, `-1`,
-`"L"`, `true`), or a constructor with sub-patterns (`Some(Pair(a, _))`; records match
-positionally). A match over a union must cover every constructor or end with `_`/a name; a match on
-literals needs a final `_` arm. An arm body is one expression; use `do ... end do` for more.
+`"L"`, `true`), a constructor with sub-patterns (`Some(Pair(a, _))`; records match
+positionally), or a text pattern. A match over a union must cover every constructor or end with
+`_`/a name; a match on literals or text patterns needs a final `_` arm. An arm body is one
+expression; use `do ... end do` for more.
+
+A text pattern joins text literals and names (or `_`) with `++`; each name binds Text. A name ends at
+the first occurrence of the literal after it, a leading literal must start the text and a trailing
+one must end it; names may bind `""`. Two names side by side are an error.
+
+```
+match line
+  "[*" ++ n ++ "]" -> Times(to_int(n))
+  "move " ++ n ++ " from " ++ a ++ " to " ++ b -> Move(to_int(n), a, b)
+  _ -> fail("bad line: " ++ line)
+end match
+let "x=" ++ x ++ ",y=" ++ y = "x=3,y=-4"
+```
 
 ## Bindings, mutation, loops
 

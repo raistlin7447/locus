@@ -302,6 +302,13 @@ func (k *checker) pattern(p Pattern, t *Ty) {
 		k.declare(p.Name, t)
 	case *PLit:
 		k.expect(p.Pos, t, k.expr(p.X), "pattern")
+	case *PText:
+		k.expect(p.Pos, t, tyText, "text pattern")
+		for _, part := range p.Parts {
+			if b, ok := part.(*PBind); ok {
+				k.declare(b.Name, tyText)
+			}
+		}
 	case *PCtor:
 		ci := k.c.prog.Ctors[p.Name]
 		if ci == nil {

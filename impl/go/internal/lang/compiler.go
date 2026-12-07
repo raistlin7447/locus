@@ -156,7 +156,8 @@ func (c *compiler) registerFieldPos() {
 // jumpsViaA are the ops whose A operand is a jump target within the same proto.
 var jumpsViaA = map[Op]bool{OpJmp: true, OpJmpF: true, OpJmpT: true, OpJmpFKeep: true, OpJmpTKeep: true,
 	OpJmpFEq: true, OpJmpFNe: true, OpJmpFLt: true, OpJmpFLe: true, OpJmpFGt: true, OpJmpFGe: true,
-	OpJmpNotTag: true, OpJmpRelease: true, OpTry: true, OpReturn: true, OpJmpFCmpF: true, OpJmpFEqT: true}
+	OpJmpNotTag: true, OpJmpRelease: true, OpTry: true, OpReturn: true, OpJmpFCmpF: true, OpJmpFEqT: true,
+	OpTextPat: true}
 
 func init() {
 	for op := OpJmpFLtI; op <= OpJmpFNeSK; op++ {
@@ -803,6 +804,22 @@ func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 		fs.emit(p.Pos, OpLoadB, slot)
 		fs.expr(p.X)
 		*fails = append(*fails, fs.emit(p.Pos, OpJmpFEq, 0))
+	case *PText:
+		tp := textPat{lits: []string{""}}
+		for _, part := range p.Parts {
+			switch q := part.(type) {
+			case *PLit:
+				tp.lits[len(tp.lits)-1] += q.X.(*TextLit).V
+			case *PBind:
+				tp.slots = append(tp.slots, int32(fs.declare(q.Pos, q.Name, false)))
+				tp.lits = append(tp.lits, "")
+			case *PWild:
+				tp.slots = append(tp.slots, -1)
+				tp.lits = append(tp.lits, "")
+			}
+		}
+		fs.proto.TextPats = append(fs.proto.TextPats, tp)
+		*fails = append(*fails, fs.emit(p.Pos, OpTextPat, 0, slot, len(fs.proto.TextPats)-1))
 	case *PCtor:
 		trusted := fs.trustTag
 		fs.trustTag = false
@@ -1645,7 +1662,7 @@ func (fs *funcState) checkExhaustive(e *Match) bool {
 		return false
 	}
 	fs.c.errAt(e.Pos, fs.owner, "E-MATCH-NONEXHAUSTIVE", "add a final `_ -> ...` arm",
-		"match on literals needs a final `_` arm")
+		"match on literals or text patterns needs a final `_` arm")
 	return false
 }
 

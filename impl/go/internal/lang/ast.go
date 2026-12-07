@@ -243,12 +243,19 @@ type (
 		Name string
 		Args []Pattern
 	}
+	// PText is `"lit" ++ name ++ "lit"...`: text literals and names (or `_`) joined by `++`, with at
+	// least one name and no two names side by side. Parts are *PLit (TextLit), *PBind or *PWild.
+	PText struct {
+		Pos   Pos
+		Parts []Pattern
+	}
 )
 
 func (p *PWild) P() Pos { return p.Pos }
 func (p *PBind) P() Pos { return p.Pos }
 func (p *PLit) P() Pos  { return p.Pos }
 func (p *PCtor) P() Pos { return p.Pos }
+func (p *PText) P() Pos { return p.Pos }
 
 // ---- Statements ----
 

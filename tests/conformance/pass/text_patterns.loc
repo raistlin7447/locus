@@ -1,0 +1,70 @@
+// Text patterns: text literals and names joined by `++`. A name ends at the first occurrence of the
+// literal after it, the last literal must end the text, and arms are tried in order.
+
+type Button = union
+  Append(Text)
+  Times(Int)
+  Swap(Text, Text)
+  Oct
+end Button
+
+def parse_button(word: Text) -> Button
+body
+  match word
+    "[oct]" -> Oct
+    "[*" ++ a ++ "]" -> Times(to_int(a))
+    "[" ++ a ++ "->" ++ b ++ "]" -> Swap(a, b)
+    "[" ++ a ++ "]" -> Append(a)
+    _ -> fail("not a button: " ++ word)
+  end match
+end parse_button
+
+def command(line: Text) -> Text
+body
+  match line
+    "move " ++ n ++ " from " ++ a ++ " to " ++ b -> n ++ ":" ++ a ++ ">" ++ b
+    "turn " ++ dir -> dir
+    _ -> "?"
+  end match
+end command
+
+test buttons
+  ["[oct]", "[*12]", "[1->9]", "[33]"].map(parse_button) == [Oct, Times(12), Swap("1", "9"), Append("33")]
+end buttons
+
+test middle_names_stop_at_the_first_occurrence
+  command("move 3 from 1 to 2 to 9") == "3:1>2 to 9" and command("turn left") == "left"
+    and command("jump") == "?"
+end middle_names_stop_at_the_first_occurrence
+
+test names_may_be_empty
+  parse_button("[]") == Append("")
+end names_may_be_empty
+
+test literals_do_not_overlap
+  match "ab"
+    "ab" ++ x ++ "b" -> false
+    "a" ++ x ++ "b" -> x == ""
+    _ -> false
+  end match
+end literals_do_not_overlap
+
+test wildcards_and_code_points
+  match "héllo, wörld"
+    _ ++ ", " ++ w -> w == "wörld" and length(w) == 5
+    _ -> false
+  end match
+end wildcards_and_code_points
+
+test in_let
+  let "x=" ++ x ++ ",y=" ++ y = "x=3,y=-4"
+  to_int(x) + to_int(y) == -1
+end in_let
+
+test with_guards
+  match "id-42"
+    "id-" ++ n if length(n) > 3 -> false
+    "id-" ++ n -> n == "42"
+    _ -> false
+  end match
+end with_guards

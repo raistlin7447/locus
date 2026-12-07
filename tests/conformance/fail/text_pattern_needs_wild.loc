@@ -1,0 +1,9 @@
+// expect: E-MATCH-NONEXHAUSTIVE
+// fix: add a final `_ -> ...` arm
+// A text pattern can fail, so the match needs a final `_` arm.
+def rest(t: Text) -> Text
+body
+  match t
+    "move " ++ r -> r
+  end match
+end rest

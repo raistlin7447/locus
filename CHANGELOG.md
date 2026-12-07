@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Text patterns: `match t  "[*" ++ n ++ "]" -> ...` and `let "x=" ++ x ++ ",y=" ++ y = t`. Text literals
+  and names (or `_`) joined by `++`; a name ends at the first occurrence of the literal after it, and
+  the last literal must end the text. A match with text patterns needs a final `_` arm. Two adjacent
+  names are `E-PARSE-PATTERN`. `pass/text_patterns.loc`, `fail/text_pattern_adjacent_names.loc`,
+  `fail/text_pattern_needs_wild.loc`, `fail/rt_text_let_pattern.loc`; `+` in a pattern gets a `++` fix
+  (`fail/text_pattern_plus.loc`).
 - `locus query callers|deps|dependents|effects-of <name>`, `locus view <name>` and
   `locus rename <old> <new> [--dry-run]` (spec/CLI.md). Answers come from the checker's resolved
   names, so a local, parameter or field that shares a def's name is not a reference; fields are named

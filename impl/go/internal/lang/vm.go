@@ -499,6 +499,14 @@ func (vm *VM) run(stopAt int) Value {
 			}
 		case OpFieldStore:
 			vm.stack[fr.base+int(in.C)] = share(vm.stack[fr.base+int(in.A)].field(int(in.B)))
+		case OpTextPat:
+			base := fr.base
+			ok := fr.proto.TextPats[in.C].match(vm.stack[base+int(in.B)].S(), func(slot int32, s string) {
+				vm.stack[base+int(slot)] = Text(s)
+			})
+			if !ok {
+				fr.ip = int(in.A)
+			}
 		case OpSetIndex:
 			slot := &vm.stack[fr.base+int(in.A)]
 			if isFrozen(*slot) {

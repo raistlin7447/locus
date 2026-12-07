@@ -145,6 +145,7 @@ const (
 	OpIndexL   // pop i (Int), xs (List); push xs[i]
 	OpIndexLL  // A=List slot, B=Int slot; push A[B]
 	OpIndexSL  // A=Int slot; replace the List on top with its element A
+	OpTextPat  // A=target, B=Text slot, C=TextPats index; bind the pattern's names or jump
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -156,7 +157,7 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"JMP_F_EQ", "JMP_F_NE", "JMP_F_LT", "JMP_F_LE", "JMP_F_GT", "JMP_F_GE", "JMP_NOT_TAG", "CHECK_TAG", "FIELD_STORE",
 	"SET_INDEX",
 	"ADD_I", "SUB_I", "MUL_I", "DIV_I", "MOD_I", "ADD_LL", "SUB_LL", "MUL_LL", "DIV_LL", "MOD_LL", "ADD_LK", "SUB_LK", "MUL_LK", "DIV_LK", "MOD_LK", "ADD_SL", "SUB_SL", "MUL_SL", "DIV_SL", "MOD_SL", "ADD_SK", "SUB_SK", "MUL_SK", "DIV_SK", "MOD_SK", "JMP_F_LT_I", "JMP_F_LE_I", "JMP_F_GT_I", "JMP_F_GE_I", "JMP_F_EQ_I", "JMP_F_NE_I", "JMP_F_LT_LL", "JMP_F_LE_LL", "JMP_F_GT_LL", "JMP_F_GE_LL", "JMP_F_EQ_LL", "JMP_F_NE_LL", "JMP_F_LT_LK", "JMP_F_LE_LK", "JMP_F_GT_LK", "JMP_F_GE_LK", "JMP_F_EQ_LK", "JMP_F_NE_LK", "JMP_F_LT_SK", "JMP_F_LE_SK", "JMP_F_GT_SK", "JMP_F_GE_SK", "JMP_F_EQ_SK", "JMP_F_NE_SK", "CHECK_INTS",
-	"ARITH_F", "CMP_I", "CMP_F", "JMP_F_CMP_F", "EQ_T", "JMP_F_EQ_T", "CONCAT_T", "INDEX_L", "INDEX_LL", "INDEX_SL"}
+	"ARITH_F", "CMP_I", "CMP_F", "JMP_F_CMP_F", "EQ_T", "JMP_F_EQ_T", "CONCAT_T", "INDEX_L", "INDEX_LL", "INDEX_SL", "TEXT_PAT"}
 
 func (o Op) String() string { return opNames[o] }
 
@@ -173,6 +174,44 @@ type typeCheck struct {
 	scalar   bool // Int, Float, Bool or Text: the compiler relies on it, so --release checks it too
 }
 
+// textPat is a compiled text pattern: lits[0] ++ name1 ++ lits[1] ++ ... ++ name_k ++ lits[k], where
+// slots[i] receives name i+1 (-1 for `_`). lits[0] and lits[k] may be empty; the others are not.
+type textPat struct {
+	lits  []string
+	slots []int32
+}
+
+// match binds each name of tp in t (writing through bind) and reports whether t fits. A name ends at
+// the first occurrence of the literal after it; the last literal must end t.
+func (tp *textPat) match(t string, bind func(slot int32, s string)) bool {
+	k := len(tp.slots)
+	if !strings.HasPrefix(t, tp.lits[0]) {
+		return false
+	}
+	end := len(t) - len(tp.lits[k])
+	pos := len(tp.lits[0])
+	if end < pos || !strings.HasSuffix(t, tp.lits[k]) {
+		return false
+	}
+	var parts [8]string
+	caps := parts[:0]
+	for i := 1; i < k; i++ {
+		j := strings.Index(t[pos:end], tp.lits[i])
+		if j < 0 {
+			return false
+		}
+		caps = append(caps, t[pos:pos+j])
+		pos += j + len(tp.lits[i])
+	}
+	caps = append(caps, t[pos:end])
+	for i, c := range caps {
+		if tp.slots[i] >= 0 {
+			bind(tp.slots[i], c)
+		}
+	}
+	return true
+}
+
 type Proto struct {
 	Name       string
 	Def        *Def
@@ -182,6 +221,7 @@ type Proto struct {
 	Lines      []int32
 	Consts     []Value
 	NameLists  [][]string
+	TextPats   []textPat
 	ParamCheck []typeCheck
 	// ReleaseCheck is ParamCheck with only the scalar checks, for --release; nil when there are none.
 	ReleaseCheck []typeCheck
