@@ -6,9 +6,26 @@ list. This file records what v0 takes from it, what it changes for Advent of Cod
 
 ## Goal
 
-A rudimentary compiler and language in which Claude writes each Advent of Code 2026 solution, with
-the toolchain catching mistakes before they become wrong answers. We extend the language and its
-standard library as each puzzle demands.
+A language in which LLMs develop faster, and ship faster programs, than in any language LLMs use
+today. Two goals, both measured against what an LLM writes in Python and Rust for the same task:
+
+1. **Fast iteration.** The time from a task to a correct answer is round trips × (generation +
+   thinking + toolchain + execution). Round trips matter most: catch mistakes before anything runs
+   (static types, exhaustive matching, example tests, fixes that name the Locus spelling), and avoid
+   whole classes of LLM errors (value semantics instead of aliasing and borrow-checker fights). Keep
+   the language small and regular so the spec fits in context and generation stays short. Keep
+   `check` and `test` at milliseconds: an interpreter or a fast native tier for the edit-test loop,
+   never a slow compile in it.
+2. **Fast release executables.** Native code (a Cranelift back end in the planned Rust implementation,
+   LLVM later if needed), plus optimizations that only Locus's guarantees allow: no aliasing (values
+   are copied on write), automatic parallelism for pure code (effects are declared), checks dropped
+   where types and contracts prove them, and fast data structures by default.
+
+Advent of Code 2026 is the proving ground. Claude writes each solution, the toolchain catches mistakes
+before they become wrong answers, and the language and standard library grow as each puzzle demands.
+The AoC2026 repo measures both goals per day: `DRAFTS.md` (mistakes while writing) and `TIMINGS.md`
+(run time, beside friends' solutions and, from day 6, Claude's own Python and Rust baselines). A
+change that helps one goal must not quietly cost the other; when it does, record the trade-off here.
 
 ## Architecture
 

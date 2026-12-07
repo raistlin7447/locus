@@ -3,6 +3,9 @@
 A small language for solving Advent of Code 2026, grown one puzzle at a time. This repo is the
 language; solutions live in the sibling repo `..\AoC2026` (see its CLAUDE.md for the puzzle workflow).
 
+The aim: LLMs iterate faster in Locus, and get faster release executables, than in any language they
+use today. Weigh every change against both goals (`spec/DESIGN.md`, "Goal").
+
 ## Layout
 
 - `spec/`: shared by every implementation. `REFERENCE.md` and `STDLIB.md` are the whole language

@@ -37,7 +37,16 @@
 - Structural queries and edits, later steps: more checked edits (`replace_def`, moving a def,
   changing a signature with its callers), the persistent store (STORE) once programs span files or
   re-checking gets slow, and queries across files once `use` exists.
-- Possible: a Rust implementation in `impl/rust/`, compared on the conformance suite.
+- Toward the two goals in DESIGN.md:
+  - Baselines (AoC2026, from day 6): Claude solves each day in Python and Rust too, in fresh sessions,
+    with the same logging, so "faster than today's languages" is measured, not assumed.
+  - A Rust implementation in `impl/rust/` (front end and VM), judged by the conformance suite and by
+    TIMINGS.md. Record its build and test times beside Go's (Go: about 1.3 s incremental build,
+    4.8 s for the tests), because changing the language is in the daily loop too.
+  - A native tier in the Rust implementation: Cranelift for `locus run` on real input, while `check`
+    and `test` keep the instant-start VM. LLVM for `--release` only if Cranelift leaves a gap.
+  - Speed that only Locus can have: automatic parallelism for pure `map`/`filter`/`fold` over large
+    collections, dropping checks that types and contracts prove, fast hashing by default.
 
 ## Friction log
 (Add an entry whenever a puzzle exposes something awkward in the language.)
