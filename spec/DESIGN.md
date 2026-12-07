@@ -98,6 +98,14 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   `return` is an expression, like `break`, so it fits in `if ... then return false end if`. It always
   takes a value, leaves the innermost def or lambda the way a failing `?` does, and passes through the
   same exit, so `ensures` and the return-type check cannot be skipped.
+- **A line-leading `-` starts a new expression.** Whitespace is not significant, so a `match` arm
+  `-1 -> ...` was read as subtraction from the previous arm's body (or the scrutinee). This extends the
+  rule that a call's `(` or index's `[` must be on the same line as what precedes it: a binary `-` must
+  be on its left operand's line. Only `-` needs it, as it is the only operator that is also a prefix.
+  The alternative, the arm parser looking ahead for `-<Int> ->`, fixes only arms: a block whose last
+  line is `-1` (or `-x`) after another statement had the same problem, and `-1 if` cannot be told
+  from a statement followed by an `if` without more lookahead. Nothing in the suite or the AoC
+  solutions continued a line with a leading `-`.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

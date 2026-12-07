@@ -53,8 +53,9 @@
   constructors and O(1) Text `length` (see DESIGN.md): 54 ms. The solution itself now matches on
   `color[slot]` (`None ->` / `Some(k) ->`) like the Rust, instead of comparing against `Some(c)`.
   Labeled loops were not needed: `return` from a helper says the same and names the check.
-  Also found, not fixed: whitespace is not significant, so a negative literal pattern at the start of
-  a `match` arm (`-1 -> ...`) is read as subtraction from the scrutinee or the previous arm's body.
+  Also found: whitespace is not significant, so a negative literal pattern at the start of a `match`
+  arm (`-1 -> ...`) was read as subtraction from the scrutinee or the previous arm's body. Fixed: a
+  `-` that starts a line begins a new expression, like a call's `(` (see DESIGN.md).
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

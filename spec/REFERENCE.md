@@ -82,7 +82,8 @@ which declared type a record/union value belongs to). Element types inside gener
 
 Precedence, loosest first: `or`, `and`, `not`, comparisons, `..`, `+ - ++`, `* / %`, unary `-`,
 then postfix (call, `.field`, `.method()`, `[index]`, `?`, `with`).
-A call's `(` or index's `[` must be on the same line as what precedes it.
+A call's `(` or index's `[` must be on the same line as what precedes it, and so must a binary `-`:
+a `-` that starts a line begins a new expression, so a match arm can start with `-1 ->`.
 
 A call argument that contains `_` becomes a one-parameter lambda: `xs.filter(_ > 0)`,
 `ps.sort_by(_.second)`, `rows.map(_.count(_ > 4))` (each `_` belongs to the innermost argument around it).

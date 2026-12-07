@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- A `-` that starts a line begins a new expression instead of subtracting from the line before, so
+  negative literal patterns (`-1 -> ...`) work in any `match` arm. Before, `-1` was read as subtraction
+  from the scrutinee or the previous arm's body. Write a binary `-` at the end of the line to continue.
 - Go VM speed-ups from profiling AoC day 4 (part 2: 103 ms to 54 ms; day 3 part 2: 135 ms to 118 ms).
   Fused compare-and-branch conditions, statement-position control flow without unit values, one-step
   pattern tag tests and field binds, a `SET_INDEX` instruction, shared constructors without fields,

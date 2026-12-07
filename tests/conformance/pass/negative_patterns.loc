@@ -1,0 +1,49 @@
+// A `-` that starts a line begins a new expression, so negative literal patterns work in any arm.
+
+def sign_name(n: Int) -> Text
+body
+  match n
+    -1 -> "minus one"
+    0 -> "zero"
+    1 -> "one"
+    -2 -> "minus two"
+    _ -> "other"
+  end match
+end sign_name
+
+def step(n: Int) -> Int
+body
+  match n
+    0 -> 10
+    -1 -> 20
+    _ -> n
+  end match
+end step
+
+def last_minus(x: Int) -> Int
+body
+  let y = x
+  -y
+end last_minus
+
+test negative_literal_as_first_arm
+  sign_name(-1) == "minus one" and sign_name(0) == "zero"
+end negative_literal_as_first_arm
+
+test negative_literal_after_an_arm
+  sign_name(-2) == "minus two" and sign_name(1) == "one" and sign_name(5) == "other"
+end negative_literal_after_an_arm
+
+test negative_literal_after_an_int_body
+  step(-1) == 20 and step(0) == 10 and step(-3) == -3
+end negative_literal_after_an_int_body
+
+test line_leading_minus_starts_a_new_statement
+  last_minus(4) == -4
+end line_leading_minus_starts_a_new_statement
+
+test binary_minus_on_the_same_line
+  let a = 10 -
+    3
+  a == 7 and 10 - 3 == 7
+end binary_minus_on_the_same_line

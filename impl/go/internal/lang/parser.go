@@ -506,9 +506,11 @@ func (p *parser) rangeExpr() Expr {
 	return l
 }
 
+// addExpr reads a `-` that starts a line as the start of a new expression, so a match arm `-1 -> ...`
+// is not subtracted from the previous arm.
 func (p *parser) addExpr() Expr {
 	l := p.mulExpr()
-	for p.isPunct("+") || p.isPunct("-") || p.isPunct("++") {
+	for p.isPunct("+") || p.isPunct("-") && !p.cur().NL || p.isPunct("++") {
 		t := p.next()
 		l = &Binary{Pos: t.Pos, Op: t.Text, L: l, R: p.mulExpr()}
 	}
