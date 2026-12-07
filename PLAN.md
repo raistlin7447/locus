@@ -268,6 +268,7 @@
      another such parameter) does not freeze its argument; the caller loads it with `LOAD_B`. Expected
      part 1 3.0 to about 1.5 ms warm (Rust's 1.3 is the bound), and every day that hands a growing set,
      map or grid to a helper in a loop. compiler.go only (a fixed point over defs); Rust needs nothing.
+     Done in 5bf22d5: part 1 2.7 to 1.6 ms warm (4.8 to 1.9 ms per fresh run); no day slower.
   7. Speed, Rust native tier: lower `FieldAt` of records whose fields hold collections or Pairs, map
      `IterStep` and map `Mut`, so `combine` and `position` stay native. native.rs only; Go has no tier.
      Expected part 2 9.3 ms towards Claude's Rust's 8.6 at least.
