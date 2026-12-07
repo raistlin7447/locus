@@ -215,6 +215,39 @@
      `unwrap`. Either add a `unit` value or let a statement-position match arm be empty.
   Second day needing linear algebra (day 6 part 2 was the first): integer Gauss-Jordan over a
   `Map[Text, Int]` per equation with gcd reduction took about 50 lines (`combine` and `position`).
+- Day 7 against Claude's Python and Rust (reflection, nothing changed yet). Locus 2:56 total (part 1
+  0:33, part 2 2:23), Python 1:49, Rust 2:30; 8 commands with 3 failed (3 compile errors, 1 runtime
+  error) against Python's 6/1 and Rust's 10/2; 3675 characters against 1667 and 3434. Part 1 was the
+  quickest it could be; part 2 lost its minute to the three compile errors above and to solving the
+  instructions one unknown at a time first (Rust did the same and also failed on X). Python wrote one
+  sparse Gauss-Jordan over `Fraction`s for both parts from the start, so it never needed a second idea:
+  about half of Locus's size is keeping two algorithms, the rest is integer elimination (gcd
+  normalisation in `combine`, cross-multiplying, a divisibility check) and Eq's split `x`/`y` fields.
+  Speed, release: Go 5.07 + 14 ms (3.0 + 13.6 warm), Rust native tier 1.6 + 9.9, Claude's Rust
+  0.40 + 8.6 (dense elimination modulo 2^61-1 over all 744 names). Go part 1's profile: `cloneShallow`
+  16% and GC 27%. `solve(rule, known)` and `holds(_, known)` take `known` as an argument, which sets
+  Go's sticky `frozen` flag, so every later `known[n] = p` copies the whole map (333 copies of up to 333
+  entries); Rust's exact reference count does not. Part 2: Text-key hashing (`hkey`) 15%, map get/set
+  30%, and `combine` building four collections per call. Ranked:
+  1. Exhaustiveness: a record sub-pattern of names (`Some(Pair(n, p))`) is irrefutable. A checker bug in
+     both implementations; one compile error and an `is_some`/`unwrap` rewrite.
+  2. Statements in match arms: let an arm body be an assignment or mutating call without `do ... end
+     do`, and give the do-nothing arm a value (`unit`, which REFERENCE.md already names). Two of the
+     three compile errors, three `do` wrappers. At least: `E-PARSE-PATTERN` on an `=` after an arm body
+     should say to wrap it in `do ... end do`.
+  3. Go: a parameter the callee only reads (passes to non-retaining builtins, indexes, or hands to
+     another such parameter) should not freeze its argument. Expected part 1 3.0 to about 1.7 ms warm,
+     and the same on every day that passes a growing set, map or grid to a helper inside a loop.
+  4. Exact rationals (`Frac`, gcd-reduced, overflow-checked): the second day of linear algebra (day 6
+     used integer Cramer's rule). Python's whole solver leans on `Fraction`; expected about 500
+     characters off day 7 and a general solver that is the cheap first idea. Risk: Int64 overflow where
+     Python has big integers; Rust avoided it with a prime modulus.
+  5. Faster Text map keys: cache a Text's hash (or intern short identifier-like texts used as keys).
+     15% of part 2 is hashing; most AoC days key maps by name.
+  6. Pos scaling: `k * p` and `p / k` (exact, aborting otherwise). `known[n] + known[n]`, `half`, and an
+     `Eq` with `x`/`y` fields instead of one `Pos` right-hand side.
+  7. A map-keeping filter (`retain(m, f)` mut, or `filter` on a Map returning a Map): `combine` went
+     through `entries().filter(...)` and `map_of` to drop zero coefficients.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
