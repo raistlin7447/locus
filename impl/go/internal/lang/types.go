@@ -156,7 +156,11 @@ func (c *compiler) tyOf(te *TypeExpr, env map[string]*Ty, owner *string) *Ty {
 		return newVar()
 	}
 	if len(args) != arity {
-		report("E-TYPE-ARGS", "", "`%s` takes %d type arguments, got %d", te.Name, arity, len(args))
+		plural := "s"
+		if arity == 1 {
+			plural = ""
+		}
+		report("E-TYPE-ARGS", "", "`%s` takes %d type argument%s, got %d", te.Name, arity, plural, len(args))
 		args = args[:min(len(args), arity)]
 		for len(args) < arity {
 			args = append(args, newVar())
