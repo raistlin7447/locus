@@ -1,6 +1,21 @@
 # Changelog
 
 ## Unreleased
+- Static type checking with inference. Every expression gets a type, generic element types included
+  (`List[Pair[Int, Text]]`, Option, Result, records, unions, `Fn`), and a program whose types do not fit
+  fails in `locus check` with a new code: `E-TYPE-MISMATCH` (`1 + 1.0`, a Float passed to an Int
+  parameter, a var changing type, mixed list elements, `1 == 1.0`), `E-TYPE-OPERAND` (`"a" + "b"`,
+  `length(3)`, arithmetic on a type parameter), `E-TYPE-FIELD` and `E-TYPE-ARGS`. `E-TYPE-UNKNOWN` now
+  also covers type arguments, `let` annotations and record fields. Builtins have overloaded
+  signatures. Typed instructions now apply to values read out of collections, records and lambdas:
+  day 4's `i % period` is `MOD_LL`. Programs that compiled before and are well-typed are unchanged;
+  every AoC solution is.
+- `if` without `else` is Unit even when its branch runs (it used to be the branch's value).
+- `sum` of an empty `List[Float]` is `0.0` (it was the Int `0`).
+- Conformance: the five `fail/rt_*` cases that reached a runtime kind check (`rt_type`, `rt_option_type`,
+  `rt_field_type`, `rt_release_param_type`, `rt_for_range_bounds`) now fail to compile and are
+  `fail/type_*.loc`. Pass cases that mixed kinds in one list or var test each kind on its own, and the
+  mixed forms are new `fail/type_*` cases. New `pass/static_types.loc`.
 - Static types, first slice: the compiler proves where values are Ints (literals, operators, builtins
   such as `length`, `let`s, `var`s whose assignments agree, scalar-annotated parameters, results and
   fields, `for` counters) and emits typed instructions there, which skip kind checks and read locals and

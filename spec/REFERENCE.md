@@ -57,10 +57,17 @@ end part1_example
 `Fn(A, B) -> C`. There is no null and there are no tuples. There are no implicit conversions:
 `1 + 1.0` is an error.
 
-v0 checks types at runtime: argument and result kinds are verified on every call (List vs Int, or
-which declared type a record/union value belongs to), and record or constructor fields declared `Int`,
-`Float`, `Bool` or `Text` are checked when the value is built. Element types inside generics are not
-checked yet. `--release` keeps only the checks on those four scalar types, which the compiler relies on.
+Types are checked statically: `locus check` (and every other command) rejects a program whose types
+do not fit, with `E-TYPE-...` codes, before anything runs. Signatures are annotated; everything else
+is inferred, including lambda parameters, `var`s and empty collections (`var m = empty_map()` gets its
+key and value types from later use). The rules:
+- A `var` keeps one type. List elements, `if` branches and `match` arms whose value is used share one.
+- Both sides of `+ - * / %` (Int or Float), `++` (Text or List), `==` and `<` have the same type.
+- A generic def's type parameters are opaque inside it: no arithmetic or fields on `T`.
+- A lambda has one type: `let f = fn(x) => x` cannot be used on both Int and Text.
+- `x?` needs an Option (or Result) and the enclosing def to return one. A test ends in a Bool.
+The VM also checks parameter, result and field kinds at run time (`--release` keeps only the Int,
+Float, Bool and Text ones); the checker makes those failures unreachable from `locus test`.
 
 ## Expressions
 

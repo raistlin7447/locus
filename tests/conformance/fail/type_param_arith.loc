@@ -1,0 +1,10 @@
+// expect: E-TYPE-OPERAND
+// A type parameter could be any type, so a generic def cannot do arithmetic on it.
+def rem[T](a: T, b: T) -> T
+body
+  a % b
+end rem
+
+test generic_rem
+  rem(7, 2) == 1
+end generic_rem

@@ -1,0 +1,5 @@
+// expect: E-TYPE-MISMATCH
+// Element types count: an Option[Int] and an Option[Float] are different types.
+test some_int_is_not_some_float
+  Some(1) != Some(1.0)
+end some_int_is_not_some_float

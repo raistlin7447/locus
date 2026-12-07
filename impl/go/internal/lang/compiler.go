@@ -34,8 +34,6 @@ type Program struct {
 type local struct {
 	slot    int
 	mutable bool
-	typ     sType    // what every value the local holds is known to be
-	decl    *LetStmt // for a var: its declaration, the key of compiler.demoted
 }
 
 type capture struct {
@@ -65,44 +63,50 @@ type funcState struct {
 }
 
 type compiler struct {
-	mod        *Module
-	prog       *Program
-	diags      []*Diag
-	defs       map[string]*Def
-	nullary    map[int]Value     // one shared value per constructor without fields
-	fieldTypes map[string]sType  // see registerFieldTypes
-	fieldIDs   map[string]int    // field name -> row of Program.FieldPos
-	demoted    map[*LetStmt]bool // vars assigned a value of another static type than their initializer's
-	demotedNew bool              // a var was demoted while compiling the current definition
+	mod      *Module
+	prog     *Program
+	diags    []*Diag
+	defs     map[string]*Def
+	nullary  map[int]Value  // one shared value per constructor without fields
+	fieldIDs map[string]int // field name -> row of Program.FieldPos
+	// Static types (types.go, check.go).
+	exprTy    map[Expr]*Ty          // every checked expression's type
+	constTy   map[string]*Ty        // constants' types, inferred on first use
+	constBusy map[string]bool       // constants being inferred (a cycle stops there)
+	constDecl map[string]*ConstDecl // the declaration each constant name refers to
+	tdecls    map[string]*TypeDecl  // types by name, Option, Result and Pair included
+	ctorDecls map[string][]Param    // each constructor's declared fields
 }
 
 // Compile checks and compiles a module. It returns every diagnostic it finds.
 func Compile(mod *Module) (*Program, []*Diag) {
-	c := &compiler{mod: mod, defs: map[string]*Def{}, nullary: map[int]Value{}, demoted: map[*LetStmt]bool{},
+	c := &compiler{mod: mod, defs: map[string]*Def{}, nullary: map[int]Value{},
 		prog: &Program{
 			File: mod.File, Defs: map[string]int{}, Ctors: map[string]*CtorInfo{}, Types: map[string]*CtorInfo{},
 			Unions: map[string][]string{}, GlobalIdx: map[string]int{},
 		}}
 	c.registerBuiltinTypes()
 	c.registerTypes()
+	c.registerTypeDecls()
 	c.registerFieldTypes()
 	c.registerFieldPos()
 	c.registerDefs()
+	c.checkProgram()
 	for _, d := range mod.Defs {
 		if idx, ok := c.prog.Defs[d.Name]; ok && c.prog.Protos[idx].Def == d {
-			c.untilTyped(c.prog.Protos[idx], func() { c.compileDef(d) })
+			c.compileDef(d)
 		}
 	}
 	for _, k := range mod.Consts {
-		if gi, ok := c.prog.GlobalIdx[k.Name]; ok {
-			c.untilTyped(c.prog.Protos[c.prog.Globals[gi].Proto], func() { c.compileConst(k) })
+		if _, ok := c.prog.GlobalIdx[k.Name]; ok {
+			c.compileConst(k)
 		}
 	}
 	for _, t := range mod.Tests {
 		p := &Proto{Name: "test " + t.Name}
 		c.prog.Tests = append(c.prog.Tests, TestInfo{Name: t.Name, Proto: len(c.prog.Protos), Pos: t.Pos})
 		c.prog.Protos = append(c.prog.Protos, p)
-		c.untilTyped(p, func() { c.compileTest(t, p) })
+		c.compileTest(t, p)
 	}
 	for _, p := range c.prog.Protos {
 		threadJumps(p)
@@ -112,21 +116,6 @@ func Compile(mod *Module) (*Program, []*Diag) {
 		return a.Line < b.Line || a.Line == b.Line && a.Col < b.Col
 	})
 	return c.prog, c.diags
-}
-
-// untilTyped runs compile, which fills p, and runs it again from scratch while it demotes vars: code
-// compiled while a var was thought to hold only Ints may rely on that. Each run demotes at least one
-// more var, so this ends.
-func (c *compiler) untilTyped(p *Proto, compile func()) {
-	nProtos, nDiags, saved := len(c.prog.Protos), len(c.diags), *p
-	for {
-		c.demotedNew = false
-		compile()
-		if !c.demotedNew {
-			return
-		}
-		c.prog.Protos, c.diags, *p = c.prog.Protos[:nProtos], c.diags[:nDiags], saved
-	}
 }
 
 // registerFieldPos numbers every field name and tabulates where each constructor keeps it.
@@ -381,13 +370,7 @@ func (c *compiler) typeCheckFor(t *TypeExpr, tparams []string) typeCheck {
 	if c.prog.Types[t.Name] != nil || c.prog.Unions[t.Name] != nil {
 		return typeCheck{kind: KData, typeName: t.Name}
 	}
-	if len(t.Name) == 1 && isUpper(t.Name) {
-		c.errAt(t.Pos, "", "E-TYPE-UNKNOWN", "declare it: `def f["+t.Name+"](...)`",
-			"type parameter `%s` is not declared", t.Name)
-	} else {
-		c.errAt(t.Pos, "", "E-TYPE-UNKNOWN", "", "unknown type `%s`", t.Name)
-	}
-	return typeCheck{skip: true}
+	return typeCheck{skip: true} // an unknown type, which the checker reports
 }
 
 // ---- function state ----
@@ -445,16 +428,11 @@ func (fs *funcState) newSlot() int {
 }
 
 func (fs *funcState) declare(pos Pos, name string, mutable bool) int {
-	return fs.declareT(pos, name, mutable, tAny)
-}
-
-// declareT declares a local whose values are all known to have static type t.
-func (fs *funcState) declareT(pos Pos, name string, mutable bool, t sType) int {
 	if name != "_" && name != "result" {
 		fs.c.checkSnake(pos, fs.owner, "variable", name)
 	}
 	s := fs.newSlot()
-	fs.scopes[len(fs.scopes)-1][name] = &local{slot: s, mutable: mutable, typ: t}
+	fs.scopes[len(fs.scopes)-1][name] = &local{slot: s, mutable: mutable}
 	return s
 }
 
@@ -521,7 +499,7 @@ func (c *compiler) compileDef(d *Def) {
 		}
 	}
 	for _, prm := range d.Params {
-		fs.declareT(prm.Pos, prm.Name, false, scalarType(prm.Type, d.TParams))
+		fs.declare(prm.Pos, prm.Name, false)
 		p.ParamCheck = append(p.ParamCheck, c.typeCheckFor(prm.Type, d.TParams))
 	}
 	p.ReleaseCheck = releaseChecks(p.ParamCheck)
@@ -636,16 +614,9 @@ func (fs *funcState) block(b *Block, wantValue bool) {
 func (fs *funcState) stmt(s Stmt, keep bool) {
 	switch s := s.(type) {
 	case *LetStmt:
-		t := fs.typeOf(s.X)
 		fs.expr(s.X)
 		if b, ok := s.Pat.(*PBind); ok {
-			if s.Mutable && fs.c.demoted[s] {
-				t = tAny
-			}
-			slot := fs.declareT(b.Pos, b.Name, s.Mutable, t)
-			if s.Mutable {
-				fs.lookupLocal(b.Name).decl = s
-			}
+			slot := fs.declare(b.Pos, b.Name, s.Mutable)
 			fs.emit(s.Pos, OpStore, slot)
 			return
 		}
@@ -734,15 +705,7 @@ func (fs *funcState) assign(s *AssignStmt) {
 		return
 	}
 	if len(idxs) == 0 {
-		t := fs.typeOf(s.X)
-		if s.Op != "=" {
-			t = binaryType(s.Op, l.typ, t)
-		}
-		if t != l.typ && l.typ != tAny && l.decl != nil {
-			fs.c.demoted[l.decl], fs.c.demotedNew = true, true
-		}
-		target := &Ident{Pos: s.Pos, Name: s.Target.(*Ident).Name}
-		if s.Op != "=" && fs.intArith(s.Op, target, s.X) {
+		if s.Op != "=" && fs.intArith(s.Op, s.Target, s.X) {
 			fs.emit(s.Pos, OpStore, l.slot)
 			return
 		}
@@ -850,11 +813,7 @@ func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 			case *PWild:
 				continue
 			case *PBind:
-				t := tAny
-				if ci.FieldTypes != nil {
-					t = ci.FieldTypes[i]
-				}
-				fs.emit(ap.Pos, OpFieldStore, slot, i, fs.declareT(ap.Pos, ap.Name, false, t))
+				fs.emit(ap.Pos, OpFieldStore, slot, i, fs.declare(ap.Pos, ap.Name, false))
 			default:
 				tmp := fs.newSlot()
 				fs.emit(a.P(), OpFieldStore, slot, i, tmp)
@@ -1004,6 +963,9 @@ func (fs *funcState) ident(e *Ident, asCallee bool) {
 		}
 		if b.Effect != "" {
 			fs.checkEffects(e.Pos, e.Name, []string{b.Effect})
+		}
+		if t := fs.tyAt(e); e.Name == "sum" && t != nil && t.name == "Fn" && scalarOf(t.args[len(t.args)-1]) == tFloat {
+			bi = builtinIndex["__fsum"]
 		}
 		fs.emit(e.Pos, OpBuiltin, bi)
 		return
@@ -1195,6 +1157,9 @@ func (fs *funcState) call(e *Call) {
 			fs.emit(e.Pos, OpMut, l.slot, len(idxs), bi, len(e.Args)-1)
 			return
 		}
+		if name == "sum" && fs.typeOf(e) == tFloat {
+			bi = builtinIndex["__fsum"]
+		}
 		for i, a := range e.Args {
 			if i == 0 && b.Borrow {
 				fs.borrowOrExpr(a)
@@ -1292,7 +1257,7 @@ const (
 func (fs *funcState) intOperand(e Expr) (int, int) {
 	switch x := e.(type) {
 	case *Ident:
-		if l := fs.lookupLocal(x.Name); l != nil && l.typ == tInt {
+		if l := fs.lookupLocal(x.Name); l != nil && fs.typeOf(x) == tInt {
 			return opndLocal, l.slot
 		}
 	case *IntLit:
@@ -1447,6 +1412,12 @@ func (fs *funcState) jumpIf(cond Expr, sense bool) []int {
 
 // ifExpr compiles an `if`; when want, it leaves its value on the stack.
 func (fs *funcState) ifExpr(e *If, want bool) {
+	if want && e.Else == nil {
+		// An `if` without `else` is Unit, whichever branch runs.
+		fs.ifExpr(e, false)
+		fs.emit(e.Pos, OpUnit)
+		return
+	}
 	var ends []int
 	for i, cond := range e.Conds {
 		next := fs.jumpIf(cond, false)
@@ -1703,7 +1674,7 @@ func (fs *funcState) forExpr(e *For) {
 		end := fs.newSlot()
 		fs.emit(e.Pos, OpStore, end)
 		if single != "" {
-			counter = fs.declareT(e.Pos, single, false, tInt)
+			counter = fs.declare(e.Pos, single, false)
 		} else {
 			counter = fs.newSlot()
 		}
@@ -1801,7 +1772,7 @@ func (fs *funcState) lambda(e *Lambda) {
 	fs.c.prog.Protos = append(fs.c.prog.Protos, p)
 	inner := fs.c.newFunc(p, fs, fs.effects, fs.owner)
 	for _, prm := range e.Params {
-		inner.declareT(prm.Pos, prm.Name, false, scalarType(prm.Type, nil))
+		inner.declare(prm.Pos, prm.Name, false)
 		p.ParamCheck = append(p.ParamCheck, fs.c.typeCheckFor(prm.Type, nil))
 	}
 	p.ReleaseCheck = releaseChecks(p.ParamCheck)

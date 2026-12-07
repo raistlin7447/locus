@@ -1,16 +1,277 @@
 package lang
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
 
-// Static types: what the compiler can prove about a value's kind before the program runs. Only facts
-// that hold on every run count, so typed instructions can skip the runtime kind checks. The sources:
-//   - literals, and the results of operators and builtins that always produce one kind;
-//   - parameters, results and record or constructor fields annotated Int, Float, Bool or Text, because
-//     those are checked at run time in every mode (calls, returns and construction);
-//   - `let` bindings, and `var`s whose every assignment has the same static type;
-//   - `for` counters over `a..b`, whose bounds are checked to be Int.
-// Everything else is tAny and keeps its runtime checks. Generic element types (`List[Int]`) are not
-// tracked yet, and nothing here rejects a program: it only chooses instructions.
+// Static types. check.go infers one for every expression before codegen; the compiler then reads them
+// (typeOf) to choose typed instructions, which skip runtime kind checks. A type is a constructor with
+// arguments (`Int`, `List[Text]`, `Fn(Int, Int) -> Bool`, `Point`), a variable that inference binds,
+// or a rigid type parameter, which inside its own generic def equals only itself.
+
+type Ty struct {
+	name  string // constructor or type parameter name; "" for a variable
+	args  []*Ty  // constructor arguments; for Fn, the parameters then the result
+	ref   *Ty    // what a bound variable stands for
+	rigid bool   // a type parameter of the def being checked
+}
+
+var (
+	tyInt   = &Ty{name: "Int"}
+	tyFloat = &Ty{name: "Float"}
+	tyBool  = &Ty{name: "Bool"}
+	tyText  = &Ty{name: "Text"}
+	tyUnit  = &Ty{name: "Unit"}
+	tyRange = &Ty{name: "Range"}
+)
+
+func con(name string, args ...*Ty) *Ty { return &Ty{name: name, args: args} }
+
+func fnTy(params []*Ty, ret *Ty) *Ty {
+	return &Ty{name: "Fn", args: append(append([]*Ty{}, params...), ret)}
+}
+
+func newVar() *Ty { return &Ty{} }
+
+// prune follows bound variables to what they stand for.
+func (t *Ty) prune() *Ty {
+	for t.name == "" && t.ref != nil {
+		t = t.ref
+	}
+	return t
+}
+
+func (t *Ty) isVar() bool { return t.name == "" }
+
+func (t *Ty) String() string {
+	t = t.prune()
+	switch {
+	case t.isVar():
+		return "_"
+	case t.name == "Fn" && len(t.args) > 0:
+		var ps []string
+		for _, a := range t.args[:len(t.args)-1] {
+			ps = append(ps, a.String())
+		}
+		return "Fn(" + strings.Join(ps, ", ") + ") -> " + t.args[len(t.args)-1].String()
+	case len(t.args) == 0:
+		return t.name
+	}
+	var as []string
+	for _, a := range t.args {
+		as = append(as, a.String())
+	}
+	return t.name + "[" + strings.Join(as, ", ") + "]"
+}
+
+func occurs(v, t *Ty) bool {
+	t = t.prune()
+	if t == v {
+		return true
+	}
+	for _, a := range t.args {
+		if occurs(v, a) {
+			return true
+		}
+	}
+	return false
+}
+
+// unify makes a and b the same type by binding variables, and reports whether it could. A failed
+// unification may leave some variables bound.
+func unify(a, b *Ty) bool {
+	a, b = a.prune(), b.prune()
+	switch {
+	case a == b:
+		return true
+	case a.isVar():
+		if occurs(a, b) {
+			return false
+		}
+		a.ref = b
+		return true
+	case b.isVar():
+		return unify(b, a)
+	case a.rigid || b.rigid || a.name != b.name || len(a.args) != len(b.args):
+		return false
+	}
+	for i := range a.args {
+		if !unify(a.args[i], b.args[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// typeArity is the number of arguments a built-in type takes (Fn: any), or -1 for other names.
+func typeArity(name string) int {
+	switch name {
+	case "Int", "Float", "Bool", "Text", "Unit", "Range":
+		return 0
+	case "List", "Set", "Option":
+		return 1
+	case "Map", "Heap", "Result", "Pair":
+		return 2
+	}
+	return -1
+}
+
+// tyOf converts an annotation to a type. env maps type parameters in scope to their types. With
+// owner non-nil, unknown names and wrong argument counts are reported (once per annotation).
+func (c *compiler) tyOf(te *TypeExpr, env map[string]*Ty, owner *string) *Ty {
+	if te == nil {
+		return newVar()
+	}
+	if t, ok := env[te.Name]; ok && len(te.Args) == 0 {
+		return t
+	}
+	report := func(code, fix, format string, args ...any) {
+		if owner != nil {
+			c.errAt(te.Pos, *owner, code, fix, format, args...)
+		}
+	}
+	var args []*Ty
+	for _, a := range te.Args {
+		args = append(args, c.tyOf(a, env, owner))
+	}
+	if te.Name == "Fn" {
+		if len(args) == 0 {
+			report("E-TYPE-ARGS", "write it as `Fn(Int) -> Int`", "`Fn` needs parameter and result types")
+			return newVar()
+		}
+		return &Ty{name: "Fn", args: args}
+	}
+	arity := typeArity(te.Name)
+	if td := c.tdecls[te.Name]; td != nil && arity < 0 {
+		arity = len(td.TParams)
+	}
+	if arity < 0 {
+		if len(te.Name) == 1 && isUpper(te.Name) {
+			report("E-TYPE-UNKNOWN", "declare it: `def f["+te.Name+"](...)`", "type parameter `%s` is not declared",
+				te.Name)
+		} else {
+			report("E-TYPE-UNKNOWN", "", "unknown type `%s`", te.Name)
+		}
+		return newVar()
+	}
+	if len(args) != arity {
+		report("E-TYPE-ARGS", "", "`%s` takes %d type arguments, got %d", te.Name, arity, len(args))
+		args = args[:min(len(args), arity)]
+		for len(args) < arity {
+			args = append(args, newVar())
+		}
+	}
+	return con(te.Name, args...)
+}
+
+// registerTypeDecls records the declaration behind every type and constructor, including the built-in
+// Option, Result and Pair, so check.go can instantiate them.
+func (c *compiler) registerTypeDecls() {
+	tp := func(n string) *TypeExpr { return &TypeExpr{Name: n} }
+	builtin := []*TypeDecl{
+		{Name: "Option", TParams: []string{"T"}, IsUnion: true, Ctors: []CtorDecl{
+			{Name: "Some", Fields: []Param{{Name: "value", Type: tp("T")}}}, {Name: "None"}}},
+		{Name: "Result", TParams: []string{"T", "E"}, IsUnion: true, Ctors: []CtorDecl{
+			{Name: "Ok", Fields: []Param{{Name: "value", Type: tp("T")}}},
+			{Name: "Err", Fields: []Param{{Name: "error", Type: tp("E")}}}}},
+		{Name: "Pair", TParams: []string{"A", "B"}, Fields: []Param{{Name: "first", Type: tp("A")},
+			{Name: "second", Type: tp("B")}}},
+	}
+	c.tdecls, c.ctorDecls = map[string]*TypeDecl{}, map[string][]Param{}
+	for i, td := range append(builtin, c.mod.Types...) {
+		// registerTypes rejects a user type named like a built-in one, and keeps the first of two.
+		if i >= len(builtin) && (builtinTypeNames[td.Name] || c.tdecls[td.Name] != nil) {
+			continue
+		}
+		c.tdecls[td.Name] = td
+		if !td.IsUnion {
+			c.ctorDecls[td.Name] = td.Fields
+		}
+		for _, cd := range td.Ctors {
+			if ci := c.prog.Ctors[cd.Name]; ci != nil && ci.Type == td.Name {
+				if _, dup := c.ctorDecls[cd.Name]; !dup {
+					c.ctorDecls[cd.Name] = cd.Fields
+				}
+			}
+		}
+	}
+	// Field annotations are checked once here; instantiation later converts them silently.
+	for _, td := range c.mod.Types {
+		if c.tdecls[td.Name] != td {
+			continue
+		}
+		env := map[string]*Ty{}
+		for _, p := range td.TParams {
+			env[p] = &Ty{name: p, rigid: true}
+		}
+		fields := td.Fields
+		for _, cd := range td.Ctors {
+			fields = append(append([]Param{}, fields...), cd.Fields...)
+		}
+		owner := td.Name
+		for _, f := range fields {
+			c.tyOf(f.Type, env, &owner)
+		}
+	}
+}
+
+// ctorType instantiates a constructor: the type of the values it builds and of its fields.
+func (c *compiler) ctorType(ci *CtorInfo) (*Ty, []*Ty) {
+	td := c.tdecls[ci.Type]
+	if td == nil {
+		return newVar(), nil
+	}
+	env := map[string]*Ty{}
+	var args []*Ty
+	for _, p := range td.TParams {
+		v := newVar()
+		env[p] = v
+		args = append(args, v)
+	}
+	var fields []*Ty
+	for _, f := range c.ctorDecls[ci.Name] {
+		fields = append(fields, c.tyOf(f.Type, env, nil))
+	}
+	return con(td.Name, args...), fields
+}
+
+// fieldOf is the type of field `name` of a value of type t (a record or union), or nil when no
+// constructor of t has that field. Constructors of a union that share a field name must agree on it.
+func (c *compiler) fieldOf(t *Ty, name string) (*Ty, bool) {
+	td := c.tdecls[t.name]
+	if td == nil || t.rigid {
+		return nil, false
+	}
+	env := map[string]*Ty{}
+	for i, p := range td.TParams {
+		if i < len(t.args) {
+			env[p] = t.args[i]
+		}
+	}
+	var ft *Ty
+	consistent := true
+	fieldLists := [][]Param{td.Fields}
+	for _, cd := range td.Ctors {
+		fieldLists = append(fieldLists, cd.Fields)
+	}
+	for _, fs := range fieldLists {
+		for _, f := range fs {
+			if f.Name != name {
+				continue
+			}
+			t := c.tyOf(f.Type, env, nil)
+			if ft == nil {
+				ft = t
+			} else if !unify(ft, t) {
+				consistent = false
+			}
+		}
+	}
+	return ft, consistent
+}
+
+// ---- scalar facts for typed instructions ----
 
 type sType uint8
 
@@ -23,6 +284,39 @@ const (
 )
 
 var sTypeNames = [...]string{"?", "Int", "Float", "Bool", "Text"}
+
+// scalarOf is the scalar kind a static type promises, if any.
+func scalarOf(t *Ty) sType {
+	if t == nil {
+		return tAny
+	}
+	t = t.prune()
+	if t.rigid {
+		return tAny
+	}
+	switch t.name {
+	case "Int":
+		return tInt
+	case "Float":
+		return tFloat
+	case "Bool":
+		return tBool
+	case "Text":
+		return tText
+	}
+	return tAny
+}
+
+// typeOf is the scalar kind check.go proved for e (tAny when it proved none).
+func (fs *funcState) typeOf(e Expr) sType { return scalarOf(fs.c.exprTy[e]) }
+
+// tyAt is the full static type check.go inferred for e, or nil.
+func (fs *funcState) tyAt(e Expr) *Ty {
+	if t := fs.c.exprTy[e]; t != nil {
+		return t.prune()
+	}
+	return nil
+}
 
 // scalarType is the static type an annotation guarantees, if it names a checked scalar.
 func scalarType(t *TypeExpr, tparams []string) sType {
@@ -62,167 +356,18 @@ func (v Value) is(t sType) bool {
 	return true
 }
 
-// builtinResult lists builtins whose every successful call returns one kind, whatever the arguments.
-var builtinResult = map[string]sType{
-	"length": tInt, "count": tInt, "to_int": tInt, "char_code": tInt, "isqrt": tInt, "gcd": tInt, "lcm": tInt,
-	"sign": tInt, "floor": tInt, "ceil": tInt, "round": tInt, "trunc": tInt,
-	"contains": tBool, "any": tBool, "all": tBool, "is_empty": tBool, "starts_with": tBool, "ends_with": tBool,
-	"is_digit": tBool, "is_some": tBool, "is_none": tBool, "is_ok": tBool, "is_err": tBool,
-	"str": tText, "show": tText, "join": tText, "upper": tText, "lower": tText, "trim": tText,
-	"from_char_code": tText, "replace": tText,
-	"sqrt": tFloat, "to_float": tFloat,
-}
-
-// arithType is the type of a + - * / % b: the operands must have the same kind, and only Int and
-// Float support arithmetic, so one known side decides it.
-func arithType(a, b sType) sType {
-	for _, t := range []sType{a, b} {
-		if t == tInt || t == tFloat {
-			return t
-		}
-	}
-	return tAny
-}
-
-// binaryType is the static type of `l op r` for every binary operator.
-func binaryType(op string, l, r sType) sType {
-	switch op {
-	case "+", "-", "*", "/", "%":
-		return arithType(l, r)
-	case "++":
-		if l == tText || r == tText {
-			return tText
-		}
-	case "==", "!=", "<", "<=", ">", ">=":
-		return tBool
-	case "and", "or":
-		// The left operand is checked to be a Bool; the right one is the result as it is.
-		if r == tBool {
-			return tBool
-		}
-	}
-	return tAny
-}
-
-// typeOf is the static type of e in the current scope. It resolves names exactly as codegen does.
-func (fs *funcState) typeOf(e Expr) sType {
-	switch e := e.(type) {
-	case *IntLit:
-		return tInt
-	case *FloatLit:
-		return tFloat
-	case *TextLit:
-		return tText
-	case *BoolLit:
-		return tBool
-	case *Ident:
-		if l := fs.lookupLocal(e.Name); l != nil {
-			return l.typ
-		}
-	case *Unary:
-		if e.Op == "not" {
-			return tBool
-		}
-		if t := fs.typeOf(e.X); t == tInt || t == tFloat {
-			return t
-		}
-	case *Binary:
-		return binaryType(e.Op, fs.typeOf(e.L), fs.typeOf(e.R))
-	case *Call:
-		return fs.callType(e)
-	case *Field:
-		return fs.c.fieldTypes[e.Name]
-	case *If:
-		if e.Else == nil {
-			return tAny
-		}
-		t := fs.blockType(e.Else)
-		for _, b := range e.Thens {
-			if fs.blockType(b) != t {
-				return tAny
-			}
-		}
-		return t
-	case *BlockExpr:
-		return fs.blockType(e.B)
-	}
-	return tAny
-}
-
-// blockType is the static type of a block that is a single expression. A longer block may declare
-// names that typeOf, working in the enclosing scope, would resolve wrongly.
-func (fs *funcState) blockType(b *Block) sType {
-	if len(b.Stmts) == 1 {
-		if es, ok := b.Stmts[0].(*ExprStmt); ok {
-			return fs.typeOf(es.X)
-		}
-	}
-	return tAny
-}
-
-// callType mirrors call's name resolution.
-func (fs *funcState) callType(e *Call) sType {
-	id, ok := e.Fn.(*Ident)
-	if !ok {
-		return tAny
-	}
-	name := id.Name
-	if !e.Method {
-		if fs.lookupLocal(name) != nil {
-			return tAny
-		}
-		if _, ok := fs.capIdx[name]; ok || fs.isCapturable(name) {
-			return tAny
-		}
-	}
-	if _, ok := fs.c.prog.Defs[name]; ok {
-		d := fs.c.defs[name]
-		if len(e.Args) != len(d.Params) {
-			return tAny
-		}
-		return scalarType(d.Ret, d.TParams)
-	}
-	if fs.c.prog.Ctors[name] != nil {
-		return tAny
-	}
-	if _, ok := builtinIndex[name]; ok {
-		return builtinResult[name]
-	}
-	return tAny
-}
-
-// registerFieldTypes records, for each field name, the scalar type every constructor with a field of
-// that name declares for it. `x.name` then has that type: any value that has the field was checked
-// when it was built. The built-in Option, Result and Pair fields are generic, so they stay tAny.
+// registerFieldTypes records each constructor's scalar field annotations, which the VM checks whenever
+// a value is built (defence in depth: the static checker already proves them).
 func (c *compiler) registerFieldTypes() {
-	c.fieldTypes = map[string]sType{}
-	poisoned := map[string]bool{"value": true, "error": true, "first": true, "second": true}
-	note := func(name string, t sType) {
-		if name == "" || poisoned[name] {
-			return
-		}
-		if old, seen := c.fieldTypes[name]; seen && old != t || t == tAny {
-			poisoned[name] = true
-			delete(c.fieldTypes, name)
-			return
-		}
-		c.fieldTypes[name] = t
-	}
 	for _, td := range c.mod.Types {
-		var fields []Param
 		if td.IsUnion {
 			for _, cd := range td.Ctors {
 				if ci := c.prog.Ctors[cd.Name]; ci != nil && ci.Type == td.Name {
-					fields = append(fields, cd.Fields...)
 					ci.FieldTypes = fieldTypesOf(cd.Fields, td.TParams)
 				}
 			}
 		} else if ci := c.prog.Types[td.Name]; ci != nil && ci.Type == td.Name {
-			fields = td.Fields
 			ci.FieldTypes = fieldTypesOf(td.Fields, td.TParams)
-		}
-		for _, f := range fields {
-			note(f.Name, scalarType(f.Type, td.TParams))
 		}
 	}
 }

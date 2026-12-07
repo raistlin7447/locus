@@ -2,7 +2,9 @@
 
 All functions can be called as `f(x, ...)` or `x.f(...)`. "Seq" means any List, Set, Map (its keys)
 or Range. Functions marked **mut** change their first argument, which must be a `var` (or an element
-of one).
+of one). Every function has static signatures (an overload per row below), checked at compile time:
+`sum` of Floats is a Float (0.0 when empty), `pow` takes two Ints or two Floats, and a function used
+as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is called.
 
 ## Text
 | Function | Result |

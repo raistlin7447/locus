@@ -1,0 +1,10 @@
+// expect: E-TYPE-MISMATCH
+// `?` leaves with the None, so the def must return an Option.
+def first_number(t: Text) -> Int
+body
+  parse_int(t)? + 1
+end first_number
+
+test parses
+  first_number("4") == 5
+end parses

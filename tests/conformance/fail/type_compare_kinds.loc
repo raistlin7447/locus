@@ -1,0 +1,5 @@
+// expect: E-TYPE-MISMATCH
+// Values of two different types are never equal, so comparing them is a mistake the checker reports.
+test int_is_not_float
+  1 != 1.0
+end int_is_not_float

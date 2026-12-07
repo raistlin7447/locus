@@ -1,0 +1,5 @@
+// expect: E-TYPE-OPERAND
+// A builtin call must fit one of its signatures; the fix lists them.
+test length_of_an_int
+  length(12345) == 5
+end length_of_an_int

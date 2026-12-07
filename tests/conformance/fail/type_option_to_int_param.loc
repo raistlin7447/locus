@@ -1,4 +1,4 @@
-// expect: E-RT-TYPE
+// expect: E-TYPE-MISMATCH
 def size(n: Int) -> Int
 body
   n

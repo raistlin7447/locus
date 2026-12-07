@@ -1,0 +1,10 @@
+// expect: E-TYPE-MISMATCH
+// No implicit conversions: Int and Float do not mix, and `locus check` says so before anything runs.
+def area(r: Float) -> Float
+body
+  3 * r * r
+end area
+
+test circle
+  area(1.0) > 3.0
+end circle

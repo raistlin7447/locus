@@ -1,0 +1,4 @@
+// expect: E-TYPE-MISMATCH
+test list_elements_share_a_type
+  [1, "two", 3].length() == 3
+end list_elements_share_a_type

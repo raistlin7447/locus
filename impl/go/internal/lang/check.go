@@ -1,0 +1,805 @@
+package lang
+
+import (
+	"fmt"
+	"strings"
+)
+
+// The static checker infers a type for every expression, one top-level definition at a time, by
+// unification: signatures are annotated, so inference only fills in locals, lambdas, empty collections
+// and the type arguments of generic calls. Builtins are overloaded (`length` takes Text or any
+// collection), so a call whose argument types are not known yet waits in `pending` until they are; at
+// the end of the definition anything still unknown stays unknown, which only costs typed instructions.
+// Errors are E-TYPE-... diagnostics. Name resolution mirrors codegen's in compiler.go exactly.
+
+type checker struct {
+	c       *compiler
+	owner   string
+	fn      *tfn
+	tenv    map[string]*Ty // the def's type parameters, rigid
+	pending []func(final bool) bool
+}
+
+// tfn is a def, const, test or lambda body being checked.
+type tfn struct {
+	parent  *tfn
+	scopes  []map[string]*Ty
+	ret     *Ty  // what `return` and a failing `?` leave with
+	tryFree bool // a test: `?` may leave with anything (the test then fails)
+}
+
+func (c *compiler) newChecker(owner string, ret *Ty) *checker {
+	return &checker{c: c, owner: owner, fn: &tfn{scopes: []map[string]*Ty{{}}, ret: ret}}
+}
+
+// checkProgram types every const, def and test; codegen reads the results from c.exprTy.
+func (c *compiler) checkProgram() {
+	c.exprTy, c.constTy, c.constBusy = map[Expr]*Ty{}, map[string]*Ty{}, map[string]bool{}
+	c.constDecl = map[string]*ConstDecl{}
+	for _, k := range c.mod.Consts {
+		if _, dup := c.constDecl[k.Name]; !dup {
+			c.constDecl[k.Name] = k
+		}
+	}
+	for _, k := range c.mod.Consts {
+		if c.constDecl[k.Name] == k {
+			c.constType(k.Name)
+		}
+	}
+	for _, d := range c.mod.Defs {
+		if idx, ok := c.prog.Defs[d.Name]; ok && c.prog.Protos[idx].Def == d {
+			c.checkDef(d)
+		}
+	}
+	for _, t := range c.mod.Tests {
+		k := c.newChecker(t.Name, tyBool)
+		k.fn.tryFree = true
+		k.push()
+		bt := k.block(t.Body, true)
+		k.pop()
+		k.expect(lastPos(t.Body, t.Pos), bt, tyBool, "a test must end in a Bool")
+		k.solve()
+	}
+}
+
+func lastPos(b *Block, def Pos) Pos {
+	if n := len(b.Stmts); n > 0 {
+		return b.Stmts[n-1].P()
+	}
+	return def
+}
+
+// constType is the type of a constant, checked on first use. A constant that depends on itself gets
+// an unknown type here; codegen reports the cycle at run time.
+func (c *compiler) constType(name string) *Ty {
+	if t, ok := c.constTy[name]; ok {
+		return t
+	}
+	decl := c.constDecl[name]
+	if decl == nil || c.constBusy[name] {
+		return newVar()
+	}
+	c.constBusy[name] = true
+	t := newVar()
+	k := c.newChecker(name, t)
+	if decl.Type != nil {
+		k.expect(decl.Pos, c.tyOf(decl.Type, nil, &k.owner), t, "constant `"+name+"`")
+	}
+	k.expect(decl.X.P(), k.expr(decl.X), t, "constant `"+name+"`")
+	k.solve()
+	c.constTy[name] = t
+	c.constBusy[name] = false
+	return t
+}
+
+// defSig instantiates d's signature; env maps its type parameters (rigid inside d, fresh at a call).
+func (c *compiler) defSig(d *Def, env map[string]*Ty, owner *string) ([]*Ty, *Ty) {
+	var params []*Ty
+	for _, p := range d.Params {
+		params = append(params, c.tyOf(p.Type, env, owner))
+	}
+	return params, c.tyOf(d.Ret, env, owner)
+}
+
+func (c *compiler) instDef(d *Def) ([]*Ty, *Ty) {
+	env := map[string]*Ty{}
+	for _, tp := range d.TParams {
+		env[tp] = newVar()
+	}
+	return c.defSig(d, env, nil)
+}
+
+func (c *compiler) checkDef(d *Def) {
+	tenv := map[string]*Ty{}
+	for _, tp := range d.TParams {
+		tenv[tp] = &Ty{name: tp, rigid: true}
+	}
+	owner := d.Name
+	params, ret := c.defSig(d, tenv, &owner)
+	k := c.newChecker(d.Name, ret)
+	k.tenv = tenv
+	for i, p := range d.Params {
+		k.declare(p.Name, params[i])
+	}
+	for _, r := range d.Requires {
+		k.expect(r.P(), k.expr(r), tyBool, "a `requires` clause")
+	}
+	k.push()
+	bt := k.block(d.Body, true)
+	k.pop()
+	k.expect(lastPos(d.Body, d.Pos), bt, ret, "the result of `"+d.Name+"`")
+	k.push()
+	k.declare("result", ret)
+	for _, e := range d.Ensures {
+		k.expect(e.P(), k.expr(e), tyBool, "an `ensures` clause")
+	}
+	k.pop()
+	k.solve()
+}
+
+// ---- helpers ----
+
+func (k *checker) err(pos Pos, code, fix, format string, args ...any) {
+	k.c.errAt(pos, k.owner, code, fix, format, args...)
+}
+
+// expect unifies got with want, reporting E-TYPE-MISMATCH (what names the place) when they differ.
+func (k *checker) expect(pos Pos, got, want *Ty, what string) bool {
+	if unify(got, want) {
+		return true
+	}
+	fix := ""
+	g, w := got.prune(), want.prune()
+	if g.name == "Int" && w.name == "Float" || g.name == "Float" && w.name == "Int" {
+		fix = "there are no implicit conversions: use to_float(x), or floor/round/trunc"
+	}
+	k.err(pos, "E-TYPE-MISMATCH", fix, "%s: expected %s, got %s", what, want, got)
+	return false
+}
+
+// whenKnown runs f with t's outermost form as soon as that is known: now, or later in the definition.
+// f never runs if t stays unknown.
+func (k *checker) whenKnown(t *Ty, f func(t *Ty)) {
+	if p := t.prune(); !p.isVar() {
+		f(p)
+		return
+	}
+	k.pending = append(k.pending, func(final bool) bool {
+		if p := t.prune(); !p.isVar() {
+			f(p)
+			return true
+		}
+		return final
+	})
+}
+
+// solve settles the pending checks. When none can make progress, the oldest is told it is final (it
+// gives up, or takes a default), which may unblock the others.
+func (k *checker) solve() {
+	for len(k.pending) > 0 {
+		progress := false
+		for i := 0; i < len(k.pending); i++ {
+			p := k.pending[i]
+			if p(false) {
+				k.pending = append(k.pending[:i:i], k.pending[i+1:]...)
+				i--
+				progress = true
+			}
+		}
+		if !progress {
+			p := k.pending[0]
+			k.pending = k.pending[1:]
+			p(true)
+		}
+	}
+}
+
+func (k *checker) push() { k.fn.scopes = append(k.fn.scopes, map[string]*Ty{}) }
+func (k *checker) pop()  { k.fn.scopes = k.fn.scopes[:len(k.fn.scopes)-1] }
+
+func (k *checker) declare(name string, t *Ty) { k.fn.scopes[len(k.fn.scopes)-1][name] = t }
+
+// lookup finds a local of this function or of an enclosing one (a capture).
+func (k *checker) lookup(name string) *Ty {
+	for f := k.fn; f != nil; f = f.parent {
+		for i := len(f.scopes) - 1; i >= 0; i-- {
+			if t, ok := f.scopes[i][name]; ok {
+				return t
+			}
+		}
+	}
+	return nil
+}
+
+func isNum(t *Ty) bool { return !t.rigid && (t.name == "Int" || t.name == "Float") }
+
+// numeric requires t to be Int or Float, for the operator or builtin named by what.
+func (k *checker) numeric(pos Pos, t *Ty, what string) {
+	k.whenKnown(t, func(t *Ty) {
+		if !isNum(t) {
+			fix := ""
+			if t.name == "Text" && what == "`+`" {
+				fix = "join text with ++"
+			}
+			k.err(pos, "E-TYPE-OPERAND", fix, "%s needs Int or Float, got %s", what, t)
+		}
+	})
+}
+
+// elemOf is the element type of a sequence (List, Set, Map keys, Range), for the builtin named by what.
+func (k *checker) elemOf(pos Pos, t *Ty, what string) *Ty {
+	e := newVar()
+	k.whenKnown(t, func(t *Ty) {
+		switch {
+		case t.rigid:
+		case t.name == "List" || t.name == "Set" || t.name == "Map":
+			unify(e, t.args[0])
+			return
+		case t.name == "Range":
+			unify(e, tyInt)
+			return
+		}
+		k.err(pos, "E-TYPE-OPERAND", "", "%s needs a List, Set, Map or Range, got %s", what, t)
+	})
+	return e
+}
+
+// ---- statements ----
+
+// block checks statements in a new scope's worth of names (the caller pushes it). With want, the
+// block's value is used: it is its final expression's, or Unit.
+func (k *checker) block(b *Block, want bool) *Ty {
+	result := tyUnit
+	for i, s := range b.Stmts {
+		last := i == len(b.Stmts)-1
+		switch s := s.(type) {
+		case *LetStmt:
+			xt := k.expr(s.X)
+			if s.Type != nil {
+				at := k.c.tyOf(s.Type, k.tenv, &k.owner)
+				k.expect(s.X.P(), xt, at, "the value of this `let`")
+				xt = at
+			}
+			k.pattern(s.Pat, xt)
+		case *AssignStmt:
+			k.assign(s)
+		case *ExprStmt:
+			t := k.exprW(s.X, last && want)
+			if last {
+				result = t
+			}
+		}
+		if last {
+			if _, ok := s.(*ExprStmt); !ok {
+				result = tyUnit
+			}
+		}
+	}
+	return result
+}
+
+func (k *checker) assign(s *AssignStmt) {
+	tt := k.expr(s.Target)
+	vt := k.expr(s.X)
+	if s.Op == "=" {
+		k.expect(s.X.P(), vt, tt, "assigned value")
+		return
+	}
+	k.expect(s.X.P(), k.binop(s.Pos, s.Op, tt, vt), tt, "`"+s.Op+"=` result")
+}
+
+func (k *checker) pattern(p Pattern, t *Ty) {
+	switch p := p.(type) {
+	case *PBind:
+		k.declare(p.Name, t)
+	case *PLit:
+		k.expect(p.Pos, t, k.expr(p.X), "pattern")
+	case *PCtor:
+		ci := k.c.prog.Ctors[p.Name]
+		if ci == nil {
+			return
+		}
+		res, fields := k.c.ctorType(ci)
+		k.expect(p.Pos, t, res, "pattern `"+p.Name+"`")
+		if len(p.Args) == len(fields) {
+			for i, a := range p.Args {
+				k.pattern(a, fields[i])
+			}
+		}
+	}
+}
+
+// ---- expressions ----
+
+func (k *checker) expr(e Expr) *Ty { return k.exprW(e, true) }
+
+// exprW checks e and records its type. want is false when e's value is discarded, so the branches of
+// an `if` or `match` need not agree.
+func (k *checker) exprW(e Expr, want bool) *Ty {
+	t := k.infer(e, want)
+	k.c.exprTy[e] = t
+	return t
+}
+
+func (k *checker) infer(e Expr, want bool) *Ty {
+	switch e := e.(type) {
+	case *IntLit:
+		return tyInt
+	case *FloatLit:
+		return tyFloat
+	case *TextLit:
+		return tyText
+	case *BoolLit:
+		return tyBool
+	case *Ident:
+		return k.ident(e)
+	case *ListLit:
+		el := newVar()
+		for _, x := range e.Elems {
+			k.expect(x.P(), k.expr(x), el, "list elements must have one type")
+		}
+		return con("List", el)
+	case *RecordLit:
+		ci := k.c.prog.Types[e.Type]
+		if ci == nil {
+			for _, f := range e.Fields {
+				k.expr(f.X)
+			}
+			return newVar()
+		}
+		res, fields := k.c.ctorType(ci)
+		for _, f := range e.Fields {
+			ft := k.expr(f.X)
+			for i, n := range ci.Fields {
+				if n == f.Name && i < len(fields) {
+					k.expect(f.X.P(), ft, fields[i], "field `"+f.Name+"` of "+e.Type)
+				}
+			}
+		}
+		return res
+	case *Call:
+		return k.call(e)
+	case *Field:
+		xt := k.expr(e.X)
+		r := newVar()
+		k.whenKnown(xt, func(t *Ty) { k.field(e.Pos, t, e.Name, r) })
+		return r
+	case *Index:
+		ct, it := k.expr(e.X), k.expr(e.Idx)
+		r := newVar()
+		k.whenKnown(ct, func(t *Ty) {
+			switch {
+			case t.name == "List" && !t.rigid:
+				k.expect(e.Idx.P(), it, tyInt, "list index")
+				unify(r, t.args[0])
+			case t.name == "Map" && !t.rigid:
+				k.expect(e.Idx.P(), it, t.args[0], "map key")
+				unify(r, t.args[1])
+			default:
+				fix := ""
+				if t.name == "Text" {
+					fix = "use chars(t)[i] or slice(t, a, b)"
+				}
+				k.err(e.Pos, "E-TYPE-OPERAND", fix, "only a List or Map can be indexed, got %s", t)
+			}
+		})
+		return r
+	case *Unary:
+		xt := k.expr(e.X)
+		if e.Op == "not" {
+			k.expect(e.X.P(), xt, tyBool, "`not`")
+			return tyBool
+		}
+		k.numeric(e.Pos, xt, "unary `-`")
+		return xt
+	case *Binary:
+		return k.binop(e.Pos, e.Op, k.expr(e.L), k.expr(e.R))
+	case *Range:
+		k.expect(e.Lo.P(), k.expr(e.Lo), tyInt, "range bound")
+		k.expect(e.Hi.P(), k.expr(e.Hi), tyInt, "range bound")
+		return tyRange
+	case *If:
+		r := newVar()
+		for i, cond := range e.Conds {
+			k.expect(cond.P(), k.expr(cond), tyBool, "`if` condition")
+			k.branch(e.Thens[i], want && e.Else != nil, r)
+		}
+		if e.Else == nil {
+			return tyUnit
+		}
+		k.branch(e.Else, want, r)
+		if !want {
+			return tyUnit
+		}
+		return r
+	case *Match:
+		st := k.expr(e.Scrut)
+		r := newVar()
+		for _, arm := range e.Arms {
+			k.push()
+			k.pattern(arm.Pat, st)
+			if arm.Guard != nil {
+				k.expect(arm.Guard.P(), k.expr(arm.Guard), tyBool, "guard")
+			}
+			bt := k.exprW(arm.Body, want)
+			if want {
+				k.expect(arm.Body.P(), bt, r, "`match` arms must have one type")
+			}
+			k.pop()
+		}
+		if !want {
+			return tyUnit
+		}
+		return r
+	case *BlockExpr:
+		k.push()
+		t := k.block(e.B, want)
+		k.pop()
+		return t
+	case *For:
+		k.forExpr(e)
+		return tyUnit
+	case *While:
+		k.expect(e.Cond.P(), k.expr(e.Cond), tyBool, "`while` condition")
+		k.push()
+		k.block(e.Body, false)
+		k.pop()
+		return tyUnit
+	case *Break, *Continue:
+		return newVar()
+	case *Lambda:
+		return k.lambda(e)
+	case *With:
+		xt := k.expr(e.X)
+		for _, f := range e.Fields {
+			ft := k.expr(f.X)
+			k.whenKnown(xt, func(t *Ty) { k.field(f.Pos, t, f.Name, ft) })
+		}
+		return xt
+	case *Try:
+		xt := k.expr(e.X)
+		r := newVar()
+		fn := k.fn
+		k.whenKnown(xt, func(t *Ty) {
+			switch {
+			case t.name == "Option" && !t.rigid:
+				unify(r, t.args[0])
+				if !fn.tryFree {
+					k.expect(e.Pos, fn.ret, con("Option", newVar()), "`?` on an Option leaves with None, so the result")
+				}
+			case t.name == "Result" && !t.rigid:
+				unify(r, t.args[0])
+				if !fn.tryFree {
+					k.expect(e.Pos, fn.ret, con("Result", newVar(), t.args[1]),
+						"`?` on a Result leaves with its Err, so the result")
+				}
+			default:
+				k.err(e.Pos, "E-TYPE-OPERAND", "", "`?` needs an Option or Result, got %s", t)
+			}
+		})
+		return r
+	case *Return:
+		xt := k.expr(e.X)
+		k.expect(e.X.P(), xt, k.fn.ret, "`return` value")
+		return newVar()
+	}
+	panic(fmt.Sprintf("checker: unhandled expression %T", e))
+}
+
+// branch checks one branch of an `if`; with want, its value must have type r.
+func (k *checker) branch(b *Block, want bool, r *Ty) {
+	k.push()
+	t := k.block(b, want)
+	k.pop()
+	if want {
+		k.expect(lastPos(b, b.Pos), t, r, "`if` branches must have one type")
+	}
+}
+
+// field unifies r with the type of field name of a value of type t.
+func (k *checker) field(pos Pos, t *Ty, name string, r *Ty) {
+	ft, consistent := k.c.fieldOf(t, name)
+	if ft == nil {
+		k.err(pos, "E-TYPE-FIELD", "", "%s has no field `%s`", t, name)
+		return
+	}
+	if !consistent {
+		k.err(pos, "E-TYPE-FIELD", "", "the constructors of %s give field `%s` different types", t.name, name)
+	}
+	k.expect(pos, r, ft, "field `"+name+"`")
+}
+
+func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
+	switch op {
+	case "and", "or":
+		k.expect(pos, l, tyBool, "`"+op+"`")
+		k.expect(pos, r, tyBool, "`"+op+"`")
+		return tyBool
+	}
+	k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
+	switch op {
+	case "+", "-", "*", "/", "%":
+		k.numeric(pos, l, "`"+op+"`")
+		return l
+	case "++":
+		k.whenKnown(l, func(t *Ty) {
+			if t.rigid || t.name != "Text" && t.name != "List" {
+				k.err(pos, "E-TYPE-OPERAND", "convert with str(x)", "`++` joins two Texts or two Lists, got %s", t)
+			}
+		})
+		return l
+	}
+	return tyBool
+}
+
+func (k *checker) ident(e *Ident) *Ty {
+	name := e.Name
+	if t := k.lookup(name); t != nil {
+		return t
+	}
+	if _, ok := k.c.prog.GlobalIdx[name]; ok {
+		return k.c.constType(name)
+	}
+	if _, ok := k.c.prog.Defs[name]; ok {
+		params, ret := k.c.instDef(k.c.defs[name])
+		return fnTy(params, ret)
+	}
+	if ci := k.c.prog.Ctors[name]; ci != nil {
+		if len(ci.Fields) == 0 {
+			t, _ := k.c.ctorType(ci)
+			return t
+		}
+		return newVar()
+	}
+	if bi, ok := builtinIndex[name]; ok && !strings.HasPrefix(name, "__") {
+		return k.builtinValue(e.Pos, builtinList[bi])
+	}
+	return newVar()
+}
+
+func (k *checker) args(as []Expr) []*Ty {
+	var ts []*Ty
+	for _, a := range as {
+		ts = append(ts, k.expr(a))
+	}
+	return ts
+}
+
+func (k *checker) call(e *Call) *Ty {
+	id, isIdent := e.Fn.(*Ident)
+	if !isIdent {
+		return k.apply(e, k.expr(e.Fn), k.args(e.Args))
+	}
+	name := id.Name
+	if !e.Method {
+		if t := k.lookup(name); t != nil {
+			k.c.exprTy[id] = t
+			return k.apply(e, t, k.args(e.Args))
+		}
+	}
+	if _, ok := k.c.prog.Defs[name]; ok {
+		d := k.c.defs[name]
+		params, ret := k.c.instDef(d)
+		args := k.args(e.Args)
+		if len(args) == len(params) {
+			for i, a := range args {
+				k.expect(e.Args[i].P(), a, params[i], fmt.Sprintf("argument `%s` of `%s`", d.Params[i].Name, name))
+			}
+		}
+		return ret
+	}
+	if ci := k.c.prog.Ctors[name]; ci != nil {
+		res, fields := k.c.ctorType(ci)
+		args := k.args(e.Args)
+		if len(args) == len(fields) {
+			for i, a := range args {
+				what := fmt.Sprintf("field %d of `%s`", i+1, name)
+				if ci.Fields[i] != "" {
+					what = fmt.Sprintf("field `%s` of `%s`", ci.Fields[i], name)
+				}
+				k.expect(e.Args[i].P(), a, fields[i], what)
+			}
+		}
+		return res
+	}
+	args := k.args(e.Args)
+	if bi, ok := builtinIndex[name]; ok && !strings.HasPrefix(name, "__") {
+		b := builtinList[bi]
+		r := newVar()
+		if len(args) >= b.Min && len(args) <= b.Max {
+			k.builtin(e.Pos, name, args, r)
+		}
+		return r
+	}
+	return newVar()
+}
+
+// apply calls a function value of type ft.
+func (k *checker) apply(e *Call, ft *Ty, args []*Ty) *Ty {
+	r := newVar()
+	if ft.prune().isVar() {
+		unify(ft, fnTy(args, r))
+		return r
+	}
+	k.whenKnown(ft, func(t *Ty) {
+		if t.name != "Fn" || t.rigid {
+			k.err(e.Pos, "E-TYPE-OPERAND", "", "only a function can be called, got %s", t)
+			return
+		}
+		if len(t.args)-1 != len(args) {
+			k.err(e.Pos, "E-TYPE-MISMATCH", "", "this function takes %d arguments, got %d", len(t.args)-1, len(args))
+			return
+		}
+		for i, a := range args {
+			k.expect(e.Args[i].P(), a, t.args[i], fmt.Sprintf("argument %d", i+1))
+		}
+		unify(r, t.args[len(t.args)-1])
+	})
+	return r
+}
+
+// builtinValue types a builtin used as a value. Its arity, when it has a choice (min, max), comes
+// from how the value is used.
+func (k *checker) builtinValue(pos Pos, b *Builtin) *Ty {
+	mk := func(n int) *Ty {
+		params := make([]*Ty, n)
+		for i := range params {
+			params[i] = newVar()
+		}
+		r := newVar()
+		k.builtin(pos, b.Name, params, r)
+		return fnTy(params, r)
+	}
+	if b.Min == b.Max {
+		return mk(b.Min)
+	}
+	f := newVar()
+	k.pending = append(k.pending, func(final bool) bool {
+		p := f.prune()
+		if p.isVar() && !final {
+			return false
+		}
+		n := b.Min
+		if !p.isVar() && p.name == "Fn" && len(p.args)-1 >= b.Min && len(p.args)-1 <= b.Max {
+			n = len(p.args) - 1
+		}
+		k.expect(pos, f, mk(n), "`"+b.Name+"` used as a value")
+		return true
+	})
+	return f
+}
+
+// builtin types a call of a builtin with arguments of types args, unifying its result with r. The
+// alternative is chosen as soon as the argument types single one out.
+func (k *checker) builtin(pos Pos, name string, args []*Ty, r *Ty) {
+	if customBuiltins[name] {
+		k.customBuiltin(pos, name, args, r)
+		return
+	}
+	var alts []bsig
+	for _, s := range builtinSigs[name] {
+		if len(s.params) == len(args) {
+			alts = append(alts, s)
+		}
+	}
+	try := func(final bool) bool {
+		var cands []bsig
+		allSure, best := true, -1
+		bestLoose := 0
+		for _, s := range alts {
+			ok, sure, loose := true, true, 0
+			for i, p := range s.params {
+				o, su, l := fit(p, args[i])
+				ok, sure, loose = ok && o, sure && su, loose+l
+			}
+			if !ok {
+				continue
+			}
+			cands = append(cands, s)
+			allSure = allSure && sure
+			if best < 0 || loose < bestLoose {
+				best, bestLoose = len(cands)-1, loose
+			}
+		}
+		switch {
+		case len(cands) == 0:
+			var got []string
+			for _, a := range args {
+				got = append(got, a.String())
+			}
+			k.err(pos, "E-TYPE-OPERAND", "it takes "+sigList(name), "`%s` does not take (%s)", name,
+				strings.Join(got, ", "))
+			return true
+		case len(cands) > 1 && !allSure && !final:
+			return false
+		case len(cands) > 1 && !allSure:
+			return true
+		}
+		s := cands[best]
+		env := map[string]*Ty{}
+		for i, p := range s.params {
+			k.expect(pos, args[i], sigTy(p, env), fmt.Sprintf("argument %d of `%s`", i+1, name))
+		}
+		unify(r, sigTy(s.ret, env))
+		if n, ok := env["N"]; ok {
+			k.numeric(pos, n, "`"+name+"`")
+		}
+		return true
+	}
+	if !try(false) {
+		k.pending = append(k.pending, try)
+	}
+}
+
+func (k *checker) customBuiltin(pos Pos, name string, args []*Ty, r *Ty) {
+	what := "`" + name + "`"
+	switch name {
+	case "flat_map": // (Seq[T], Fn(T) -> Seq[U]) -> List[U]
+		t, res := k.elemOf(pos, args[0], what), newVar()
+		k.expect(pos, args[1], fnTy([]*Ty{t}, res), "argument 2 of `flat_map`")
+		unify(r, con("List", k.elemOf(pos, res, "the function passed to `flat_map`")))
+	case "flatten": // (Seq[Seq[T]]) -> List[T]
+		unify(r, con("List", k.elemOf(pos, k.elemOf(pos, args[0], what), what)))
+	case "transpose": // (Seq[Seq[T]]) -> List[List[T]]
+		unify(r, con("List", con("List", k.elemOf(pos, k.elemOf(pos, args[0], what), what))))
+	}
+}
+
+func (k *checker) lambda(e *Lambda) *Ty {
+	fn := &tfn{parent: k.fn, scopes: []map[string]*Ty{{}}, ret: newVar()}
+	k.fn = fn
+	var params []*Ty
+	for _, p := range e.Params {
+		t := newVar()
+		if p.Type != nil {
+			t = k.c.tyOf(p.Type, k.tenv, &k.owner)
+		}
+		k.declare(p.Name, t)
+		params = append(params, t)
+	}
+	k.expect(e.Body.P(), k.expr(e.Body), fn.ret, "the result of this `fn`")
+	k.fn = fn.parent
+	return fnTy(params, fn.ret)
+}
+
+func (k *checker) forExpr(e *For) {
+	it := k.expr(e.Iter)
+	elems := make([]*Ty, len(e.Pats))
+	for i := range elems {
+		elems[i] = newVar()
+	}
+	k.whenKnown(it, func(t *Ty) {
+		var got []*Ty
+		switch {
+		case t.rigid:
+		case t.name == "List" || t.name == "Set":
+			got = []*Ty{tyInt, t.args[0]}
+		case t.name == "Map":
+			got = []*Ty{t.args[0], t.args[1]}
+		case t.name == "Range":
+			got = []*Ty{tyInt, tyInt}
+		}
+		if got == nil {
+			k.err(e.Iter.P(), "E-TYPE-OPERAND", "", "`for` iterates over a List, Set, Map or Range, got %s", t)
+			return
+		}
+		if len(elems) == 1 {
+			if t.name == "Map" {
+				unify(elems[0], got[0]) // a Map iterates by key
+			} else {
+				unify(elems[0], got[1])
+			}
+			return
+		}
+		unify(elems[0], got[0])
+		unify(elems[1], got[1])
+	})
+	k.push()
+	for i, p := range e.Pats {
+		k.pattern(p, elems[i])
+	}
+	k.push()
+	k.block(e.Body, false)
+	k.pop()
+	k.pop()
+}

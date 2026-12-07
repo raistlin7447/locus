@@ -1,0 +1,7 @@
+// expect: E-TYPE-MISMATCH
+// A var keeps the type of its first value.
+test var_keeps_its_type
+  var x = 1
+  x = "three"
+  x == "three"
+end var_keeps_its_type

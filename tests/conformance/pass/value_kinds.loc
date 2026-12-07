@@ -23,17 +23,20 @@ body
 end double
 
 test kinds_survive_a_list_round_trip
-  let xs = [assert(true), true, false, 0, -1, 9_000_000_000_000, 1.5, -0.25, "", "text", [1], empty_set(),
-    empty_map(), 0..3, Circle(1), Empty, Some(2), None, Ok("x"), Err(1)]
-  xs.map(show) == ["unit", "true", "false", "0", "-1", "9000000000000", "1.5", "-0.25", "\"\"",
-    "\"text\"", "[1]", "set_of([])", "map_of([])", "0..3", "Circle(1)", "Empty", "Some(2)", "None",
-    "Ok(\"x\")", "Err(1)"]
+  [assert(true)].map(show) == ["unit"] and [true, false].map(show) == ["true", "false"]
+    and [0, -1, 9_000_000_000_000].map(show) == ["0", "-1", "9000000000000"]
+    and [1.5, -0.25].map(show) == ["1.5", "-0.25"] and ["", "text"].map(show) == ["\"\"", "\"text\""]
+    and [[1]].map(show) == ["[1]"] and [empty_set()].map(show) == ["set_of([])"]
+    and [empty_map()].map(show) == ["map_of([])"] and [0..3].map(show) == ["0..3"]
+    and [Circle(1), Empty].map(show) == ["Circle(1)", "Empty"] and [Some(2), None].map(show) == ["Some(2)", "None"]
+    and [Ok("x"), Err(1)].map(show) == ["Ok(\"x\")", "Err(1)"]
 end kinds_survive_a_list_round_trip
 
-test kinds_differ
-  1 != 1.0 and 0 != false and "1" != 1 and assert(true) != false and [] != empty_set() and None != Empty
-    and Some(1) != Ok(1) and 0..2 != [0, 1] and 0..2 == 0..2
-end kinds_differ
+// Values of two different types cannot be compared at all (see fail/type_compare_kinds.loc).
+test values_of_one_kind_differ
+  0 != 1 and 1.0 != 1.5 and true != false and "1" != "2" and [] != [1] and empty_set() != set_of([1])
+    and None != Some(1) and Ok(1) != Err("e") and Empty != Circle(0) and 0..2 != 0..3 and 0..2 == 0..2
+end values_of_one_kind_differ
 
 test records_and_unions_compare_and_hash
   let shapes = [Rect(2, 3), Poly([1, 2], "p", 0.5), Circle(4), Empty, Rect(2, 3), Poly([1, 2], "p", 0.5)]
@@ -47,8 +50,8 @@ test records_and_unions_compare_and_hash
 end records_and_unions_compare_and_hash
 
 test functions_are_values
-  let fs = [double, fn(x) => x + 1, length]
-  fs[0](4) == 8 and fs[1](4) == 5 and [1, 2].map(fs[0]) == [2, 4] and fs[2]([1, 2, 3]) == 3
+  let fs = [double, fn(x) => x + 1]
+  fs[0](4) == 8 and fs[1](4) == 5 and [1, 2].map(fs[0]) == [2, 4] and [length][0]([1, 2, 3]) == 3
     and str(length) == "<builtin length>" and show(double) == "<fn double>"
 end functions_are_values
 

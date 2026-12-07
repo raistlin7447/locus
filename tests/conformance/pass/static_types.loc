@@ -1,0 +1,117 @@
+// The checker infers a type for every expression; well-typed programs of every shape compile and run.
+
+type Tree[T] = union
+  Leaf(T)
+  Node(Tree[T], Tree[T])
+end Tree
+
+type Scored = record
+  name: Text
+  points: List[Int]
+end Scored
+
+const weights = [2, 3]
+
+def leaves[T](t: Tree[T]) -> List[T]
+body
+  match t
+    Leaf(x) -> [x]
+    Node(a, b) -> leaves(a) ++ leaves(b)
+  end match
+end leaves
+
+def first_or[T](xs: List[T], d: T) -> T
+body
+  if xs.is_empty() then d else xs[0] end if
+end first_or
+
+def halves(xs: List[Int]) -> Result[List[Int], Text]
+body
+  var out = []
+  for x in xs do
+    if x % 2 != 0 then return Err("odd: " ++ str(x)) end if
+    out.push(x / 2)
+  end for
+  Ok(out)
+end halves
+
+def quarter_sum(xs: List[Int]) -> Result[Int, Text]
+body
+  let hs = halves(xs)?
+  Ok(halves(hs)?.sum())
+end quarter_sum
+
+test element_types_flow_through_generics
+  let known = chars("a?b").enumerate().filter(_.second != "?")
+  var total = 0
+  for Pair(i, c) in known do
+    total += i % 2 + length(c)
+  end for
+  total == 2 and leaves(Node(Leaf(1), Node(Leaf(2), Leaf(3)))) == [1, 2, 3]
+    and first_or([], "none") == "none" and first_or([4.5], 0.0) == 4.5
+end element_types_flow_through_generics
+
+test empty_collections_take_their_type_from_later_use
+  var m = empty_map()
+  for w in words("a b a") do
+    m[w] = m.get_or(w, 0) + 1
+  end for
+  var slots = repeat(None, 3)
+  slots[1] = Some("x")
+  var seen = empty_set()
+  seen.add(Pair { first: 1, second: 2 })
+  m["a"] == 2 and slots == [None, Some("x"), None] and seen.contains(pair(1, 2))
+end empty_collections_take_their_type_from_later_use
+
+test lambdas_captures_and_results
+  let k = 10
+  let add_k = fn(x) => x + k
+  let pick = fn(p) => p.first * weights[1]
+  [1, 2].map(add_k) == [11, 12] and pick(pair(2, "two")) == 6
+    and [[1, 2], [3]].map(fn(row) => do
+      let n = row.length()
+      n * 100 + row.sum()
+    end do) == [203, 103]
+end lambdas_captures_and_results
+
+test builtins_as_values_take_arity_from_use
+  [3, 9, 4].fold(0, max) == 9 and sort_by_desc(["bb", "a", "ccc"], length) == ["ccc", "bb", "a"]
+    and lines("ab\ncd").map(chars) == [["a", "b"], ["c", "d"]]
+end builtins_as_values_take_arity_from_use
+
+test match_arms_and_blocks_have_types
+  let label = fn(n) => match n
+    0 -> "zero"
+    _ if n < 0 -> "neg"
+    _ -> do
+      let s = str(n)
+      "pos" ++ s
+    end do
+  end match
+  [-1, 0, 7].map(label) == ["neg", "zero", "pos7"]
+end match_arms_and_blocks_have_types
+
+test sequences_of_sequences
+  [1, 2].flat_map(fn(x) => [x, x * 10]) == [1, 10, 2, 20] and [[1], [2, 3]].flatten() == [1, 2, 3]
+    and [[1, 2], [3, 4]].transpose() == [[1, 3], [2, 4]] and [1, 2].flat_map(fn(x) => 0..x) == [0, 0, 1]
+end sequences_of_sequences
+
+test records_with_generic_fields
+  let s = Scored { name: "ann", points: [3, 4] }
+  let t = s with { points: s.points.map(_ * 2) }
+  t.points.sum() == 14 and s.points == [3, 4] and [s, t].map(_.name) == ["ann", "ann"]
+end records_with_generic_fields
+
+test float_sums_stay_floats
+  let none: List[Float] = []
+  none.sum() == 0.0 and [1.5, 2.5].sum() == 4.0 and [none, [0.5]].map(sum) == [0.0, 0.5]
+end float_sums_stay_floats
+
+test try_on_results
+  quarter_sum([4, 8]) == Ok(3) and quarter_sum([4, 6]) == Err("odd: 3") and quarter_sum([1]) == Err("odd: 1")
+end try_on_results
+
+test if_without_else_is_unit
+  let ran = if true then 1 end if
+  show(ran) == "unit"
+end if_without_else_is_unit

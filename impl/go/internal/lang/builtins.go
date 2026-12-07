@@ -641,6 +641,17 @@ func registerList() {
 		}
 		return acc
 	}).borrow()
+	// The compiler calls __fsum for `sum` when the elements are Floats, so an empty list sums to 0.0.
+	def("__fsum", 1, 1, func(vm *VM, a []Value) Value {
+		s := 0.0
+		for _, x := range seq("sum", a[0]) {
+			if x.K() != KFloat {
+				panic(typeErr("sum", "all Floats", x))
+			}
+			s += x.F()
+		}
+		return Float(s)
+	}).borrow()
 	def("product", 1, 1, func(vm *VM, a []Value) Value {
 		acc := Int(1)
 		for _, x := range seq("product", a[0]) {

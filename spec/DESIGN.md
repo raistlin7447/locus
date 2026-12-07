@@ -32,8 +32,9 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
 
 - Implementation language: Go 1.22, standard library only. It was already installed; Rust was not.
   The spec defaulted to Rust; a Rust port can live in `impl/rust/` and be compared on the same suite.
-- One pass over the AST resolves names, checks arity, effects, naming, exhaustiveness and mutation
-  rules, and emits bytecode. Diagnostics are collected rather than stopping at the first.
+- The checker (`check.go`) infers every expression's type first. Then one pass over the AST resolves
+  names, checks arity, effects, naming, exhaustiveness and mutation rules, and emits bytecode.
+  Diagnostics are collected rather than stopping at the first.
 - The VM is a stack machine with per-call frames (`vm.go`). Recursion does not use the Go stack, so deep
   recursion is limited only by `MaxDepth`.
 - Values are 16 bytes (`value.go`): a pointer that says what the value is, and a payload word. Ints,
@@ -66,11 +67,9 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   collections have value semantics: a var's collection is copied on write once it has been shared.
   No caller or callee can see another's changes.
 - **Q6 loops: yes.** `for ... in`, `while`, `break`, `continue`.
-- **Types are checked at runtime in v0.** Signatures are required and their outer kind is verified on
-  every call and return. Static inference (LANG-10 generics, LANG-11 refinements) is the next big
-  milestone. Annotations are already written in the static form, so code will not need rewriting.
-  A first slice of it exists for speed (see "Static types for typed instructions"): it proves some
-  values are Ints and never rejects a program.
+- **Types are checked statically** (LANG-10 generics; LANG-11 refinements are not done). See "Static
+  type checker" below. v0 started with runtime kind checks only; annotations were already written in
+  the static form, so no solution needed rewriting.
 - **Scalar annotations are checked in every mode, record fields included.** Typed instructions trust
   that a parameter, result or field annotated `Int`, `Float`, `Bool` or `Text` holds that kind, so
   `--release` keeps those checks (a pointer comparison each) and drops only the rest. Fields were not
@@ -188,17 +187,52 @@ order (scalar sentinels, then packing) was chosen after the 16-byte layout becau
 needed. `share` may freeze a collection inside a packed `Some`; that only costs a copy if it is later
 mutated through a var, which it cannot be without first being read out (and shared) anyway.
 
-**Static types for typed instructions.** `types.go` works out, during codegen, which expressions are
-certainly Int (or Float, Bool, Text): literals; operators (`x + 1` is an Int or an abort, since mixed
-kinds abort); builtins with one result kind (`length`, `count`...); `let`s; parameters, results and
-fields annotated with a scalar type (checked in every mode, see above); `for` counters over checked
-ranges; and fields by name, when every constructor with a field of that name declares the same scalar
-type (`a.r` for a `Point`). A `var` takes its initializer's type; when an assignment gives it another,
-the definition is compiled again with that var unknown, until nothing changes. Typed instructions use
-these facts. `ADD_I` and friends skip the kind checks; `ADD_LL a b`, `ADD_LK a 1`, `ADD_SL a` and
-`ADD_SK 1` also read locals and small literals directly instead of pushing them; compare-and-branch
-has the same shapes (`JMP_F_GT_LK dc 0`). `x += 1` is `ADD_LK x 1; STORE x`. Anything not known keeps
-the generic, checked instruction. Field reads use a per-program table (field name, constructor) to
-index instead of comparing names. Day 3 part 2 went from 117 ms to 91 ms. Day 4 does not change: its
-hot `i % period` reads `i` out of a `Pair` from a `List[Pair[Int, Text]]`, and element types of
-generics are not tracked yet (see PLAN.md).
+## Static type checker
+
+`check.go` infers a type for every expression, one definition at a time, before codegen; `types.go`
+holds the types and unification, `sigs.go` the builtin signatures. Codegen then reads the final types
+(`typeOf`) to choose typed instructions. Decisions:
+
+- **Inference by unification within a definition.** Def signatures are annotated, so inference only
+  fills in locals, lambda parameters and results, empty collections and generic calls' type arguments.
+  Lambdas are monomorphic (no let-polymorphism): AoC code passes lambdas straight to builtins, and a
+  `let`-bound lambda used at two types is rare enough to annotate around. A `var` keeps one type.
+- **No implicit conversions and no mixed comparisons.** `1 + 1.0`, `1 == 1.0` and `Some(1) != Some(1.0)`
+  are errors. Values of different types are never equal at run time, so comparing them in a puzzle is
+  a bug, not a test.
+- **A type parameter is opaque in its own def** (rigid): no arithmetic or fields on `T`. Locus has no
+  constraints like `T: Num`; a generic def that needs arithmetic takes Int.
+- **Builtins are overloaded, so signatures are alternatives** (`length(Text)`, `length(Seq[T])`...).
+  `Seq[T]` expands to List, Set, Map-by-key and Range (T = Int). A call picks the alternatives its
+  argument types fit and, among those, the most specific (`repeat(Text, Int)` over `repeat(T, Int)`).
+  When an argument's type is not known yet (`repeat(None, n)` before the slot is assigned), the choice
+  waits; at the end of the definition a choice still open is dropped without an error. That is sound:
+  an expression whose type nothing ever constrains cannot hold a value when the program runs (it is a
+  never-called lambda's parameter or the element of a collection that stays empty), and no typed
+  instruction is chosen for it. `flat_map`, `flatten` and `transpose` take sequences of sequences, so
+  they are typed by code instead.
+- **A builtin used as a value takes its arity from its use**: `fold(xs, 0, max)` is two-argument `max`.
+- **Branches only agree when their value is used.** An `if` or `match` in statement position may have
+  arms of different types; one that is a value may not.
+- **`if` without `else` is Unit even when its branch runs.** It used to leave the branch's value,
+  which contradicted the reference and would have made its type a lie.
+- **`sum` of Floats is a Float.** At run time an empty list does not know its element type and summed
+  to Int 0; the compiler now calls a Float sum when the checker proves the elements are Floats.
+- **Tests must end in a Bool.** `?` in a test may leave with None or Err; the test then fails.
+- **The runtime checks stay.** Parameter, result and field kinds are still checked by the VM (scalars
+  also in `--release`). The checker makes them unreachable from typed code, but they cost a pointer
+  comparison and still guard `locus run` calling `part1`/`part2` and any checker bug.
+- **Conformance cases that relied on mixed kinds changed.** `fail/rt_type.loc` and four others passed a
+  Float to an Int parameter (and similar) to reach the runtime check; the same programs now fail to
+  compile, so they became `fail/type_*.loc` expecting `E-TYPE-MISMATCH`. `pass/value_kinds.loc`,
+  `option_values.loc`, `for_patterns.loc` and `typed_ints.loc` kept lists of mixed kinds, a var that
+  changed type and arithmetic on a type parameter; each now tests the same values within one type, and
+  the mixed forms are `fail/` cases.
+
+Typed instructions use the inferred types: `ADD_I` and friends skip the kind checks; `ADD_LL a b`,
+`ADD_LK a 1`, `ADD_SL a` and `ADD_SK 1` also read locals and small literals directly instead of pushing
+them; compare-and-branch has the same shapes (`JMP_F_GT_LK dc 0`). `x += 1` is `ADD_LK x 1; STORE x`.
+Field reads use a per-program table (field name, constructor) to index instead of comparing names.
+The first version (scalar facts only, never rejecting a program) took day 3 part 2 from 117 ms to
+91 ms. With element types tracked, day 4's hot `i % period` (with `i` from a `List[Pair[Int, Text]]`)
+is `MOD_LL` too.

@@ -30,29 +30,40 @@ end depth
 
 test some_of_every_kind
   var xs = [1, 2]
-  let opts = [Some(0), Some(-7), Some(9_223_372_036_854_775_807), Some(1.5), Some(true), Some(assert(true)),
-    Some("a"), Some("é"), Some("long text"), Some(xs), Some(set_of([1])), Some(map_of([pair(1, 2)])),
-    Some(0..2), Some(Box { label: "b", inner: Some(3) }), Some(None), Some(Some(4)), Some(Some(Some([5]))), None]
+  let ints = [Some(0), Some(-7), Some(9_223_372_036_854_775_807), None]
+  let texts = [Some("a"), Some("é"), Some("long text")]
+  let held = [Some(xs)]
   xs.push(3)
-  opts.map(show) == ["Some(0)", "Some(-7)", "Some(9223372036854775807)", "Some(1.5)", "Some(true)", "Some(unit)",
-    "Some(\"a\")", "Some(\"é\")", "Some(\"long text\")", "Some([1, 2])", "Some(set_of([1]))",
-    "Some(map_of([Pair { first: 1, second: 2 }]))", "Some(0..2)", "Some(Box { label: \"b\", inner: Some(3) })",
-    "Some(None)", "Some(Some(4))", "Some(Some(Some([5])))", "None"]
-    and opts.map(unwrap_or(_, 0)).map(str)[9] == "[1, 2]" and str(Some("a")) == "Some(\"a\")"
+  ints.map(show) == ["Some(0)", "Some(-7)", "Some(9223372036854775807)", "None"]
+    and [Some(1.5)].map(show) == ["Some(1.5)"] and [Some(true)].map(show) == ["Some(true)"]
+    and [Some(assert(true))].map(show) == ["Some(unit)"]
+    and texts.map(show) == ["Some(\"a\")", "Some(\"é\")", "Some(\"long text\")"]
+    and held.map(show) == ["Some([1, 2])"] and [Some(set_of([1]))].map(show) == ["Some(set_of([1]))"]
+    and [Some(map_of([pair(1, 2)]))].map(show) == ["Some(map_of([Pair { first: 1, second: 2 }]))"]
+    and [Some(0..2)].map(show) == ["Some(0..2)"]
+    and [Some(Box { label: "b", inner: Some(3) })].map(show) == ["Some(Box { label: \"b\", inner: Some(3) })"]
+    and [Some(None), Some(Some(4))].map(show) == ["Some(None)", "Some(Some(4))"]
+    and [Some(Some(Some([5])))].map(show) == ["Some(Some(Some([5])))"]
+    and held.map(unwrap_or(_, [])).map(str)[0] == "[1, 2]" and str(Some("a")) == "Some(\"a\")"
 end some_of_every_kind
 
+// Options of different element types cannot be compared (see fail/type_compare_options.loc).
 test equality_looks_inside
-  Some(1) == Some(1) and Some(1) != Some(2) and Some(1) != Some(1.0) and Some(1) != Some(true)
+  Some(1) == Some(1) and Some(1) != Some(2) and Some(1.0) != Some(1.5) and Some(true) != Some(false)
     and Some("a") == chars("ab").map(fn(c) => Some(c))[0] and Some("a") != Some("b") and Some(None) != None
-    and Some(Some(1)) == Some(Some(1)) and Some(Some(1)) != Some(1) and Some(Some(None)) != Some(None)
+    and Some(Some(1)) == Some(Some(1)) and Some(Some(1)) != Some(None) and Some(Some(None)) != Some(None)
     and Some([1, 2]) == Some([1, 2]) and Some([1]) != Some([2]) and None == None and Some(0) != None
     and Some(Some(Some([5]))) == Some(Some(Some([5]))) and Some(Some(Some([5]))) != Some(Some(Some([6])))
 end equality_looks_inside
 
 test options_as_keys_and_in_order
-  let keys = [Some(1), None, Some(1), Some("x"), Some(Some(1)), Some(Some(1)), Some([1]), Some([1]), None]
-  set_of(keys).length() == 5 and map_of(keys.map(fn(k) => pair(k, 1)))[Some(Some(1))] == 1
-    and counts(keys)[None] == 2 and keys.unique() == [Some(1), None, Some("x"), Some(Some(1)), Some([1])]
+  let keys = [Some(1), None, Some(1), Some(7), None]
+  let deep = [Some(Some(1)), Some(Some(1)), Some(None), None]
+  let lists = [Some([1]), Some([1]), None]
+  set_of(keys).length() == 3 and set_of(deep).length() == 3 and set_of(lists).length() == 2
+    and set_of([Some("x"), Some("x"), None]).length() == 2
+    and map_of(deep.map(fn(k) => pair(k, 1)))[Some(Some(1))] == 1 and counts(keys)[None] == 2
+    and keys.unique() == [Some(1), None, Some(7)] and lists.unique() == [Some([1]), None]
     and sort([None, Some(3), Some(1), None, Some(2)]) == [Some(1), Some(2), Some(3), None, None]
     and Some(1) < Some(2) and Some(5) < None and max([Some(Some(2)), Some(Some(1))]) == Some(Some(2))
 end options_as_keys_and_in_order

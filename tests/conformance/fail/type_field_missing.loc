@@ -1,0 +1,9 @@
+// expect: E-TYPE-FIELD
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+test no_z
+  Point(1, 2).z == 0
+end no_z

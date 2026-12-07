@@ -1,4 +1,4 @@
-// expect: E-RT-TYPE
+// expect: E-TYPE-MISMATCH
 type Cell = record
   row: Int
   col: Int

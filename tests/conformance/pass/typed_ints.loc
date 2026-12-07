@@ -1,4 +1,4 @@
-// Int arithmetic and comparisons give the same results whether or not the compiler knows the types.
+// Int arithmetic and comparisons give the same results in every operand shape, as branches and as values.
 
 type Cell = record
   row: Int
@@ -57,11 +57,6 @@ body
   same
 end compare_all
 
-def untyped[T](a: T, b: T) -> T
-body
-  a % b
-end untyped
-
 test floored_division_in_every_shape
   floor_ops(-7, 2) == [-4, 1, -4, 1, 3, 1, -4, 1, -14, -9, -5, -21, -10, -4, -21, 10, -4, -12, -8, -8, 7,
     -9, -14, -5, 1, -4, 2, -3]
@@ -69,19 +64,18 @@ test floored_division_in_every_shape
     9, -14, 5, -1, -4, 1, 2]
     and floor_ops(-7, -2) == [3, -1, -4, 1, -4, -1, 3, -1, 14, -5, -9, -21, -10, -4, -21, 10, -4, 12, -4, -8, 7,
     -5, 14, -9, -1, 3, 2, -3]
-    and untyped(-7, 2) == 1 and untyped(7, -2) == -1
 end floored_division_in_every_shape
 
 test comparisons_in_every_shape
   [-3, 1, 2, 3].all(fn(a) => [-3, 1, 2, 3].all(fn(b) => compare_all(a, b)))
 end comparisons_in_every_shape
 
-test vars_that_change_type_still_work
+// A var keeps one type (see fail/type_var_changes_type.loc).
+test vars_in_typed_loops
   var n = 0
   n += 2
   var x = 1
   x = x * 3
-  x = "three"
   var f = 1.5
   f += 1.0
   var total = 0
@@ -94,8 +88,8 @@ test vars_that_change_type_still_work
     k = if k % 2 == 0 then k / 2 else 3 * k + 1 end if
     steps += 1
   end while
-  n == 2 and x == "three" and f == 2.5 and total == 30 and steps == 111
-end vars_that_change_type_still_work
+  n == 2 and x == 3 and f == 2.5 and total == 30 and steps == 111
+end vars_in_typed_loops
 
 test record_fields_and_patterns
   let cells = [Cell(0, 4, "#"), Cell(2, 1, "."), Cell(5, 5, "#")]

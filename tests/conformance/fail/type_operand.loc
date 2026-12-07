@@ -1,0 +1,5 @@
+// expect: E-TYPE-OPERAND
+// `+` adds numbers; text joins with `++`.
+test plus_on_text
+  "a" + "b" == "ab"
+end plus_on_text

@@ -1,0 +1,9 @@
+// expect: E-TYPE-UNKNOWN
+def total(xs: List[Integer]) -> Int
+body
+  0
+end total
+
+test empty_total
+  total([]) == 0
+end empty_total

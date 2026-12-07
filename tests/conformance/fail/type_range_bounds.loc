@@ -1,4 +1,4 @@
-// expect: E-RT-TYPE
+// expect: E-TYPE-MISMATCH
 def steps(hi: Float) -> Int
 body
   var n = 0

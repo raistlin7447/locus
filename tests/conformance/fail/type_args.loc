@@ -1,0 +1,10 @@
+// expect: E-TYPE-ARGS
+// A List says what it holds.
+def total(xs: List) -> Int
+body
+  0
+end total
+
+test empty_total
+  total([]) == 0
+end empty_total

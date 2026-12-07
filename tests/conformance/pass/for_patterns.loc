@@ -83,10 +83,11 @@ test for_over_pairs_matches_the_pairs_list
     for Pair(a, _) in pairs(0..3) do
       parts.push(a)
     end for
+    var letters = []
     for Pair(_, b) in set_of("xyz").pairs() do
-      parts.push(b)
+      letters.push(b)
     end for
-    [seen == [1, 2, 3, 4].pairs(), parts] == [true, [0, 0, 1, "y", "z", "z"]]
+    seen == [1, 2, 3, 4].pairs() and parts == [0, 0, 1] and letters == ["y", "z", "z"]
   end do
 end for_over_pairs_matches_the_pairs_list
 
