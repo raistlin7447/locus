@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Faster calls and higher-order code (AoC day 5 part 2: 26 ms to about 15 ms). `map`, `filter`, `any`,
+  `all`, `count` and `find` with a lambda written in place compile to a loop in the caller (a List is
+  walked by index and sizes the result); builtins call lambdas without allocating an argument slice;
+  a def without `ensures` returns in one `RET_CHECK`; a jump to a return is the return; a `match` on a
+  `let` or parameter reads it in place, and one over three or more distinct constructors is one
+  `SWITCH_TAG` jump; Map and Set keep Int keys in a plain Int-keyed index; `str` of an Int, `to_base`
+  and Text `++` build short results in one allocation. Behaviour is unchanged.
+- `locus run --repeat N` (median of N calls per part) and `--cpuprofile FILE` (Go implementation).
 - `bfs(start, next)` and `bfs(start, next, max_steps)`: the distance of every state reachable from
   `start`, as a `Map[T, Int]` in breadth-first order. A negative limit is `E-RT-ARG`.
   `pass/bfs.loc`, `fail/rt_bfs_limit.loc`.

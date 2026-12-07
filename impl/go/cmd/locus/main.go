@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"runtime/pprof"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -40,14 +42,19 @@ flags (anywhere after the command):
   --release   skip contracts, runtime type checks and trace output
   --part N    run only part N
   --dry-run   rename: print the edits as JSON and write nothing
+  --repeat N  run: call each part N times and report the median time (for profiling and timing)
+  --cpuprofile FILE
+              run/test: write a Go CPU profile of the command (go tool pprof locus.exe FILE)
 
 For run, the input defaults to <name>_input.txt next to the source file.`
 
 type opts struct {
-	json    bool
-	release bool
-	part    int
-	dryRun  bool
+	json       bool
+	release    bool
+	part       int
+	dryRun     bool
+	cpuprofile string
+	repeat     int
 }
 
 func main() {
@@ -68,6 +75,17 @@ func main() {
 	}
 	if cmd == "run" || cmd == "test" || cmd == "check" {
 		openLog(cmd)
+	}
+	if o.cpuprofile != "" {
+		f, err := os.Create(o.cpuprofile)
+		if err == nil {
+			err = pprof.StartCPUProfile(f)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "cpuprofile:", err)
+			os.Exit(2)
+		}
+		defer f.Close()
 	}
 	var code int
 	switch cmd {
@@ -120,6 +138,9 @@ func main() {
 		code = 2
 	}
 	logEvent(map[string]any{"kind": "invocation", "files": args, "release": o.release, "exit": code})
+	if o.cpuprofile != "" {
+		pprof.StopCPUProfile()
+	}
 	os.Exit(code)
 }
 
@@ -168,6 +189,22 @@ func parseArgs(raw []string) (opts, []string, error) {
 			o.release = true
 		case a == "--dry-run" || a == "-dry-run":
 			o.dryRun = true
+		case a == "--cpuprofile" || a == "-cpuprofile":
+			if i+1 >= len(raw) {
+				return o, nil, fmt.Errorf("--cpuprofile needs a file name")
+			}
+			i++
+			o.cpuprofile = raw[i]
+		case a == "--repeat" || a == "-repeat":
+			if i+1 >= len(raw) {
+				return o, nil, fmt.Errorf("--repeat needs a count")
+			}
+			i++
+			n, err := strconv.Atoi(raw[i])
+			if err != nil || n < 1 {
+				return o, nil, fmt.Errorf("--repeat needs a positive count, got %q", raw[i])
+			}
+			o.repeat = n
 		case a == "--part" || a == "-part":
 			if i+1 >= len(raw) {
 				return o, nil, fmt.Errorf("--part needs 1 or 2")
@@ -287,9 +324,16 @@ func runFile(file, input string, o opts) int {
 			continue
 		}
 		ran = true
-		start := nowTicks()
-		v, err := vm.CallName(name, lang.Text(string(data)))
-		ms := elapsedMs(start)
+		var v lang.Value
+		var err error
+		times := make([]float64, 0, max(o.repeat, 1))
+		for r := 0; r < max(o.repeat, 1) && err == nil; r++ {
+			start := nowTicks()
+			v, err = vm.CallName(name, lang.Text(string(data)))
+			times = append(times, elapsedMs(start))
+		}
+		sort.Float64s(times)
+		ms := times[len(times)/2]
 		if err != nil {
 			m := runtimeJSON(map[string]any{"kind": "error", "file": file, "def": name}, err)
 			logEvent(m)

@@ -179,6 +179,12 @@ func threadJumps(p *Proto) {
 			}
 			in.A = next.A
 		}
+		// A jump to a return is the return itself.
+		if in.Op == OpJmp && int(in.A) < len(p.Code) {
+			if next := p.Code[in.A]; next.Op == OpRet || next.Op == OpRetCheck {
+				*in = next
+			}
+		}
 	}
 }
 
@@ -543,8 +549,12 @@ func (fs *funcState) epilogue(pos Pos, ensures []Expr) {
 	for _, j := range fs.exits {
 		fs.patch(j)
 	}
-	if len(ensures) == 0 && fs.proto.Def == nil {
-		fs.emit(pos, OpRet)
+	if len(ensures) == 0 {
+		if fs.proto.Def == nil {
+			fs.emit(pos, OpRet)
+		} else {
+			fs.emit(pos, OpRetCheck)
+		}
 		return
 	}
 	fs.push()
@@ -1224,6 +1234,9 @@ func (fs *funcState) call(e *Call) {
 			fs.emit(e.Pos, OpMut, l.slot, len(idxs), bi, len(e.Args)-1)
 			return
 		}
+		if fs.inlineHO(e, name) {
+			return
+		}
 		if name == "sum" && fs.typeOf(e) == tFloat {
 			bi = builtinIndex["__fsum"]
 		}
@@ -1565,10 +1578,22 @@ func (fs *funcState) ifExpr(e *If, want bool) {
 
 // match compiles a `match`; when want, it leaves its value on the stack.
 func (fs *funcState) match(e *Match, want bool) {
-	fs.expr(e.Scrut)
-	tmp := fs.newSlot()
-	fs.emit(e.Pos, OpStore, tmp)
+	// A `let` or parameter is matched in place; anything else is evaluated once into a slot.
+	tmp := -1
+	if id, ok := e.Scrut.(*Ident); ok {
+		if l := fs.lookupLocal(id.Name); l != nil && !l.mutable {
+			tmp = l.slot
+		}
+	}
+	if tmp < 0 {
+		fs.expr(e.Scrut)
+		tmp = fs.newSlot()
+		fs.emit(e.Pos, OpStore, tmp)
+	}
 	exhaustive := fs.checkExhaustive(e)
+	if fs.switchMatch(e, tmp, want) {
+		return
+	}
 	var ends []int
 	for i, arm := range e.Arms {
 		fs.push()
@@ -1596,6 +1621,78 @@ func (fs *funcState) match(e *Match, want bool) {
 	for _, j := range ends {
 		fs.patch(j)
 	}
+}
+
+// switchMatch compiles a match whose arms are distinct union constructors with names or `_` for
+// fields and no guards (optionally ending in `_` or a name) as one SWITCH_TAG jump, instead of a tag test
+// per arm. It reports whether the match had that shape.
+func (fs *funcState) switchMatch(e *Match, slot int, want bool) bool {
+	arms := e.Arms
+	var last *Arm
+	if n := len(arms); n > 0 && irrefutable(arms[n-1].Pat) && arms[n-1].Guard == nil {
+		last, arms = arms[n-1], arms[:n-1]
+	}
+	if len(arms) < 3 {
+		return false
+	}
+	seen := map[int]bool{}
+	lo, hi := -1, -1
+	for _, a := range arms {
+		pc, ok := a.Pat.(*PCtor)
+		if !ok || a.Guard != nil {
+			return false
+		}
+		ci := fs.c.prog.Ctors[pc.Name]
+		if ci == nil || ci.IsRecord || seen[ci.ID] || len(pc.Args) != len(ci.Fields) {
+			return false
+		}
+		for _, sub := range pc.Args {
+			if !irrefutable(sub) {
+				return false
+			}
+		}
+		seen[ci.ID] = true
+		if lo < 0 || ci.ID < lo {
+			lo = ci.ID
+		}
+		hi = max(hi, ci.ID)
+	}
+	sw := tagSwitch{lo: lo, pcs: make([]int32, hi-lo+1)}
+	for i := range sw.pcs {
+		sw.pcs[i] = -1
+	}
+	idx := len(fs.proto.Switches)
+	fs.proto.Switches = append(fs.proto.Switches, sw)
+	fs.emit(e.Pos, OpSwitchTag, slot, idx)
+	var ends []int
+	arm := func(a *Arm) {
+		fs.push()
+		fs.trustTag = true
+		var fails []int
+		fs.pattern(slot, a.Pat, &fails)
+		fs.trustTag = false
+		if want {
+			fs.expr(a.Body)
+		} else {
+			fs.discard(a.Body)
+		}
+		fs.pop()
+		ends = append(ends, fs.emit(a.Pos, OpJmp, 0))
+	}
+	for _, a := range arms {
+		fs.proto.Switches[idx].pcs[fs.c.prog.Ctors[a.Pat.(*PCtor).Name].ID-lo] = int32(fs.here())
+		arm(a)
+	}
+	fs.proto.Switches[idx].def = int32(fs.here())
+	if last != nil {
+		arm(last)
+	} else {
+		fs.emit(e.Pos, OpFail, fs.constIdx(Text("no match arm fits the value")), fs.constIdx(Text("E-RT-MATCH")))
+	}
+	for _, j := range ends {
+		fs.patch(j)
+	}
+	return true
 }
 
 func irrefutable(p Pattern) bool {

@@ -178,7 +178,15 @@ func registerCore() {
 		}
 		return a[1]
 	})
-	def("str", 1, 1, func(vm *VM, a []Value) Value { return Text(Display(a[0])) }).borrow()
+	def("str", 1, 1, func(vm *VM, a []Value) Value {
+		switch {
+		case a[0].IsInt():
+			return intText(a[0].N, 10)
+		case a[0].K() == KText:
+			return a[0]
+		}
+		return Text(Display(a[0]))
+	}).borrow()
 	def("show", 1, 1, func(vm *VM, a []Value) Value { return Text(Show(a[0])) }).borrow()
 	def("assert", 1, 2, func(vm *VM, a []Value) Value {
 		if !argBool("assert", a[0]) {
@@ -522,7 +530,7 @@ func registerList() {
 			f := argFn(byName, a[1])
 			keys := make([]Value, len(xs))
 			for i, x := range xs {
-				keys[i] = vm.callValue(f, x)
+				keys[i] = vm.call1(f, x)
 			}
 			idx := make([]int, len(xs))
 			for i := range idx {
@@ -541,7 +549,7 @@ func registerList() {
 		f := argFn("map", a[1])
 		out := make([]Value, len(xs))
 		for i, x := range xs {
-			out[i] = vm.callValue(f, share(x))
+			out[i] = vm.call1(f, share(x))
 		}
 		return NewList(out)
 	}).borrow()
@@ -549,7 +557,7 @@ func registerList() {
 		f := argFn("flat_map", a[1])
 		var out []Value
 		for _, x := range seq("flat_map", a[0]) {
-			out = append(out, sharedCopy(seq("flat_map", vm.callValue(f, share(x))))...)
+			out = append(out, sharedCopy(seq("flat_map", vm.call1(f, share(x))))...)
 		}
 		return NewList(out)
 	}).borrow()
@@ -557,7 +565,7 @@ func registerList() {
 		f := argFn("filter", a[1])
 		var out []Value
 		for _, x := range seq("filter", a[0]) {
-			if truthy("filter", vm.callValue(f, share(x))) {
+			if truthy("filter", vm.call1(f, share(x))) {
 				out = append(out, x)
 			}
 		}
@@ -567,14 +575,14 @@ func registerList() {
 		f := argFn("fold", a[2])
 		acc := a[1]
 		for _, x := range seq("fold", a[0]) {
-			acc = vm.callValue(f, acc, share(x))
+			acc = vm.call2(f, acc, share(x))
 		}
 		return acc
 	}).borrow()
 	def("any", 2, 2, func(vm *VM, a []Value) Value {
 		f := argFn("any", a[1])
 		for _, x := range seq("any", a[0]) {
-			if truthy("any", vm.callValue(f, share(x))) {
+			if truthy("any", vm.call1(f, share(x))) {
 				return Bool(true)
 			}
 		}
@@ -583,7 +591,7 @@ func registerList() {
 	def("all", 2, 2, func(vm *VM, a []Value) Value {
 		f := argFn("all", a[1])
 		for _, x := range seq("all", a[0]) {
-			if !truthy("all", vm.callValue(f, share(x))) {
+			if !truthy("all", vm.call1(f, share(x))) {
 				return Bool(false)
 			}
 		}
@@ -593,7 +601,7 @@ func registerList() {
 		f := argFn("count", a[1])
 		n := int64(0)
 		for _, x := range seq("count", a[0]) {
-			if truthy("count", vm.callValue(f, share(x))) {
+			if truthy("count", vm.call1(f, share(x))) {
 				n++
 			}
 		}
@@ -602,7 +610,7 @@ func registerList() {
 	def("find", 2, 2, func(vm *VM, a []Value) Value {
 		f := argFn("find", a[1])
 		for _, x := range seq("find", a[0]) {
-			if truthy("find", vm.callValue(f, share(x))) {
+			if truthy("find", vm.call1(f, share(x))) {
 				return some(share(x))
 			}
 		}
@@ -685,9 +693,9 @@ func registerList() {
 				panic(rtErr("E-RT-EMPTY", "%s_by of an empty collection", name))
 			}
 			f := argFn(name+"_by", a[1])
-			best, bk := xs[0], vm.callValue(f, share(xs[0]))
+			best, bk := xs[0], vm.call1(f, share(xs[0]))
 			for _, x := range xs[1:] {
-				k := vm.callValue(f, share(x))
+				k := vm.call1(f, share(x))
 				if compare(k, bk)*sign > 0 {
 					best, bk = x, k
 				}
@@ -811,10 +819,9 @@ func registerList() {
 		for d, lo := int64(1), 0; lo < len(m.keys) && (limit < 0 || d <= limit); d++ {
 			hi := len(m.keys)
 			for i := lo; i < hi; i++ {
-				for _, y := range seq("bfs", vm.callValue(f, share(m.keys[i]))) {
-					hk := keyOf(y)
-					if _, seen := m.idx[hk]; !seen {
-						m.idx[hk] = len(m.keys)
+				for _, y := range seq("bfs", vm.call1(f, share(m.keys[i]))) {
+					if _, seen := m.idx.get(y); !seen {
+						m.idx.put(y, len(m.keys))
 						m.keys = append(m.keys, share(y))
 						m.vals = append(m.vals, Int(d))
 					}
@@ -1082,7 +1089,7 @@ func registerMath() {
 		return int(b)
 	}
 	def("to_base", 2, 2, func(vm *VM, a []Value) Value {
-		return Text(strconv.FormatInt(argInt("to_base", a[0]), base("to_base", a[1])))
+		return intText(argInt("to_base", a[0]), base("to_base", a[1]))
 	})
 	def("from_base", 2, 2, func(vm *VM, a []Value) Value {
 		s := strings.TrimSpace(argText("from_base", a[0]))

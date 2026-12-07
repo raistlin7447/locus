@@ -158,6 +158,35 @@ func (vm *VM) callValue(fn Value, args ...Value) Value {
 	panic(rtErr("E-RT-TYPE", "%s is not a function", Show(fn)))
 }
 
+// call1 and call2 call a function value with one or two arguments. A closure's arguments go straight
+// onto the stack: callValue's variadic slice escapes to the heap, one allocation per call.
+func (vm *VM) call1(fn Value, x Value) Value {
+	if fn.K() == KFunc && !fn.isBuiltin() {
+		c := fn.clo()
+		if c.proto.NParams == 1 {
+			base := vm.sp
+			vm.push(x)
+			vm.enter(c.proto, base, c.caps, false)
+			return vm.run(len(vm.frames) - 1)
+		}
+	}
+	return vm.callValue(fn, x)
+}
+
+func (vm *VM) call2(fn Value, x, y Value) Value {
+	if fn.K() == KFunc && !fn.isBuiltin() {
+		c := fn.clo()
+		if c.proto.NParams == 2 {
+			base := vm.sp
+			vm.push(x)
+			vm.push(y)
+			vm.enter(c.proto, base, c.caps, false)
+			return vm.run(len(vm.frames) - 1)
+		}
+	}
+	return vm.callValue(fn, x, y)
+}
+
 func (vm *VM) callProto(p *Proto, caps []Value, args []Value) Value {
 	if len(args) != p.NParams {
 		panic(rtErr("E-RT-ARITY", "%s takes %d arguments, got %d", p.Name, p.NParams, len(args)))
@@ -178,9 +207,7 @@ func (vm *VM) enter(p *Proto, base int, caps []Value, dropCallee bool) {
 	if top+64 > len(vm.stack) {
 		vm.grow(top + 64)
 	}
-	for i := base + p.NParams; i < top; i++ {
-		vm.stack[i] = Unit
-	}
+	clear(vm.stack[base+p.NParams : top]) // Unit is the zero Value
 	vm.sp = top
 	vm.frames = append(vm.frames, frame{proto: p, base: base, caps: caps, dropCallee: dropCallee})
 	checks := p.ParamCheck
@@ -366,6 +393,13 @@ func (vm *VM) run(stopAt int) Value {
 			fr = &vm.frames[len(vm.frames)-1]
 		case OpMut:
 			vm.mutate(fr, in)
+		case OpRetCheck:
+			if rc := &fr.proto.RetCheck; !rc.skip && (!vm.Release || rc.scalar) {
+				if r := vm.stack[vm.sp-1]; !matchesCheck(r, *rc) {
+					panic(rtErr("E-RT-TYPE", "%s should return %s, got %s", fr.proto.Name, checkName(*rc), Show(r)))
+				}
+			}
+			fallthrough
 		case OpRet:
 			r := vm.popv()
 			done := len(vm.frames) - 1
@@ -499,6 +533,18 @@ func (vm *VM) run(stopAt int) Value {
 			}
 		case OpFieldStore:
 			vm.stack[fr.base+int(in.C)] = share(vm.stack[fr.base+int(in.A)].field(int(in.B)))
+		case OpSwitchTag:
+			sw := &fr.proto.Switches[in.B]
+			fr.ip = int(sw.def)
+			if t := vm.stack[fr.base+int(in.A)].tag() - sw.lo; t >= 0 && t < len(sw.pcs) && sw.pcs[t] >= 0 {
+				fr.ip = int(sw.pcs[t])
+			}
+		case OpListCap:
+			vm.push(NewList(make([]Value, 0, vm.stack[fr.base+int(in.A)].N)))
+		case OpAppend:
+			vm.sp--
+			l := vm.stack[fr.base+int(in.A)].L()
+			l.items = append(l.items, vm.stack[vm.sp])
 		case OpTextPat:
 			base := fr.base
 			ok := fr.proto.TextPats[in.C].match(vm.stack[base+int(in.B)].S(), func(slot int32, s string) {
@@ -781,7 +827,7 @@ func (vm *VM) run(stopAt int) Value {
 			}
 		case OpConcatT:
 			vm.sp--
-			vm.stack[vm.sp-1] = Text(vm.stack[vm.sp-1].S() + vm.stack[vm.sp].S())
+			vm.stack[vm.sp-1] = concatText(vm.stack[vm.sp-1], vm.stack[vm.sp])
 		case OpIndexL:
 			vm.sp--
 			vm.stack[vm.sp-1] = share(listAt(vm.stack[vm.sp-1].L(), vm.stack[vm.sp].N))
@@ -853,7 +899,7 @@ func uniqueChild(c Value, idx Value) Value {
 		return l.items[i]
 	case KMap:
 		m := c.M()
-		i, ok := m.idx[keyOf(idx)]
+		i, ok := m.idx.get(idx)
 		if !ok {
 			panic(rtErr("E-RT-KEY", "key %s is not in the map", Show(idx)))
 		}
@@ -1118,7 +1164,7 @@ func mulChecked(x, y int64) int64 {
 
 func concat(a, b Value) Value {
 	if a.K() == KText && b.K() == KText {
-		return Text(a.S() + b.S())
+		return concatText(a, b)
 	}
 	if a.K() == KList && b.K() == KList {
 		items := make([]Value, 0, len(a.L().items)+len(b.L().items))

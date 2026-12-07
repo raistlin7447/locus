@@ -2,6 +2,7 @@ package lang
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -120,6 +121,45 @@ func Text(s string) Value {
 	return Value{p: unsafe.Pointer(&textObj{hdr{kind: KText}, s}), N: int64(utf8.RuneCountInString(s))}
 }
 
+// smallText is a textObj with room for its bytes, so a short text is one allocation instead of two
+// (the string's bytes and the object). Its s points into buf.
+type smallText struct {
+	textObj
+	buf [24]byte
+}
+
+// intText is n in base b as Text, built in place.
+func intText(n int64, b int) Value {
+	if n >= 0 && n < int64(min(b, 10)) {
+		return asciiText['0'+n]
+	}
+	o := &smallText{textObj: textObj{hdr: hdr{kind: KText}}}
+	d := strconv.AppendInt(o.buf[:0], n, b)
+	if len(d) > len(o.buf) { // base 2 of a large number: AppendInt moved to a new array
+		return Value{p: unsafe.Pointer(&textObj{hdr{kind: KText}, string(d)}), N: int64(len(d))}
+	}
+	o.s = unsafe.String(&o.buf[0], len(d))
+	return Value{p: unsafe.Pointer(o), N: int64(len(d))}
+}
+
+// concatText is a ++ b for two Texts; code-point counts add, so nothing is rescanned.
+func concatText(a, b Value) Value {
+	x, y := a.S(), b.S()
+	n := len(x) + len(y)
+	switch {
+	case len(y) == 0:
+		return a
+	case len(x) == 0:
+		return b
+	case n > len(smallText{}.buf):
+		return Value{p: unsafe.Pointer(&textObj{hdr{kind: KText}, x + y}), N: a.N + b.N}
+	}
+	o := &smallText{textObj: textObj{hdr: hdr{kind: KText}}}
+	copy(o.buf[copy(o.buf[:], x):], y)
+	o.s = unsafe.String(&o.buf[0], n)
+	return Value{p: unsafe.Pointer(o), N: a.N + b.N}
+}
+
 // runeText is the one-character text r.
 func runeText(r rune) Value {
 	if r < utf8.RuneSelf {
@@ -161,13 +201,55 @@ type MapObj struct {
 	hdr
 	keys []Value
 	vals []Value
-	idx  map[hkey]int
+	idx  keyIndex
 }
 
 type SetObj struct {
 	hdr
 	items []Value
-	idx   map[hkey]int
+	idx   keyIndex
+}
+
+// keyIndex maps a key to its position in a Map's or Set's slice. Int keys, the common case, live in a
+// map[int64]int, which hashes a word instead of hkey's string-bearing struct.
+type keyIndex struct {
+	ints  map[int64]int
+	other map[hkey]int
+}
+
+func (x *keyIndex) get(v Value) (int, bool) {
+	if v.IsInt() {
+		i, ok := x.ints[v.N]
+		return i, ok
+	}
+	i, ok := x.other[keyOf(v)]
+	return i, ok
+}
+
+func (x *keyIndex) put(v Value, i int) {
+	if v.IsInt() {
+		if x.ints == nil {
+			x.ints = map[int64]int{}
+		}
+		x.ints[v.N] = i
+		return
+	}
+	if x.other == nil {
+		x.other = map[hkey]int{}
+	}
+	x.other[keyOf(v)] = i
+}
+
+func (x *keyIndex) del(v Value) {
+	if v.IsInt() {
+		delete(x.ints, v.N)
+		return
+	}
+	delete(x.other, keyOf(v))
+}
+
+func (x *keyIndex) clone() keyIndex {
+	return keyIndex{ints: maps.Clone(x.ints), other: maps.Clone(x.other)}
 }
 
 type HeapObj struct {
@@ -216,8 +298,8 @@ func listVal(o *ListObj) Value    { o.kind = KList; return Value{p: unsafe.Point
 func mapVal(o *MapObj) Value      { return Value{p: unsafe.Pointer(o)} }
 func setVal(o *SetObj) Value      { return Value{p: unsafe.Pointer(o)} }
 func heapVal(o *HeapObj) Value    { return Value{p: unsafe.Pointer(o)} }
-func NewMap() *MapObj             { return &MapObj{hdr: hdr{kind: KMap}, idx: map[hkey]int{}} }
-func NewSet() *SetObj             { return &SetObj{hdr: hdr{kind: KSet}, idx: map[hkey]int{}} }
+func NewMap() *MapObj             { return &MapObj{hdr: hdr{kind: KMap}} }
+func NewSet() *SetObj             { return &SetObj{hdr: hdr{kind: KSet}} }
 func newHeap() *HeapObj           { return &HeapObj{hdr: hdr{kind: KHeap}} }
 func rangeVal(lo, hi int64) Value {
 	return Value{p: unsafe.Pointer(&RangeObj{hdr{kind: KRange}, lo, hi})}
@@ -332,20 +414,14 @@ func cloneShallow(v Value) Value {
 	case KMap:
 		o := v.M()
 		m := &MapObj{hdr: hdr{kind: KMap}, keys: append([]Value(nil), o.keys...), vals: make([]Value, len(o.vals)),
-			idx: make(map[hkey]int, len(o.idx))}
+			idx: o.idx.clone()}
 		for i, x := range o.vals {
 			m.vals[i] = share(x)
-		}
-		for k, i := range o.idx {
-			m.idx[k] = i
 		}
 		return mapVal(m)
 	case KSet:
 		o := v.St()
-		s := &SetObj{hdr: hdr{kind: KSet}, items: append([]Value(nil), o.items...), idx: make(map[hkey]int, len(o.idx))}
-		for k, i := range o.idx {
-			s.idx[k] = i
-		}
+		s := &SetObj{hdr: hdr{kind: KSet}, items: append([]Value(nil), o.items...), idx: o.idx.clone()}
 		return setVal(s)
 	case KHeap:
 		o := v.H()
@@ -457,64 +533,60 @@ func encode(sb *strings.Builder, v Value) {
 // ---- map / set operations ----
 
 func (m *MapObj) get(k Value) (Value, bool) {
-	if i, ok := m.idx[keyOf(k)]; ok {
+	if i, ok := m.idx.get(k); ok {
 		return m.vals[i], true
 	}
 	return Value{}, false
 }
 
 func (m *MapObj) set(k, v Value) {
-	hk := keyOf(k)
-	if i, ok := m.idx[hk]; ok {
+	if i, ok := m.idx.get(k); ok {
 		m.vals[i] = v
 		return
 	}
-	m.idx[hk] = len(m.keys)
+	m.idx.put(k, len(m.keys))
 	m.keys = append(m.keys, share(k))
 	m.vals = append(m.vals, v)
 }
 
 func (m *MapObj) remove(k Value) bool {
-	hk := keyOf(k)
-	i, ok := m.idx[hk]
+	i, ok := m.idx.get(k)
 	if !ok {
 		return false
 	}
 	last := len(m.keys) - 1
 	if i != last {
 		m.keys[i], m.vals[i] = m.keys[last], m.vals[last]
-		m.idx[keyOf(m.keys[i])] = i
+		m.idx.put(m.keys[i], i)
 	}
 	m.keys, m.vals = m.keys[:last], m.vals[:last]
-	delete(m.idx, hk)
+	m.idx.del(k)
 	return true
 }
 
-func (s *SetObj) has(v Value) bool { _, ok := s.idx[keyOf(v)]; return ok }
+func (s *SetObj) has(v Value) bool { _, ok := s.idx.get(v); return ok }
 
 func (s *SetObj) add(v Value) bool {
-	hk := keyOf(v)
-	if _, ok := s.idx[hk]; ok {
+	if _, ok := s.idx.get(v); ok {
 		return false
 	}
-	s.idx[hk] = len(s.items)
+	s.idx.put(v, len(s.items))
 	s.items = append(s.items, share(v))
 	return true
 }
 
 func (s *SetObj) remove(v Value) bool {
-	hk := keyOf(v)
-	i, ok := s.idx[hk]
+	i, ok := s.idx.get(v)
 	if !ok {
 		return false
 	}
 	last := len(s.items) - 1
 	if i != last {
 		s.items[i] = s.items[last]
-		s.idx[keyOf(s.items[i])] = i
+		s.idx.put(s.items[i], i)
 	}
 	s.items = s.items[:last]
-	delete(s.idx, hk)
+	s.idx.del(v)
 	return true
 }
 
