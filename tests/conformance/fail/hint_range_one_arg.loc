@@ -1,0 +1,10 @@
+// expect: E-ARITY
+// fix: `0..n`
+def total(n: Int) -> Int
+body
+  var t = 0
+  for i in range(n) do
+    t += i
+  end for
+  t
+end total

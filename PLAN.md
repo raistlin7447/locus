@@ -13,6 +13,9 @@
   included; builtin overloads; `E-TYPE-MISMATCH`/`-OPERAND`/`-FIELD`/`-ARGS`; typed instructions for
   Int, Float, Text and list indexing that trust only proved types, checked by a `locusverify` build.
   See DESIGN.md "Static type checker".
+- Fixes for other languages' habits and `LOCUS_LOG` (2026-12-07): diagnostics give the Locus spelling
+  for `len`, `append`, `&&`, `x => x`, `f"..."` and similar; the AoC repo logs every mistake made
+  while writing a day and summarizes them in `DRAFTS.md`.
 
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
@@ -23,6 +26,9 @@
   - Dropping the runtime parameter and field kind checks in `--release`: the checker proves them, but
     they cost one pointer comparison and still guard `locus run` and checker bugs.
 - Text interpolation, if puzzles make `++ str(x)` painful.
+- Review `DRAFTS.md` after each day: a code that recurs means a missing hint or a language trap.
+- Structural queries and edits (the spec's STORE and TOOL-3/4: `locus query callers|deps`, `locus view`,
+  a checked `rename`), so tools answer "who calls this?" from resolved names rather than text search.
 - Possible: a Rust implementation in `impl/rust/`, compared on the conformance suite.
 
 ## Friction log

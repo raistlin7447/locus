@@ -860,7 +860,7 @@ func uniqueChild(c Value, idx Value) Value {
 // listAt is l[i] for a known List and Int, as typed INDEX instructions read it.
 func listAt(l *ListObj, i int64) Value {
 	if i < 0 || i >= int64(len(l.items)) {
-		panic(rtErr("E-RT-INDEX", "index %d is out of range for a list of length %d", i, len(l.items)))
+		panic(indexError(i, len(l.items)))
 	}
 	return l.items[i]
 }
@@ -923,7 +923,7 @@ func listIndex(l *ListObj, idx Value) int {
 	}
 	i := idx.N
 	if i < 0 || i >= int64(len(l.items)) {
-		panic(rtErr("E-RT-INDEX", "index %d is out of range for a list of length %d", i, len(l.items)))
+		panic(indexError(i, len(l.items)))
 	}
 	return int(i)
 }

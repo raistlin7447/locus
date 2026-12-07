@@ -119,6 +119,20 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   the input.
 - **Single-file programs.** `namespace` is parsed; `use`, the content-addressed store, Git drivers, SMT
   and property testing (STORE, VC, VER-2..6) are out of scope until the language needs them.
+- **Diagnostics answer another language's habits.** Whoever writes Locus has written far more Python,
+  JavaScript, Rust and Go, so a first draft says `len(xs)`, `xs.append(x)`, `a && b`, `x => x * 2`,
+  `f"{n}"` or `end`. The nearest name by edit distance was often wrong (`len` suggested `get`, `null`
+  suggested `all`), and a parse error named only the token. Diagnostics now carry the Locus spelling
+  as their `fix` (`hints.go`): a table of foreign names, hints for foreign operators and block syntax,
+  `xs.length` naming the call, and `E-LEX-TEXT-PREFIX` for prefixed text literals. The language did
+  not change to accept those spellings: one way to write each thing keeps the spec small and the code
+  uniform, and a precise fix costs one round trip. Conformance checks the fixes with `// fix:` lines.
+- **`LOCUS_LOG` records what goes wrong while a program is written.** Whether Locus makes an LLM
+  faster and more accurate than a popular language is the question the project exists to answer, and
+  the friction log only records what felt awkward. With `LOCUS_LOG` set, every diagnostic, failing test
+  and runtime error is appended to a file; the AoC repo counts them per day (`DRAFTS.md`). It is opt-in
+  and an environment variable, so conformance runs and other users log nothing, and it never records
+  answers or input.
 
 ## Value semantics implementation
 

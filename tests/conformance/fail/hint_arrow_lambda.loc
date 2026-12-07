@@ -1,0 +1,6 @@
+// expect: E-PARSE-EXPECTED
+// fix: a lambda is `fn(x) => ...`
+def doubled(xs: List[Int]) -> List[Int]
+body
+  xs.map(x => x * 2)
+end doubled

@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
 
 	"locus/internal/lang"
 )
@@ -54,6 +55,9 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if cmd == "run" || cmd == "test" || cmd == "check" {
+		openLog(cmd)
 	}
 	var code int
 	switch cmd {
@@ -103,7 +107,41 @@ func main() {
 		fmt.Fprintln(os.Stderr, usage)
 		code = 2
 	}
+	logEvent(map[string]any{"kind": "invocation", "files": args, "release": o.release, "exit": code})
 	os.Exit(code)
+}
+
+// eventLog is the file named by LOCUS_LOG (spec/CLI.md). Each run, test or check appends its
+// diagnostics, failing tests and runtime errors, then one "invocation" line with the exit code, so the
+// mistakes made while writing a program can be counted afterwards.
+var (
+	eventLog *os.File
+	logCmd   string
+)
+
+func openLog(cmd string) {
+	path := os.Getenv("LOCUS_LOG")
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "LOCUS_LOG: %v\n", err)
+		return
+	}
+	eventLog, logCmd = f, cmd
+}
+
+func logEvent(m map[string]any) {
+	if eventLog == nil {
+		return
+	}
+	line := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "cmd": logCmd}
+	for k, v := range m {
+		line[k] = v
+	}
+	b, _ := json.Marshal(line)
+	eventLog.Write(append(b, '\n'))
 }
 
 func parseArgs(raw []string) (opts, []string, error) {
@@ -143,8 +181,10 @@ func emit(m map[string]any) {
 func load(file string, o opts) (*lang.Program, bool) {
 	src, err := os.ReadFile(file)
 	if err != nil {
+		m := map[string]any{"kind": "diagnostic", "code": "E-IO", "file": file, "message": err.Error()}
+		logEvent(m)
 		if o.json {
-			emit(map[string]any{"kind": "diagnostic", "code": "E-IO", "file": file, "message": err.Error()})
+			emit(m)
 		} else {
 			fmt.Fprintln(os.Stderr, err)
 		}
@@ -165,6 +205,11 @@ func load(file string, o opts) (*lang.Program, bool) {
 
 func report(diags []*lang.Diag, o opts) {
 	for _, d := range diags {
+		if eventLog != nil {
+			var m map[string]any
+			json.Unmarshal([]byte(d.JSON()), &m)
+			logEvent(m)
+		}
 		if o.json {
 			fmt.Println(d.JSON())
 		} else {
@@ -199,8 +244,10 @@ func runFile(file, input string, o opts) int {
 	vm := newVM(prog, o)
 	if _, ok := prog.Defs["main"]; ok {
 		if _, err := vm.CallName("main"); err != nil {
+			m := runtimeJSON(map[string]any{"kind": "error", "file": file, "def": "main"}, err)
+			logEvent(m)
 			if o.json {
-				emit(runtimeJSON(map[string]any{"kind": "error", "file": file, "def": "main"}, err))
+				emit(m)
 			} else {
 				fmt.Fprintln(os.Stderr, err)
 			}
@@ -230,8 +277,10 @@ func runFile(file, input string, o opts) int {
 		v, err := vm.CallName(name, lang.Text(string(data)))
 		ms := elapsedMs(start)
 		if err != nil {
+			m := runtimeJSON(map[string]any{"kind": "error", "file": file, "def": name}, err)
+			logEvent(m)
 			if o.json {
-				emit(runtimeJSON(map[string]any{"kind": "error", "file": file, "def": name}, err))
+				emit(m)
 			} else {
 				fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 			}
@@ -266,20 +315,23 @@ func testFile(file string, o opts) int {
 		if !pass || err != nil {
 			failed++
 		}
-		if o.json {
-			m := map[string]any{"kind": "test", "file": file, "test": t.Name, "ms": ms}
-			switch {
-			case err != nil:
-				m["status"] = "error"
-				runtimeJSON(m, err)
-			case !pass:
-				m["status"] = "fail"
-				if note != "" {
-					m["detail"] = note
-				}
-			default:
-				m["status"] = "pass"
+		m := map[string]any{"kind": "test", "file": file, "test": t.Name, "ms": ms}
+		switch {
+		case err != nil:
+			m["status"] = "error"
+			runtimeJSON(m, err)
+		case !pass:
+			m["status"] = "fail"
+			if note != "" {
+				m["detail"] = note
 			}
+		default:
+			m["status"] = "pass"
+		}
+		if m["status"] != "pass" {
+			logEvent(m)
+		}
+		if o.json {
 			emit(m)
 			continue
 		}
@@ -295,8 +347,10 @@ func testFile(file string, o opts) int {
 			fmt.Printf("ok   %s (%.3f ms)\n", t.Name, ms)
 		}
 	}
+	summary := map[string]any{"kind": "summary", "file": file, "passed": len(prog.Tests) - failed, "failed": failed}
+	logEvent(summary)
 	if o.json {
-		emit(map[string]any{"kind": "summary", "file": file, "passed": len(prog.Tests) - failed, "failed": failed})
+		emit(summary)
 	} else {
 		fmt.Printf("%s: %d passed, %d failed\n", file, len(prog.Tests)-failed, failed)
 	}

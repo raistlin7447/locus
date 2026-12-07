@@ -1,0 +1,6 @@
+// expect: E-LEX-TEXT-PREFIX
+// fix: there is no interpolation
+def label(n: Int) -> Text
+body
+  f"n = {n}"
+end label

@@ -1,0 +1,120 @@
+package lang
+
+import "fmt"
+
+// Hints for code written with another language's habits. Locus is new to whoever writes it, so the
+// first draft often spells things the way Python, JavaScript, Rust or Go would. Each entry gives the
+// Locus spelling as a diagnostic's fix, instead of the nearest name by edit distance.
+
+// foreignNames maps a function or value name from another language to what Locus calls it.
+var foreignNames = map[string]string{
+	"len":            "use `length(x)` or `x.length()`",
+	"size":           "use `length(x)` or `x.length()`",
+	"append":         "use `push(xs, x)` (on a var) to add one element, or `xs ++ ys` to join lists",
+	"push_back":      "use `push(xs, x)` (on a var)",
+	"insert":         "use `add(s, x)` for a set, `m[k] = v` for a map, or `push(xs, x)` for a list",
+	"has":            "use `contains(c, x)`",
+	"has_key":        "use `contains(m, k)`",
+	"contains_key":   "use `contains(m, k)`",
+	"includes":       "use `contains(c, x)`",
+	"items":          "use `entries(m)`, or loop with `for k, v in m do ... end for`",
+	"sorted":         "use `sort(xs)` (or `sort_desc`, `sort_by`)",
+	"reversed":       "use `reverse(xs)`",
+	"reduce":         "use `fold(xs, init, fn(acc, x) => ...)`",
+	"foldl":          "use `fold(xs, init, fn(acc, x) => ...)`",
+	"head":           "use `first(xs)`",
+	"tail":           "use `drop(xs, 1)`",
+	"nth":            "use `xs[i]`, or `get(xs, i)` for an Option",
+	"concat":         "join with `++`",
+	"strip":          "use `trim(t)`",
+	"splitlines":     "use `lines(t)`",
+	"split_lines":    "use `lines(t)`",
+	"startswith":     "use `starts_with(t, p)`",
+	"endswith":       "use `ends_with(t, s)`",
+	"isdigit":        "use `is_digit(t)`",
+	"to_lowercase":   "use `lower(t)`",
+	"to_uppercase":   "use `upper(t)`",
+	"int":            "use `to_int(t)` for text (`parse_int` for an Option), or `floor`/`round`/`trunc` for a Float",
+	"float":          "use `to_float(x)`",
+	"string":         "use `str(x)`",
+	"to_string":      "use `str(x)`",
+	"atoi":           "use `to_int(t)`, or `parse_int(t)` for an Option",
+	"println":        "use `print(x)` in a def that declares `effects [console]`",
+	"null":           "there is no null: use an Option, `None` or `Some(x)`",
+	"nil":            "there is no null: use an Option, `None` or `Some(x)`",
+	"undefined":      "there is no null: use an Option, `None` or `Some(x)`",
+	"True":           "write `true`",
+	"False":          "write `false`",
+	"lambda":         "a lambda is `fn(x) => ...`; for one parameter `_` also works: `xs.map(_ * 2)`",
+	"self":           "there are no methods: `a.f(b)` means `f(a, b)`, so write the receiver as a parameter",
+	"this":           "there are no methods: `a.f(b)` means `f(a, b)`, so write the receiver as a parameter",
+	"mut":            "declare a mutable local with `var x = ...`",
+	"elsif":          "write `elif`",
+	"elseif":         "write `elif`",
+	"unwrap_or_else": "use `unwrap_or(o, default)`",
+}
+
+// foreignHint returns the fix for a name another language uses, or "".
+func foreignHint(name string) string {
+	return foreignNames[name]
+}
+
+// fieldHint is the fix for `x.name` without a call, when name is a function: `xs.length`.
+func fieldHint(name string) string {
+	if _, ok := builtinIndex[name]; ok {
+		return fmt.Sprintf("`%s` is a function: write `x.%s()`", name, name)
+	}
+	if h := foreignHint(name); h != "" {
+		return h
+	}
+	return ""
+}
+
+// tokenHint is the fix for a parse error at t, when t is another language's syntax.
+func tokenHint(prev, t Token) string {
+	if prev.Kind == TIdent && prev.Text == "lambda" {
+		return foreignNames["lambda"]
+	}
+	if t.Kind != TPunct {
+		return ""
+	}
+	switch t.Text {
+	case "=>":
+		return "a lambda is `fn(x) => ...`; for one parameter `_` also works: `xs.map(_ * 2)`"
+	case "|":
+		return "write `or` for logical or; a lambda is `fn(x) => ...`"
+	case "{", "}":
+		return "blocks use keywords: `if c then ... end if`, `for x in xs do ... end for`, `def ... body ... end f`"
+	case ":":
+		return "blocks use keywords, not `:`: `if c then ... end if`, `for x in xs do ... end for`"
+	}
+	return ""
+}
+
+// charHint is the fix for a character that Locus does not use at all.
+func charHint(src string) string {
+	switch {
+	case len(src) >= 2 && src[:2] == "&&", src[0] == '&':
+		return "write `and`"
+	case src[0] == '!':
+		return "write `not`"
+	case src[0] == '\'':
+		return "text literals use double quotes: \"a\""
+	case src[0] == ';':
+		return "statements need no separator; put each on its own line"
+	case src[0] == '#':
+		return "comments start with `//`"
+	case src[0] == '`':
+		return "text literals use double quotes; `\"\"\"` for multi-line text"
+	}
+	return ""
+}
+
+// indexError is E-RT-INDEX for a list index outside [0, n).
+func indexError(i int64, n int) *RuntimeError {
+	if i < 0 {
+		return rtErr("E-RT-INDEX", "index %d is out of range for a list of length %d (a negative index does not "+
+			"count from the end: use last(xs) or xs[length(xs) - 1])", i, n)
+	}
+	return rtErr("E-RT-INDEX", "index %d is out of range for a list of length %d", i, n)
+}

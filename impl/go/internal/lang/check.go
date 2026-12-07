@@ -500,7 +500,7 @@ func (k *checker) branch(b *Block, want bool, r *Ty) {
 func (k *checker) field(pos Pos, t *Ty, name string, r *Ty) {
 	ft, consistent := k.c.fieldOf(t, name)
 	if ft == nil {
-		k.err(pos, "E-TYPE-FIELD", "", "%s has no field `%s`", t, name)
+		k.err(pos, "E-TYPE-FIELD", fieldHint(name), "%s has no field `%s`", t, name)
 		return
 	}
 	if !consistent {

@@ -1,0 +1,6 @@
+// expect: E-LEX-CHAR
+// fix: write `not`
+def flip(a: Bool) -> Bool
+body
+  !a
+end flip

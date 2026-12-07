@@ -1,0 +1,6 @@
+// expect: E-LEX-CHAR
+// fix: write `and`
+def both(a: Bool, b: Bool) -> Bool
+body
+  a && b
+end both

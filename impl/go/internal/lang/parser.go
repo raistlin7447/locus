@@ -39,7 +39,15 @@ func (p *parser) peek() Token { return p.toks[min(p.i+1, len(p.toks)-1)] }
 func (p *parser) next() Token { t := p.toks[p.i]; p.i++; return t }
 
 func (p *parser) fail(pos Pos, code, format string, args ...any) {
-	panic(parseErr{&Diag{Code: code, File: p.file, Pos: pos, Msg: fmt.Sprintf(format, args...)}})
+	fix := ""
+	if t := p.cur(); t.Pos == pos {
+		prev := Token{}
+		if p.i > 0 {
+			prev = p.toks[p.i-1]
+		}
+		fix = tokenHint(prev, t)
+	}
+	panic(parseErr{&Diag{Code: code, File: p.file, Pos: pos, Msg: fmt.Sprintf(format, args...), Fix: fix}})
 }
 
 func (p *parser) is(kind TokKind, text string) bool {
@@ -93,15 +101,17 @@ func (p *parser) ident() Token {
 // closeBlock consumes `end <label>`, reporting which construct was left open.
 func (p *parser) closeBlock(label string, opened Pos) {
 	t := p.cur()
+	fix := "every block closes with `end` and its label: write `end " + label + "`"
 	if !p.isKw("end") {
-		p.fail(t.Pos, "E-PARSE-TERMINATOR", "expected `end %s` to close the block opened at %s, found %s",
-			label, opened, describe(t))
+		panic(parseErr{&Diag{Code: "E-PARSE-TERMINATOR", File: p.file, Pos: t.Pos, Fix: fix,
+			Msg: fmt.Sprintf("expected `end %s` to close the block opened at %s, found %s", label, opened, describe(t))}})
 	}
 	p.next()
 	lt := p.cur()
 	if lt.Text != label || (lt.Kind != TIdent && lt.Kind != TKeyword) {
-		p.fail(lt.Pos, "E-PARSE-TERMINATOR", "expected `end %s` to close the block opened at %s, found `end %s`",
-			label, opened, lt.Text)
+		panic(parseErr{&Diag{Code: "E-PARSE-TERMINATOR", File: p.file, Pos: lt.Pos, Fix: fix,
+			Msg: fmt.Sprintf("expected `end %s` to close the block opened at %s, found `end %s`", label, opened,
+				lt.Text)}})
 	}
 	p.next()
 }

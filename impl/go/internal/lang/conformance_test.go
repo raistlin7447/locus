@@ -24,6 +24,9 @@ var flagsRe = regexp.MustCompile(`^// flags: (.*)`)
 // failFlagsRe matches a fail file's optional `// flags: ...` second line.
 var failFlagsRe = regexp.MustCompile(`^// expect: \S+\r?\n// flags: (.*)`)
 
+// fixRe matches a fail file's `// fix: text` header lines: text that some diagnostic's fix must contain.
+var fixRe = regexp.MustCompile(`(?m)^// fix: (.*?)\r?$`)
+
 func compileFile(t *testing.T, path string) (*Program, []*Diag) {
 	t.Helper()
 	src, err := os.ReadFile(path)
@@ -89,12 +92,20 @@ func TestConformanceFail(t *testing.T) {
 			}
 			want := m[1]
 			prog, diags := compileFile(t, f)
-			var got []string
+			var got, fixes []string
+			found := false
 			for _, d := range diags {
 				got = append(got, d.Code)
-				if d.Code == want {
-					return
+				fixes = append(fixes, d.Fix)
+				found = found || d.Code == want
+			}
+			if found {
+				for _, fm := range fixRe.FindAllStringSubmatch(string(src), -1) {
+					if !strings.Contains(strings.Join(fixes, "\n"), fm[1]) {
+						t.Errorf("no fix contains %q; fixes: %q", fm[1], fixes)
+					}
 				}
+				return
 			}
 			if prog != nil && len(diags) == 0 {
 				vm := quietVM(prog)

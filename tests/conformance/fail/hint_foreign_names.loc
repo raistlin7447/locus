@@ -1,0 +1,19 @@
+// expect: E-NAME-UNDEFINED
+// fix: use `length(x)` or `x.length()`
+// fix: use `push(xs, x)`
+// fix: there is no null
+// fix: write `true`
+// fix: use `sort(xs)`
+// Names from other languages get the Locus spelling as the fix, not the nearest name.
+def tidy(xs: List[Int]) -> List[Int]
+body
+  var ys = sorted(xs)
+  ys.append(1)
+  ys.push(len(xs))
+  ys
+end tidy
+
+def check(n: Int) -> Bool
+body
+  n == null or True
+end check

@@ -1039,8 +1039,8 @@ func (fs *funcState) undefined(pos Pos, name string) {
 			best, bd = cnd, d
 		}
 	}
-	fix := ""
-	if best != "" {
+	fix := foreignHint(name)
+	if fix == "" && best != "" {
 		fix = "did you mean `" + best + "`?"
 	}
 	fs.c.errAt(pos, fs.owner, "E-NAME-UNDEFINED", fix, "`%s` is not defined", name)
@@ -1175,7 +1175,11 @@ func (fs *funcState) call(e *Call) {
 			if b.Max != b.Min {
 				want = fmt.Sprintf("%d to %d", b.Min, b.Max)
 			}
-			fs.c.errAt(e.Pos, fs.owner, "E-ARITY", "", "`%s` takes %s arguments, got %d", name, want, len(e.Args))
+			fix := ""
+			if name == "range" && len(e.Args) == 1 {
+				fix = "for 0 up to n write `0..n` (or `range(0, n)` for a List)"
+			}
+			fs.c.errAt(e.Pos, fs.owner, "E-ARITY", fix, "`%s` takes %s arguments, got %d", name, want, len(e.Args))
 			return
 		}
 		if b.Effect != "" {
@@ -1207,7 +1211,8 @@ func (fs *funcState) call(e *Call) {
 		return
 	}
 	if e.Method {
-		fs.c.errAt(id.Pos, fs.owner, "E-NAME-UNDEFINED", "", "no function `%s` for method call `.%s(...)`", name, name)
+		fs.c.errAt(id.Pos, fs.owner, "E-NAME-UNDEFINED", foreignHint(name), "no function `%s` for method call `.%s(...)`",
+			name, name)
 		return
 	}
 	fs.undefined(id.Pos, name)

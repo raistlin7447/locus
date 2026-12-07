@@ -46,6 +46,9 @@ var keywords = map[string]bool{
 }
 
 // Longest punctuators first.
+// textPrefixes are other languages' text literal prefixes: f"..." (Python), r"..." (raw), b"..." (bytes).
+var textPrefixes = map[string]bool{"f": true, "r": true, "b": true, "fr": true, "rf": true, "br": true, "rb": true}
+
 var puncts = []string{
 	"++=", "..=", "...", "->", "=>", "++", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=",
 	"(", ")", "[", "]", "{", "}", ",", ":", ".", "+", "-", "*", "/", "%", "<", ">", "=", "?", "|",
@@ -95,6 +98,11 @@ func Lex(file, src string) ([]Token, *Diag) {
 				j++
 			}
 			word := src[i:j]
+			if j < len(src) && src[j] == '"' && textPrefixes[word] {
+				return nil, &Diag{Code: "E-LEX-TEXT-PREFIX", Pos: pos, File: file,
+					Msg: fmt.Sprintf("text literals take no prefix (`%s\"...\"`)", word),
+					Fix: "there is no interpolation or raw text: join with ++, as in \"n = \" ++ str(n)"}
+			}
 			tok.Text = word
 			if keywords[word] {
 				tok.Kind = TKeyword
@@ -198,7 +206,7 @@ func Lex(file, src string) ([]Token, *Diag) {
 			if matched == "" || matched == "..." {
 				r, _ := utf8.DecodeRuneInString(src[i:])
 				return nil, &Diag{Code: "E-LEX-CHAR", Pos: pos, File: file,
-					Msg: fmt.Sprintf("unexpected character %q", r)}
+					Msg: fmt.Sprintf("unexpected character %q", r), Fix: charHint(src[i:])}
 			}
 			tok.Kind, tok.Text = TPunct, matched
 			adv(len(matched))

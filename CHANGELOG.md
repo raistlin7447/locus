@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- Fixes for other languages' habits. A diagnostic for a name, operator or block that another language
+  would use now gives the Locus spelling as its `fix`: `len`/`size` (`length`), `append` (`push`),
+  `sorted`, `null`/`nil`, `True`, `lambda`, `range(n)` (`0..n`), `&&`/`||`/`!` (`and`/`or`/`not`),
+  `x => ...` (`fn(x) => ...`), `{` blocks, a bare `end`, and `xs.length` without a call. `f"..."` and
+  other prefixed text literals are `E-LEX-TEXT-PREFIX`. A negative list index's `E-RT-INDEX` says that
+  it does not count from the end. Conformance `fail/` files may require a fix with `// fix: text`
+  lines; ten new `fail/hint_*.loc` cases and `fail/text_prefix.loc` use them.
+- `LOCUS_LOG`: `run`, `test` and `check` append every diagnostic, failing test and runtime error, plus
+  one line per command, to the named file (spec/CLI.md), so first-draft mistakes can be counted.
 - Typed instructions for Float arithmetic and comparisons, Int comparisons used as values, Text
   `==`/`!=` and `++`, and indexing a List with an Int; record patterns and the last arm of an exhaustive
   `match` skip their tag test. Day 4 part 2: 34 ms to 28 ms; day 3 part 2: 94 ms to 84 ms. Behaviour is

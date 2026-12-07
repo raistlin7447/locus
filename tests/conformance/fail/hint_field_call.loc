@@ -1,0 +1,6 @@
+// expect: E-TYPE-FIELD
+// fix: `length` is a function: write `x.length()`
+def size_of(xs: List[Int]) -> Int
+body
+  xs.length
+end size_of

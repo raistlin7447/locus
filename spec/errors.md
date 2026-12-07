@@ -12,6 +12,7 @@ Codes marked † have a case in `tests/conformance/fail/`.
 | E-LEX-BAD-ESCAPE | Unknown `\` escape in a text literal |
 | E-LEX-UNTERMINATED-TEXT | Text literal not closed (`"` on one line, `"""` across lines) |
 | E-LEX-INT-RANGE | Integer literal does not fit in 64 bits |
+| E-LEX-TEXT-PREFIX † | A prefixed text literal such as `f"..."` or `r"..."`; there is no interpolation |
 | E-PARSE-TERMINATOR † | Missing or wrong `end <label>`; names the block and where it opened |
 | E-PARSE-EXPECTED, E-PARSE-EXPR, E-PARSE-PATTERN, E-PARSE-TOPLEVEL | Unexpected token |
 | E-PARSE-RETURN-TYPE † | `def` without `-> Type` |

@@ -1,0 +1,9 @@
+// expect: E-PARSE-EXPECTED
+// fix: blocks use keywords
+def sign_of(n: Int) -> Int
+body
+  if n < 0 {
+    -1
+  }
+  1
+end sign_of

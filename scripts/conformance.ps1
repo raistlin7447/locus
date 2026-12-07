@@ -5,9 +5,10 @@
 #
 # tests\conformance\pass\*.loc must pass `locus test`, run with the flags of an optional first line
 # `// flags: --release`. tests\conformance\fail\*.loc begin with `// expect: E-CODE`, optionally followed
-# by a `// flags: ...` line; that code must appear in `locus test --json` output (as a compile diagnostic
-# or a test's runtime error), with exit code 1. -Extra directories are searched recursively and
-# every .loc file there must pass `locus test`.
+# by a `// flags: ...` line and `// fix: text` lines; that code must appear in `locus test --json` output
+# (as a compile diagnostic or a test's runtime error), with exit code 1, and each `// fix:` text must be
+# part of some diagnostic's `fix`. -Extra directories are searched recursively and every .loc file there
+# must pass `locus test`.
 param(
     [string]$Locus = (Join-Path $PSScriptRoot '..\bin\go\locus.exe'),
     [string[]]$Extra = @()
@@ -51,19 +52,28 @@ foreach ($f in Get-ChildItem (Join-Path $suite 'pass') -Filter *.loc) {
 
 foreach ($f in Get-ChildItem (Join-Path $suite 'fail') -Filter *.loc) {
     $count++
-    $head = @(Get-Content $f.FullName -TotalCount 2)
-    if ($head[0] -notmatch '^// expect: (\S+)') {
+    $head = @(Get-Content $f.FullName -TotalCount 20 | Where-Object { $_ -match '^//' })
+    if ($head.Count -eq 0 -or $head[0] -notmatch '^// expect: (\S+)') {
         $failures.Add("$($f.Name): first line must be // expect: E-CODE")
         continue
     }
     $want = $Matches[1]
     $flags = @()
     if ($head.Count -gt 1 -and $head[1] -match '^// flags: (.*)') { $flags = -split $Matches[1] }
+    $fixes = @($head | Where-Object { $_ -match '^// fix: ' } | ForEach-Object { $_.Substring(8) })
     $out = & $Locus test --json @flags $f.FullName 2>$null
     $exit = $LASTEXITCODE
-    $codes = @(Get-JsonLines $out | Where-Object { $_.code } | ForEach-Object { $_.code })
+    $objs = @(Get-JsonLines $out)
+    $codes = @($objs | Where-Object { $_.code } | ForEach-Object { $_.code })
     if ($exit -ne 1 -or $codes -notcontains $want) {
         $failures.Add("$($f.Name): want $want with exit 1, got exit $exit and [$($codes -join ', ')]")
+        continue
+    }
+    $gotFixes = @($objs | Where-Object { $_.fix } | ForEach-Object { $_.fix })
+    foreach ($fx in $fixes) {
+        if (-not ($gotFixes | Where-Object { $_.Contains($fx) })) {
+            $failures.Add("$($f.Name): no fix contains '$fx'; fixes: [$($gotFixes -join ' | ')]")
+        }
     }
 }
 
