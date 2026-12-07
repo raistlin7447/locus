@@ -19,7 +19,7 @@ language; solutions live in the sibling repo `..\AoC2026` (see its CLAUDE.md for
 ## Build and test
 
 ```
-.\scripts\build.ps1                                   # go build + vet + gofmt check + go test
+.\scripts\build.ps1                                   # go build + vet + gofmt check + go test, also -tags locusverify
 .\scripts\conformance.ps1 -Extra ..\AoC2026\locus     # suite + every solved day's example tests
 ```
 
