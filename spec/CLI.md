@@ -21,8 +21,9 @@ Every Locus implementation (`impl/<name>/`) builds a `locus` binary with this in
 Flags may appear anywhere after the command: `--json`, `--release` (skip contracts, `trace`, and the
 runtime type checks other than those on `Int`, `Float`, `Bool` and `Text` parameters, results and
 fields, which the compiler relies on), `--part N`, `--dry-run` (`rename` only). An implementation may
-add profiling flags; the Go one has `--cpuprofile FILE` for `run` and `test`, and `--repeat N`, which
-makes `run` call each part N times and report the median time.
+add profiling flags; the Go one has `--cpuprofile FILE` and `--memprofile FILE` (allocations, with
+their totals on stderr) for `run` and `test`, and `--repeat N`, which makes `run` call each part N
+times and report the median time.
 
 ## Exit codes
 

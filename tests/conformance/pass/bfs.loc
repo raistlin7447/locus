@@ -35,3 +35,16 @@ test grid_distances
   let d = bfs(Point(1, 1), open_neighbors(grid, _))
   length(d) == 7 and d[Point(3, 2)] == 5 and not d.contains(Point(3, 1))
 end grid_distances
+
+// bfs(starts, next) with a List or Set of states starts from all of them at distance 0.
+test many_starts
+  let d = bfs([0, 10], fn(n) => [n - 1, n + 1].filter(fn(m) => m >= 0 and m <= 10))
+  d[5] == 5 and d[4] == 4 and d[6] == 4 and d.keys().take(2) == [0, 10] and d.keys().last() == 5
+    and bfs(set_of([3, 3]), fn(n) => [n + 1], 2) == map_of([pair(3, 0), pair(4, 1), pair(5, 2)])
+end many_starts
+
+// A state that is itself a List is still one start.
+test list_states
+  let d = bfs([0, 0], fn(p) => [[p[0] + 1, p[1]], [p[0], p[1] + 1]].filter(fn(q) => q[0] <= 1 and q[1] <= 1))
+  length(d) == 4 and d[[1, 1]] == 2
+end list_states

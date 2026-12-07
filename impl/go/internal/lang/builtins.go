@@ -848,31 +848,20 @@ func registerList() {
 		return NewList(out)
 	}).borrow()
 	// bfs maps every state reachable from a[0] to its distance in steps, in the order a breadth-first
-	// search reaches them; a third argument stops after that many steps. The map's keys after `lo` are
-	// the frontier, so no separate queue is kept.
+	// search reaches them; a third argument stops after that many steps.
 	def("bfs", 2, 3, func(vm *VM, a []Value) Value {
-		f := argFn("bfs", a[1])
-		limit := int64(-1)
-		if len(a) == 3 {
-			if limit = argInt("bfs", a[2]); limit < 0 {
-				panic(rtErr("E-RT-ARG", "bfs: the step limit is negative (%d)", limit))
-			}
-		}
 		m := NewMap()
 		m.set(a[0], Int(0))
-		for d, lo := int64(1), 0; lo < len(m.keys) && (limit < 0 || d <= limit); d++ {
-			hi := len(m.keys)
-			for i := lo; i < hi; i++ {
-				for _, y := range seq("bfs", vm.call1(f, share(m.keys[i]))) {
-					if _, seen := m.idx.getOrPut(y, len(m.keys)); !seen {
-						m.keys = append(m.keys, share(y))
-						m.vals = append(m.vals, Int(d))
-					}
-				}
-			}
-			lo = hi
+		return bfsFrom(vm, m, a)
+	})
+	// The compiler calls __bfs_many for `bfs(starts, next)`, when the first argument is a List or Set of
+	// states: every start is at distance 0.
+	def("__bfs_many", 2, 3, func(vm *VM, a []Value) Value {
+		m := NewMap()
+		for _, s := range seq("bfs", a[0]) {
+			m.set(s, Int(0))
 		}
-		return mapVal(m)
+		return bfsFrom(vm, m, a)
 	})
 	def("counts", 1, 1, func(vm *VM, a []Value) Value {
 		m := NewMap()
@@ -970,7 +959,14 @@ func registerList() {
 }
 
 func registerCollections() {
-	def("empty_map", 0, 0, func(vm *VM, a []Value) Value { return mapVal(NewMap()) })
+	def("empty_map", 0, 1, func(vm *VM, a []Value) Value {
+		m := NewMap()
+		if len(a) == 1 {
+			d := share(a[0])
+			m.dflt = &d
+		}
+		return mapVal(m)
+	})
 	def("empty_set", 0, 0, func(vm *VM, a []Value) Value { return setVal(NewSet()) })
 	def("empty_heap", 0, 0, func(vm *VM, a []Value) Value { return heapVal(newHeap()) })
 	def("set_of", 1, 1, func(vm *VM, a []Value) Value {
@@ -1197,4 +1193,30 @@ func registerMath() {
 	toInt("ceil", math.Ceil)
 	toInt("round", math.Round)
 	toInt("trunc", math.Trunc)
+}
+
+// bfsFrom runs a breadth-first search from the states already in m (at distance 0), calling a[1] for
+// each state's neighbours and stopping after a[2] steps if given. The map's keys after `lo` are the
+// frontier, so no separate queue is kept.
+func bfsFrom(vm *VM, m *MapObj, a []Value) Value {
+	f := argFn("bfs", a[1])
+	limit := int64(-1)
+	if len(a) == 3 {
+		if limit = argInt("bfs", a[2]); limit < 0 {
+			panic(rtErr("E-RT-ARG", "bfs: the step limit is negative (%d)", limit))
+		}
+	}
+	for d, lo := int64(1), 0; lo < len(m.keys) && (limit < 0 || d <= limit); d++ {
+		hi := len(m.keys)
+		for i := lo; i < hi; i++ {
+			for _, y := range seq("bfs", vm.call1(f, share(m.keys[i]))) {
+				if _, seen := m.idx.getOrPut(y, len(m.keys)); !seen {
+					m.keys = append(m.keys, share(y))
+					m.vals = append(m.vals, Int(d))
+				}
+			}
+		}
+		lo = hi
+	}
+	return mapVal(m)
 }

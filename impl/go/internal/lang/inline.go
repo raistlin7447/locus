@@ -44,15 +44,18 @@ func (fs *funcState) inlineLambda(e Expr) (string, *Lambda, bool) {
 // intermediate list is built.
 func (fs *funcState) inlineHO(e *Call, name string) bool {
 	sink, lam, ok := fs.inlineLambda(e)
-	if !ok {
+	var stages []stage
+	if ok {
+		stages = []stage{{sink, lam}}
+	} else if sink, ok = fs.reduceSink(e, name); !ok {
 		return false
 	}
-	stages := []stage{{sink, lam}}
 	src := e.Args[0]
 	// Fusing runs the stages element by element instead of one after another. That is invisible when
 	// their bodies have no effects and every element reaches the sink, so `any`, `all` and `find`, which
 	// stop early, take no stages (an unfused `map` would have hit a failure in a later element).
-	if fs.pure(lam.Body) && sink != "any" && sink != "all" && sink != "find" {
+	// `sum`, `product`, `min` and `max` have no lambda of their own: they are only inlined over stages.
+	if (lam == nil || fs.pure(lam.Body)) && sink != "any" && sink != "all" && sink != "find" {
 		for {
 			n, l, ok := fs.inlineLambda(src)
 			if !ok || (n != "map" && n != "filter") || !fs.pure(l.Body) {
@@ -68,7 +71,7 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 	collect := sink == "map" || sink == "filter"
 	if collect {
 		sink = "list"
-	} else {
+	} else if lam != nil {
 		stages = stages[:len(stages)-1] // the sink's lambda is its predicate
 	}
 	pos := e.Pos
@@ -130,10 +133,22 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 			fs.emit(pos, OpList, 0)
 		}
 		fs.emit(pos, OpStore, acc)
-	case "count":
+	case "count", "sum", "product":
 		acc = fs.newSlot()
-		fs.emit(pos, OpConst, fs.constIdx(Int(0)))
+		start := Int(0)
+		if sink == "product" {
+			start = Int(1)
+		} else if sink == "sum" && fs.typeOf(e) == tFloat {
+			start = Float(0)
+		}
+		fs.emit(pos, OpConst, fs.constIdx(start))
 		fs.emit(pos, OpStore, acc)
+	}
+	have := -1 // min and max: whether acc holds an element yet
+	if sink == "min" || sink == "max" {
+		acc, have = fs.newSlot(), fs.newSlot()
+		fs.emit(pos, OpFalse)
+		fs.emit(pos, OpStore, have)
 	}
 	// Each stage's parameter is its own local; the element enters as the first stage's (or the sink's).
 	x := fs.declare(firstLam.Params[0].Pos, firstLam.Params[0].Name, false)
@@ -173,7 +188,7 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		if k+1 < len(stages) {
 			to = stages[k+1].lam
 		} else if !collect {
-			to = lam
+			to = lam // nil for a reduction, which takes the value from the stack
 		}
 		if to == nil {
 			break
@@ -206,6 +221,45 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		fs.emit(pos, OpFalse)
 		found = append(found, fs.emit(pos, OpJmp, 0))
 		next = append(next, skip...)
+	case "sum", "product":
+		// acc + x: Int + and * commute, overflow included, and so does Float + (the builtin adds in order).
+		fs.emit(pos, OpLoad, acc)
+		if sink == "sum" {
+			fs.emit(pos, OpAdd)
+		} else {
+			fs.emit(pos, OpMul)
+		}
+		fs.emit(pos, OpStore, acc)
+	case "min", "max":
+		// The first element starts acc; later ones go through the builtin's two-argument form, which
+		// keeps the earlier of equal elements, as the one-argument form does.
+		x := fs.newSlot()
+		fs.emit(pos, OpStore, x)
+		fs.emit(pos, OpLoad, have)
+		first := fs.emit(pos, OpJmpF, 0)
+		if fs.typeOf(e) == tInt {
+			// Ints compare in one instruction: acc stays unless x is strictly better.
+			fs.emit(pos, OpLoad, x)
+			fs.emit(pos, OpLoad, acc)
+			op := OpJmpFGtI
+			if sink == "min" {
+				op = OpJmpFLtI
+			}
+			next = append(next, fs.emit(pos, op, 0))
+			fs.emit(pos, OpLoad, x)
+			fs.emit(pos, OpStore, acc)
+		} else {
+			fs.emit(pos, OpLoad, acc)
+			fs.emit(pos, OpLoad, x)
+			fs.emit(pos, OpCallBuiltin, builtinIndex[sink], 2)
+			fs.emit(pos, OpStore, acc)
+		}
+		next = append(next, fs.emit(pos, OpJmp, 0))
+		fs.patch(first)
+		fs.emit(pos, OpLoad, x)
+		fs.emit(pos, OpStore, acc)
+		fs.emit(pos, OpTrue)
+		fs.emit(pos, OpStore, have)
 	}
 	for _, j := range next {
 		fs.patch(j)
@@ -222,8 +276,17 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		fs.patch(exit)
 	}
 	switch sink {
-	case "list", "count":
+	case "list", "count", "sum", "product":
 		fs.emit(pos, OpLoadMove, acc)
+	case "min", "max":
+		// No element: the builtin on an empty List fails as `min(xs)` would.
+		fs.emit(pos, OpLoad, have)
+		empty := fs.emit(pos, OpJmpF, 0)
+		fs.emit(pos, OpLoadMove, acc)
+		found = append(found, fs.emit(pos, OpJmp, 0))
+		fs.patch(empty)
+		fs.emit(pos, OpList, 0)
+		fs.emit(pos, OpCallBuiltin, builtinIndex[sink], 1)
 	case "any":
 		fs.emit(pos, OpFalse)
 	case "all":
@@ -236,6 +299,25 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 	}
 	fs.pop()
 	return true
+}
+
+// reduceSink returns name when e is the builtin `sum`, `product`, `min` or `max` of one argument that
+// is an inlined `map` or `filter` with a pure lambda, so the reduction joins that loop and no List is
+// built: `xs.map(f).max()`.
+func (fs *funcState) reduceSink(e *Call, name string) (string, bool) {
+	switch name {
+	case "sum", "product", "min", "max":
+	default:
+		return "", false
+	}
+	if !fs.callsBuiltin(e, name, 1) {
+		return "", false
+	}
+	n, l, ok := fs.inlineLambda(e.Args[0])
+	if !ok || (n != "map" && n != "filter") || !fs.pure(l.Body) {
+		return "", false
+	}
+	return name, true
 }
 
 // enumerateArg returns xs when e is the builtin `enumerate(xs)` over a List or `chars(t)`, which a

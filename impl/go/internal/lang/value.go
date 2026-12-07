@@ -203,6 +203,7 @@ type MapObj struct {
 	keys []Value
 	vals []Value
 	idx  keyIndex
+	dflt *Value // empty_map(d)'s d (shared): what m[k] reads, and m[k].push(x) or m[k] += 1 starts from, for a missing k
 }
 
 type SetObj struct {
@@ -522,7 +523,7 @@ func cloneShallow(v Value) Value {
 	case KMap:
 		o := v.M()
 		m := &MapObj{hdr: hdr{kind: KMap}, keys: append([]Value(nil), o.keys...), vals: make([]Value, len(o.vals)),
-			idx: o.idx.clone()}
+			idx: o.idx.clone(), dflt: o.dflt}
 		for i, x := range o.vals {
 			m.vals[i] = share(x)
 		}

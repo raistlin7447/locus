@@ -783,7 +783,47 @@ func (k *checker) customBuiltin(pos Pos, name string, args []*Ty, r *Ty) {
 		unify(r, con("List", k.elemOf(pos, k.elemOf(pos, args[0], what), what)))
 	case "transpose": // (Seq[Seq[T]]) -> List[List[T]]
 		unify(r, con("List", con("List", k.elemOf(pos, k.elemOf(pos, args[0], what), what))))
+	case "bfs": // (T or List[T] or Set[T], Fn(T) -> List[T][, Int]) -> Map[T, Int]
+		s := newVar()
+		k.expect(pos, args[1], fnTy([]*Ty{s}, con("List", s)), "argument 2 of `bfs`")
+		if len(args) == 3 {
+			k.expect(pos, args[2], tyInt, "argument 3 of `bfs`")
+		}
+		unify(r, con("Map", s, tyInt))
+		// The first argument is many starts when it is a List or Set of the states, and could not be a
+		// state itself. While both readings fit, wait; if they still do at the end, it is one state.
+		k.pending = append(k.pending, func(final bool) bool {
+			a := args[0].prune()
+			one := mayEqual(a, s)
+			many := !a.isVar() && !a.rigid && (a.name == "List" || a.name == "Set") && mayEqual(a.args[0], s)
+			if one && many && !final || a.isVar() && !final {
+				return false
+			}
+			if many && !one {
+				k.expect(pos, a.args[0], s, "a start of `bfs`")
+			} else {
+				k.expect(pos, args[0], s, "argument 1 of `bfs`")
+			}
+			return true
+		})
 	}
+}
+
+// mayEqual reports whether a and b could be made the same type: unknowns match anything.
+func mayEqual(a, b *Ty) bool {
+	a, b = a.prune(), b.prune()
+	if a == b || a.isVar() || b.isVar() {
+		return true
+	}
+	if a.rigid || b.rigid || a.name != b.name || len(a.args) != len(b.args) {
+		return false
+	}
+	for i := range a.args {
+		if !mayEqual(a.args[i], b.args[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (k *checker) lambda(e *Lambda) *Ty {

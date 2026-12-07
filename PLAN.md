@@ -145,6 +145,10 @@
   4. Fuse `.map(f).max()` / `.min()` / `.sum()` into one loop with no List: 0.26 ms here, every day.
   5. AoC2026 scripts: stop counting commands at the last answer; time on an idle machine.
   Rust's lead (Vec adjacency by index, Vec distances) is out of an interpreter's reach.
+  Done, all five: `empty_map(d)`, many-start `bfs`, fused `sum`/`product`/`min`/`max`, `--memprofile`
+  (allocation halved: 4.7 to 2.2 MB, first-call gap 0.8 to 0.36 ms), and `baseline.ps1` counting
+  commands only up to the answers. Day 6: part 1 3.2 to 1.25 ms, part 2 2.8 to 1.8 ms, both ahead of
+  CPython now.
   Friends: nforrester (Rust, 9 ms whole process against Locus's 17 ms re-timed idle) also flood-filled
   from all four corners at once and took the last light reached, the second independent use of a
   multi-source BFS (item 2). For part 2 he found the four edges and matched BFS distances from lights 1,

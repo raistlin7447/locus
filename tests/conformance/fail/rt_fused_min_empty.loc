@@ -1,0 +1,11 @@
+// expect: E-RT-EMPTY
+// A fused `min` over a chain that keeps nothing fails as `min` of an empty List does.
+
+def part1(input: Text) -> Int
+body
+  lines(input).filter(_ == "x").map(length).min()
+end part1
+
+test empty_min
+  part1("a\nb") == 0
+end empty_min

@@ -51,6 +51,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | Function | Result |
 | --- | --- |
 | `empty_map()`, `map_of(pairs)` | `Map`; insertion-ordered iteration |
+| `empty_map(d)` | a `Map` whose missing keys read as `d`; `m[k].push(x)` and `m[k] += 1` start from it |
 | `m[k]`, `get(m, k)`, `get_or(m, k, d)`, `contains(m, k)` | lookup |
 | `keys(m)`, `values(m)`, `entries(m)` | `List`, `List`, `List[Pair]` |
 | `m[k] = v`, `remove(m, k)`, `clear(m)` | **mut** |
@@ -59,11 +60,15 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `add(s, x)` → `Bool` (true if new), `remove(s, x)` → `Bool` | **mut** |
 
 Any value can be a key, including records and lists. Small Int records (such as `Point`) hash fast.
+`var adj = empty_map([])` then `adj[a].push(b)` groups; `var tally = empty_map(0)` then `tally[w] += 1`
+counts. Only written keys are in the map: `contains`, `get`, `get_or`, `length` and loops see those.
 
 ## Search
 `bfs(start, next)` → `Map[T, Int]`: every state reachable from `start` through `next(state)` (a
 `List[T]`), with its distance in steps, in the order a breadth-first search reaches them (`start` maps
 to 0). `bfs(start, next, n)` stops after `n` steps. States are compared like map keys.
+`bfs(starts, next)` with a List or Set of states starts from all of them at once (each maps to 0);
+`bfs(corners, next).keys().last()` is the state farthest from every start.
 `bfs(p, neighbors(grid, _))[goal]` is a shortest path length; `bfs(0, f, 3).keys()` is what three steps reach.
 
 ## Heap (min-priority queue)

@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- `empty_map(d)`: a map whose missing keys read as `d`, so `adj[a].push(b)` groups and `tally[w] += 1`
+  counts without `get_or` (Python's `defaultdict`). Only written keys are in the map. `pass/default_maps.loc`.
+- `bfs(starts, next)` searches from a List or Set of states at once, each at distance 0; the checker
+  tells it from one start by the states `next` takes. `pass/bfs.loc`.
+- `sum`, `product`, `min` and `max` of a `map`/`filter` chain with pure lambdas run in the chain's loop
+  with no List built (Int `min`/`max` in one compare instruction). `pass/fused_reductions.loc`,
+  `fail/rt_fused_min_empty.loc`.
+- `--memprofile FILE` for `run` and `test`: a Go allocation profile, and the bytes and objects allocated
+  on stderr.
+- A missing map key's error now also suggests `empty_map(default)`.
+- AoC day 6 with these: part 1 3.2 to 1.25 ms, part 2 2.8 to 1.8 ms (release, first call in a process),
+  ahead of CPython (1.65 and 2.5 ms).
 - STDLIB.md now says that `ints` reads a `-` right after a digit as a separator (`ints("7-8") == [7, 8]`),
   as it always has; `tour.loc` checks it.
 - Faster start-up: every `locus run` is 2.1 to 2.5 ms quicker (day 2's whole run 11.8 to 9.3 ms).

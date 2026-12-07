@@ -1093,7 +1093,11 @@ func uniqueChild(c Value, idx Value) Value {
 		m := c.M()
 		i, ok := m.idx.get(idx)
 		if !ok {
-			panic(rtErr("E-RT-KEY", "key %s is not in the map", Show(idx)))
+			if m.dflt == nil {
+				panic(rtErr("E-RT-KEY", "key %s is not in the map", Show(idx)))
+			}
+			m.set(idx, *m.dflt) // the default is shared, so it is copied just below
+			i = len(m.vals) - 1
 		}
 		if isFrozen(m.vals[i]) {
 			m.vals[i] = cloneShallow(m.vals[i])
@@ -1181,7 +1185,10 @@ func index(c, idx Value) Value {
 	case KMap:
 		v, ok := c.M().get(idx)
 		if !ok {
-			panic(rtErr("E-RT-KEY", "key %s is not in the map (use get or get_or)", Show(idx)))
+			if d := c.M().dflt; d != nil {
+				return *d
+			}
+			panic(rtErr("E-RT-KEY", "key %s is not in the map (use get or get_or, or empty_map(default))", Show(idx)))
 		}
 		return v
 	case KText:

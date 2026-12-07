@@ -403,3 +403,20 @@ func checkFields(ci *CtorInfo, fields []Value) {
 		}
 	}
 }
+
+// sameType reports whether a and b are the same type once solved; unknowns are equal only to themselves.
+func sameType(a, b *Ty) bool {
+	a, b = a.prune(), b.prune()
+	if a == b {
+		return true
+	}
+	if a.isVar() || b.isVar() || a.rigid || b.rigid || a.name != b.name || len(a.args) != len(b.args) {
+		return false
+	}
+	for i := range a.args {
+		if !sameType(a.args[i], b.args[i]) {
+			return false
+		}
+	}
+	return true
+}

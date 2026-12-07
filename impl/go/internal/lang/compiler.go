@@ -1292,6 +1292,9 @@ func (fs *funcState) call(e *Call) {
 		if name == "sum" && fs.typeOf(e) == tFloat {
 			bi = builtinIndex["__fsum"]
 		}
+		if name == "bfs" && fs.bfsMany(e) {
+			bi = builtinIndex["__bfs_many"]
+		}
 		for i, a := range e.Args {
 			if i == 0 && b.Borrow {
 				fs.borrowOrExpr(a)
@@ -2108,4 +2111,14 @@ func (fs *funcState) lambda(e *Lambda) {
 		}
 	}
 	fs.emit(e.Pos, OpClosure, idx, len(inner.caps))
+}
+
+// bfsMany reports whether call e to `bfs` starts from a List or Set of states rather than one state:
+// the checker gave its first argument a type other than the states' (see check.go).
+func (fs *funcState) bfsMany(e *Call) bool {
+	r, a := fs.tyAt(e), fs.tyAt(e.Args[0])
+	if r == nil || a == nil || r.name != "Map" || len(r.args) != 2 {
+		return false
+	}
+	return !sameType(a, r.args[0])
 }

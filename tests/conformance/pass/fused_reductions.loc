@@ -1,0 +1,33 @@
+// sum, product, min and max of a map/filter chain with pure lambdas run in that chain's loop, with no
+// List built; the results are the builtins' own.
+
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+test reductions
+  let xs = [3, -1, 4, 1, -5, 9, 2, 6]
+  xs.map(_ * 2).sum() == 38 and xs.filter(_ > 0).product() == 1296 and xs.map(abs).max() == 9
+    and xs.filter(_ < 3).map(_ * 10).min() == -50 and xs.map(fn(x) => to_float(x) * 1.5).sum() == 28.5
+end reductions
+
+test empty_sums
+  let none = [1, 2].filter(_ > 5)
+  none.map(_ * 2).sum() == 0 and none.map(to_float).sum() == 0.0 and none.map(_ + 1).product() == 1
+end empty_sums
+
+test structured_min_max
+  let ps = [Point(2, 1), Point(1, 5), Point(1, 2)]
+  ps.map(fn(p) => [p.x, p.y]).min() == [1, 2] and ps.map(fn(p) => p with { y: 0 }).max() == Point(2, 0)
+    and (1..=4).map(fn(i) => -i).min() == -4
+end structured_min_max
+
+test same_as_unfused
+  let dists = [[3, 1], [2, 2], [5, 0]]
+  let unfused = dists.map(fn(d) => do
+    let m = d.map(_ * 1)
+    m.max()
+  end do)
+  dists.map(fn(d) => d.map(_ + 0).max()) == unfused and unfused == [3, 2, 5]
+end same_as_unfused

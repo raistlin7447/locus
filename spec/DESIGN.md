@@ -96,6 +96,20 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   over `a..b` checks its bounds like any other range: `for i in 0..2.5` used to run for 2^62 steps.
 - **`Int`/`Float` instead of `Int64`/`Float64`.** Shorter, and they are the only numeric types.
 - **Method syntax.** `a.f(b)` is sugar for `f(a, b)`, so chains read left to right.
+- **`empty_map(d)`: maps with a default** (AoC day 6). Grouping into a map of lists was
+  `adj[a] = get_or(adj, a, []) ++ [b]`, which copies the list on every edge (1.2 ms of day 6 part 1's
+  2.2), where Python writes `defaultdict(list)` and `append`. A missing key of `empty_map(d)` reads as
+  `d`, and a mutation through it (`m[k].push(x)`, `m[k] += 1`, `m[k][j] = v`) inserts a copy of `d`
+  first. Reading does not insert (Python's `defaultdict` does, a known trap), so `contains`, `get`,
+  `get_or`, `length` and iteration see only written keys. The default is not part of `==`. Chosen
+  over a `get_or_insert` builtin, which cannot hand back a place to mutate, and over a `group` builtin,
+  which covers grouping but not counting.
+- **`bfs` takes several starts** (AoC day 6): `bfs(starts, next)` with a List or Set of states. Both
+  friends who flood-filled from the four corners, and Claude's Python, did one search from many
+  starts; Locus had to run four and combine them (0.96 ms against 0.18). The checker tells the forms
+  apart by the states `next` takes: the first argument is many starts when it is a List or Set of
+  those states and could not be one itself, so `bfs([0, 0], step)` over List states is still one start.
+  When both readings fit to the end (the states never become known), it is one start, as before.
 - **Descending sorts are builtins** (`sort_desc`, `sort_by_desc`), not a flag or a negated key. Negating
   only works for numbers, and `reverse(sort(xs))` reverses the order of ties. AoC day 1 ranked by count
   both ways.
@@ -345,6 +359,23 @@ first JSON line (0.05), mostly first-touch page faults in cold code. After `os.E
 takes 1.5 to 2.5 ms to be reaped, more with a bigger heap. The rest is Windows creating the process
 and Go's runtime starting (still about 1.3 ms more than Rust's, for its threads, heap and DLLs).
 So Locus stays about 2 ms behind a compiled Rust binary on a day whose parts take no time.
+
+### Fused reductions and first-call cost (AoC day 6)
+
+`sum`, `product`, `min` and `max` of an inlined `map`/`filter` chain with pure lambdas now run in the
+chain's loop (`inline.go`, `reduceSink`), with no List built: `dists.map(_[v]).max()` per light was
+0.26 ms of day 6 part 1. `sum` and `product` add into an accumulator (Int `+` and `*` commute, overflow
+included); `min` and `max` start from the first element and then keep the accumulator unless the next
+is strictly better, in one Int compare instruction for Ints and the two-argument builtin otherwise, so
+ties keep the earlier element as the one-argument builtin does. An empty chain calls the builtin on
+an empty List, which fails with its own error.
+
+A part's first call in a process cost about 1 ms more than a warm call on day 6 (Python: 0.3 ms). No
+GC cycle ran and `GOGC=off` saved 0.4 ms, so it was fresh heap pages and cold caches, and it grew with
+allocation. `--memprofile` shows it: the old day 6 part 1 allocated 4.7 MB (0.8 ms first-call gap),
+the one using `empty_map([])` and many-start `bfs` 2.2 MB (0.36 ms). What remains is mostly map growth
+(`bfs` results and the adjacency map). Pre-faulting the heap while compiling was not done: it would
+move the cost into the whole run, which Rust already wins by start-up alone.
 
 ## Static type checker
 

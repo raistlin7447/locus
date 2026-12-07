@@ -77,7 +77,7 @@ Float, Bool and Text ones); the checker makes those failures unreachable from `l
 | List | `[1, 2, 3]` |
 | Record | `Point { x: 1, y: 2 }`, positional `Point(1, 2)`, update `p with { x: 5 }` |
 | Union | `Step(1, 0)`, `Stop`, `Some(3)`, `None` |
-| Field / index | `p.x`, `xs[0]`, `grid[r][c]`, `m[key]` (missing key aborts; use `get`/`get_or`) |
+| Field / index | `p.x`, `xs[0]`, `grid[r][c]`, `m[key]` (missing key aborts unless the map is `empty_map(d)`; else use `get`/`get_or`) |
 | Call | `f(a, b)`; method form `a.f(b)` means exactly `f(a, b)` |
 | Lambda | `fn(x) => x * 2`, `fn(acc, x) => acc + x`; captures are by value |
 | Placeholder | `xs.map(_.first)` is `xs.map(fn(x) => x.first)`; see below |

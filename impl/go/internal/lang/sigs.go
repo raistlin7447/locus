@@ -84,8 +84,9 @@ var builtinSigSrc = map[string][]string{
 	"chunks":       {"(Seq[T], Int) -> List[List[T]]"},
 	"pairs":        {"(Seq[T]) -> List[Pair[T, T]]"},
 	"counts":       {"(Seq[T]) -> Map[T, Int]"},
-	"bfs":          {"(T, Fn(T) -> List[T]) -> Map[T, Int]", "(T, Fn(T) -> List[T], Int) -> Map[T, Int]"},
-	"range":        {"(Int, Int) -> List[Int]", "(Int, Int, Int) -> List[Int]"},
+	"bfs": {"(T, Fn(T) -> List[T]) -> Map[T, Int]", "(T, Fn(T) -> List[T], Int) -> Map[T, Int]",
+		"(Seq[T], Fn(T) -> List[T]) -> Map[T, Int]", "(Seq[T], Fn(T) -> List[T], Int) -> Map[T, Int]"},
+	"range": {"(Int, Int) -> List[Int]", "(Int, Int, Int) -> List[Int]"},
 
 	"push":          {"(List[T], T) -> Unit", "(Heap[P, V], P, V) -> Unit"},
 	"pop":           {"(List[T]) -> T", "(Heap[P, V]) -> Pair[P, V]"},
@@ -93,7 +94,7 @@ var builtinSigSrc = map[string][]string{
 	"swap":          {"(List[T], Int, Int) -> Unit"},
 	"sort_in_place": {"(List[T]) -> Unit"},
 
-	"empty_map":  {"() -> Map[K, V]"},
+	"empty_map":  {"() -> Map[K, V]", "(V) -> Map[K, V]"},
 	"empty_set":  {"() -> Set[T]"},
 	"empty_heap": {"() -> Heap[P, V]"},
 	"set_of":     {"(Text) -> Set[Text]", "(Seq[T]) -> Set[T]"},
@@ -124,8 +125,10 @@ var builtinSigSrc = map[string][]string{
 }
 
 // Builtins whose argument is a sequence of sequences are typed by code (see check.go), since `Seq`
-// inside `Seq` would need the inner choice to wait for a lambda's result.
-var customBuiltins = map[string]bool{"flat_map": true, "flatten": true, "transpose": true}
+// inside `Seq` would need the inner choice to wait for a lambda's result. So is `bfs`, whose first
+// argument is one state or a List or Set of them, told apart by the states `next` takes (its
+// signatures above are for messages and `view`).
+var customBuiltins = map[string]bool{"flat_map": true, "flatten": true, "transpose": true, "bfs": true}
 
 type bsig struct {
 	params []*TypeExpr

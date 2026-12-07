@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
 	"sort"
@@ -45,6 +46,9 @@ flags (anywhere after the command):
   --repeat N  run: call each part N times and report the median time (for profiling and timing)
   --cpuprofile FILE
               run/test: write a Go CPU profile of the command (go tool pprof locus.exe FILE)
+  --memprofile FILE
+              run/test: write a Go allocation profile of the command (go tool pprof -sample_index=alloc_space
+              locus.exe FILE), and print the bytes and objects allocated to stderr
 
 For run, the input defaults to <name>_input.txt next to the source file.`
 
@@ -54,6 +58,7 @@ type opts struct {
 	part       int
 	dryRun     bool
 	cpuprofile string
+	memprofile string
 	repeat     int
 }
 
@@ -86,6 +91,9 @@ func main() {
 			os.Exit(2)
 		}
 		defer f.Close()
+	}
+	if o.memprofile != "" {
+		runtime.MemProfileRate = 512
 	}
 	var code int
 	switch cmd {
@@ -141,6 +149,9 @@ func main() {
 	if o.cpuprofile != "" {
 		pprof.StopCPUProfile()
 	}
+	if o.memprofile != "" {
+		writeMemProfile(o.memprofile)
+	}
 	os.Exit(code)
 }
 
@@ -195,6 +206,12 @@ func parseArgs(raw []string) (opts, []string, error) {
 			}
 			i++
 			o.cpuprofile = raw[i]
+		case a == "--memprofile" || a == "-memprofile":
+			if i+1 >= len(raw) {
+				return o, nil, fmt.Errorf("--memprofile needs a file name")
+			}
+			i++
+			o.memprofile = raw[i]
 		case a == "--repeat" || a == "-repeat":
 			if i+1 >= len(raw) {
 				return o, nil, fmt.Errorf("--repeat needs a count")
@@ -504,4 +521,21 @@ func newDay(args []string) int {
 	fmt.Println("created", path)
 	fmt.Println("put your puzzle input in", filepath.Join(dir, "day"+dd+"_input.txt"))
 	return 0
+}
+
+// writeMemProfile writes the allocations made so far as a pprof profile to path, and their totals to
+// stderr (compiling included).
+func writeMemProfile(path string) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	fmt.Fprintf(os.Stderr, "allocated %.2f MB in %d objects; %d GC cycles\n", float64(ms.TotalAlloc)/1e6,
+		ms.Mallocs, ms.NumGC)
+	f, err := os.Create(path)
+	if err == nil {
+		err = pprof.Lookup("allocs").WriteTo(f, 0)
+		f.Close()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "memprofile:", err)
+	}
 }
