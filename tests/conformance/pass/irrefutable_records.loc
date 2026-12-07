@@ -1,0 +1,65 @@
+// A record pattern whose parts are names, `_` or such records always matches, so it covers its
+// constructor in a match, at any depth.
+
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+type Seg = record
+  from: Point
+  to: Point
+end Seg
+
+type Shape = union
+  Dot(at: Point)
+  Line(seg: Seg)
+  Empty
+end Shape
+
+def best(xs: List[Pair[Int, Int]]) -> Int
+body
+  match xs.find(_.second > 1)
+    Some(Pair(n, p)) -> n * 10 + p
+    None -> -1
+  end match
+end best
+
+def size(s: Shape) -> Int
+body
+  match s
+    Dot(Point(_, _)) -> 0
+    Line(Seg(Point(x1, y1), Point(x2, _))) -> x2 - x1 + y1
+    Empty -> -1
+  end match
+end size
+
+def head(o: Option[Pair[Pair[Int, Int], Int]]) -> Int
+body
+  match o
+    Some(Pair(Pair(a, _), b)) -> a + b
+    None -> 0
+  end match
+end head
+
+test pair_inside_some
+  best([pair(1, 1), pair(2, 3)]) == 23 and best([pair(1, 1)]) == -1
+end pair_inside_some
+
+test nested_records_in_a_union
+  size(Line(Seg(Point(1, 5), Point(4, 0)))) == 8 and size(Dot(Point(0, 0))) == 0
+    and size(Empty) == -1
+end nested_records_in_a_union
+
+test pair_inside_pair_inside_some
+  head(Some(pair(pair(1, 2), 3))) == 4 and head(None) == 0
+end pair_inside_pair_inside_some
+
+test let_and_for_bind_nested_records
+  let Pair(Pair(a, _), b) = pair(pair(1, 2), 3)
+  var sum = 0
+  for Pair(Point(x, _), n) in [pair(Point(1, 9), 2), pair(Point(3, 9), 4)] do
+    sum += x * n
+  end for
+  a + b == 4 and sum == 14
+end let_and_for_bind_nested_records

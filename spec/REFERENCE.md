@@ -116,7 +116,8 @@ end match
 `if` without `else` has value `unit`. Patterns: `_`, a name (binds), a literal (`0`, `-1`,
 `"L"`, `true`), a constructor with sub-patterns (`Some(Pair(a, _))`; records match
 positionally), or a text pattern. A match over a union must cover every constructor or end with
-`_`/a name; a match on literals or text patterns needs a final `_` arm. An arm body is one
+`_`/a name; a record pattern of names, `_` and such records always matches, so `Some(Pair(n, p))`
+covers `Some`. A match on literals or text patterns needs a final `_` arm. An arm body is one
 expression; use `do ... end do` for more.
 
 A text pattern joins text literals and names (or `_`) with `++`; each name binds Text. A name ends at

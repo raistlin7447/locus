@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- A record pattern whose parts are names, `_` or such record patterns always matches, so it covers its
+  constructor in a match at any depth: `Some(Pair(n, p))` and `None` is exhaustive (it reported
+  `E-MATCH-NONEXHAUSTIVE: match does not cover: Some`, AoC day 7). A literal or union constructor
+  inside still makes the arm refutable. Both implementations; `pass/irrefutable_records.loc`,
+  `fail/nonexhaustive_nested.loc`.
 - A native tier for the Rust implementation (DESIGN.md "Native tier"): `locus run --release` compiles
   hot functions to machine code with Cranelift on a background thread and moves running loops into it;
   `check`, `test` and short runs stay in the VM, and `--no-native` (or `LOCUS_NATIVE=off`) keeps `run`

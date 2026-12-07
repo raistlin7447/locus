@@ -2070,6 +2070,18 @@ impl<'a, 'm> Gen<'a, 'm> {
         true
     }
 
+    /// Whether `p` matches every value of its type: `_`, a name, or a record pattern whose parts
+    /// always match.
+    fn always_matches(&self, p: &Pattern) -> bool {
+        match &p.kind {
+            PatKind::Wild | PatKind::Bind(_) => true,
+            PatKind::Ctor { name, args } => {
+                self.c.ctor(name).is_some_and(|ci| ci.is_record) && args.iter().all(|a| self.always_matches(a))
+            }
+            _ => false,
+        }
+    }
+
     /// Reports a match that misses a case, and returns whether it covers every value.
     fn check_exhaustive(&mut self, pos: Pos, arms: &[Arm]) -> bool {
         let mut covered: HashSet<String> = HashSet::new();
@@ -2081,8 +2093,8 @@ impl<'a, 'm> Gen<'a, 'm> {
             match &arm.pat.kind {
                 PatKind::Wild | PatKind::Bind(_) => return true,
                 PatKind::Ctor { name, args } => {
+                    let all = args.iter().all(|a| self.always_matches(a));
                     let Some(ci) = self.c.ctor(name) else { return false };
-                    let all = args.iter().all(irrefutable);
                     if ci.is_record {
                         if all {
                             return true;

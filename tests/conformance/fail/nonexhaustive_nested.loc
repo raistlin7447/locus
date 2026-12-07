@@ -1,0 +1,10 @@
+// expect: E-MATCH-NONEXHAUSTIVE
+// fix: add arms for: Some
+// A literal inside a record pattern can fail, so `Some(Pair(1, p))` does not cover `Some`.
+def f(o: Option[Pair[Int, Int]]) -> Int
+body
+  match o
+    Some(Pair(1, p)) -> p
+    None -> 0
+  end match
+end f

@@ -69,7 +69,7 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
 | LANG-6 naming enforced | Yes (E-NAME-CASE) |
 | LANG-7 overflow is a failure, never a wrap | Yes |
 | LANG-9 records, unions, Option, Result, Pair, no null or tuples | Yes |
-| LANG-12 exhaustive matching | Yes, top-level constructors and Bool |
+| LANG-12 exhaustive matching | Yes, top-level constructors and Bool; a record pattern of names and `_`, at any depth, always matches |
 | LANG-13 immutable records with `with` | Yes |
 | LANG-14/15 declared effects, exact call reported | Yes, statically |
 | LANG-19 tests, test clause must name a real test | Yes (example tests; no properties yet) |

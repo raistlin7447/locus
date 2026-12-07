@@ -1847,6 +1847,27 @@ func irrefutable(p Pattern) bool {
 	return false
 }
 
+// alwaysMatches reports whether p matches every value of its type: `_`, a name, or a record pattern
+// whose parts always match.
+func (c *compiler) alwaysMatches(p Pattern) bool {
+	switch p := p.(type) {
+	case *PWild, *PBind:
+		return true
+	case *PCtor:
+		ci := c.prog.Ctors[p.Name]
+		if ci == nil || !ci.IsRecord {
+			return false
+		}
+		for _, a := range p.Args {
+			if !c.alwaysMatches(a) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // checkExhaustive reports a match that misses a case, and whether it covers every value.
 func (fs *funcState) checkExhaustive(e *Match) bool {
 	covered := map[string]bool{}
@@ -1863,21 +1884,17 @@ func (fs *funcState) checkExhaustive(e *Match) bool {
 			if ci == nil {
 				return false
 			}
+			all := true
+			for _, a := range p.Args {
+				all = all && fs.c.alwaysMatches(a)
+			}
 			if ci.IsRecord {
-				all := true
-				for _, a := range p.Args {
-					all = all && irrefutable(a)
-				}
 				if all {
 					return true
 				}
 				continue
 			}
 			siblings = ci.Siblings
-			all := true
-			for _, a := range p.Args {
-				all = all && irrefutable(a)
-			}
 			if all {
 				covered[p.Name] = true
 			}
