@@ -1,0 +1,5 @@
+// expect: E-RT-PARSE
+// A digit that is not in the base aborts.
+test not_octal
+  from_base("19", 8) == 15
+end not_octal

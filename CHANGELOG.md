@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- `to_base(n, base)` and `from_base(text, base)` for bases 2 to 36 (`to_base(123, 8) == "173"`). A base
+  outside 2..36 is `E-RT-ARG`; a digit outside the base is `E-RT-PARSE`. `pass/base_conversion.loc`,
+  `fail/rt_base_digit.loc`, `fail/rt_base_range.loc`. `oct`, `bin`, `hex` and radix names hint at them.
 - Text patterns: `match t  "[*" ++ n ++ "]" -> ...` and `let "x=" ++ x ++ ",y=" ++ y = t`. Text literals
   and names (or `_`) joined by `++`; a name ends at the first occurrence of the literal after it, and
   the last literal must end the text. A match with text patterns needs a final `_` arm. Two adjacent

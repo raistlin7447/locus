@@ -1045,6 +1045,25 @@ func registerMath() {
 		}
 		return x
 	}
+	base := func(fn string, v Value) int {
+		b := argInt(fn, v)
+		if b < 2 || b > 36 {
+			panic(rtErr("E-RT-ARG", "%s: base must be 2 to 36, got %d", fn, b))
+		}
+		return int(b)
+	}
+	def("to_base", 2, 2, func(vm *VM, a []Value) Value {
+		return Text(strconv.FormatInt(argInt("to_base", a[0]), base("to_base", a[1])))
+	})
+	def("from_base", 2, 2, func(vm *VM, a []Value) Value {
+		s := strings.TrimSpace(argText("from_base", a[0]))
+		b := base("from_base", a[1])
+		n, err := strconv.ParseInt(strings.TrimPrefix(s, "+"), b, 64)
+		if err != nil {
+			panic(rtErr("E-RT-PARSE", "from_base: %q is not an integer in base %d", s, b))
+		}
+		return Int(n)
+	})
 	def("gcd", 2, 2, func(vm *VM, a []Value) Value { return Int(gcd(argInt("gcd", a[0]), argInt("gcd", a[1]))) })
 	def("lcm", 2, 2, func(vm *VM, a []Value) Value {
 		x, y := argInt("lcm", a[0]), argInt("lcm", a[1])

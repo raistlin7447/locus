@@ -1,0 +1,18 @@
+// to_base and from_base convert between Ints and their digits in bases 2 to 36.
+
+test octal
+  to_base(123, 8) == "173" and to_int(to_base(123, 8)) == 173 and from_base("173", 8) == 123
+end octal
+
+test binary_and_hex
+  to_base(10, 2) == "1010" and from_base("1010", 2) == 10 and to_base(255, 16) == "ff"
+    and from_base("FF", 16) == 255 and from_base("zz", 36) == 1295
+end binary_and_hex
+
+test zero_and_negative
+  to_base(0, 2) == "0" and to_base(-5, 2) == "-101" and from_base("-101", 2) == -5
+end zero_and_negative
+
+test leading_zeros
+  from_base("0011", 2) == 3
+end leading_zeros

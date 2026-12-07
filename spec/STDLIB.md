@@ -70,7 +70,8 @@ Any value can be a key, including records and lists. Small Int records (such as 
 
 ## Math
 `abs`, `sign`, `pow(b, e)` (Int, overflow-checked), `gcd`, `lcm`, `isqrt`, `sqrt` (Float),
-`floor`, `ceil`, `round`, `trunc` (Float to Int), `to_float`.
+`floor`, `ceil`, `round`, `trunc` (Float to Int), `to_float`. `to_base(n, b)` is n's digits in base
+b (2 to 36, lowercase letters past 9): `to_base(123, 8) == "173"`; `from_base(t, b)` is the reverse.
 
 ## Effects and debugging
 `print(x)` (`console`), `read_file(path)` → `Result[Text, Text]` (`io.fs.read`),

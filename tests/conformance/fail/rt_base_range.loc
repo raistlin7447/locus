@@ -1,0 +1,5 @@
+// expect: E-RT-ARG
+// Bases run from 2 to 36.
+test base_one
+  to_base(5, 1) == "11111"
+end base_one

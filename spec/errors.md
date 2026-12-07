@@ -74,7 +74,7 @@ Every code here except E-RENAME-INTERNAL has a case in `tests/conformance/tools/
 | E-RT-MATCH, E-RT-LET-PATTERN, E-RT-FOR-PATTERN | No arm matched / a `let` or `for` pattern failed |
 | E-RT-UNWRAP | `unwrap` of `None` or `Err` |
 | E-RT-EMPTY | `first`, `last`, `min`, `max`, `pop` on an empty collection |
-| E-RT-PARSE | `to_int` / `to_float` on malformed text |
+| E-RT-PARSE | `to_int` / `to_float` / `from_base` on malformed text |
 | E-RT-ARG, E-RT-ARITY, E-RT-FIELD, E-RT-RANGE | Bad builtin argument, call arity, field, or huge range |
 | E-RT-ASSERT, E-RT-FAIL | `assert` failed / `fail(msg)` called |
 | E-RT-CONST-CYCLE | A constant depends on itself |
