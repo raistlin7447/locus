@@ -124,6 +124,27 @@
   "with `-` signs", and parsed each line with a text pattern instead. `ints` already reads a `-` after a
   digit as a separator; STDLIB.md now says so with an example, and the solution uses `ints`. Lesson: a
   builtin whose rule has an edge an LLM will guess at needs that edge in its one-line description.
+- Day 6 against Claude's Python and Rust (reflection, nothing changed yet). Iteration was even: 4 commands
+  to both answers in every language (Locus's 7 include 3 after the answers), 0 mistakes, Locus the
+  shortest (1321 characters against 1817 and 2605); Locus lost its 9 s to Python on part 1 reading the
+  spec and working around `ints`. Speed, release, fresh processes on an idle machine: Locus 3.2 and
+  2.8 ms (the 4.2 ms recorded ran beside the baselines' builds), Python 1.65 and 2.5, Rust 0.45 and 0.39.
+  Warm (`--repeat 300`) Locus part 1 is 2.2 ms: building the adjacency map with
+  `adj[a] = get_or(adj, a, []) ++ [b]` 1.2 ms (`ints` and the loop alone 0.38; inserting `[]` then
+  `push` 0.74; Python's `defaultdict(set)` 0.8), four `bfs` 0.7 (one Locus `bfs` 0.18 ms against 0.34 to
+  0.5 for CPython's deque loop), and `min_by` over `dists.map(_[v]).max()` 0.26. Python did one
+  multi-source BFS from the border instead of four, which `bfs` cannot express. The first call in a
+  process costs about 1 ms more than a warm one (Python about 0.3); no GC cycle runs (`gctrace` is
+  empty) and `GOGC=off` saves only 0.4 ms, so it is fresh heap pages. Ranked:
+  1. Default-valued maps (`empty_map([])`, `empty_map(0)`; `m[k].push(x)`, `m[k] += 1` on a missing
+     key), Python's `defaultdict`: about 0.5 ms of each day 6 part, and shorter counting and grouping.
+  2. Multi-source `bfs` (a List or Set of starts): day 6 part 1 from 2.2 to about 1 ms warm, and
+     `bfs(border, f).keys().last()` says Python's idea in one line.
+  3. The first-call ~1 ms: add `--memprofile`, cut allocation (items 1, 4), or pre-fault the heap while
+     compiling.
+  4. Fuse `.map(f).max()` / `.min()` / `.sum()` into one loop with no List: 0.26 ms here, every day.
+  5. AoC2026 scripts: stop counting commands at the last answer; time on an idle machine.
+  Rust's lead (Vec adjacency by index, Vec distances) is out of an interpreter's reach.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
