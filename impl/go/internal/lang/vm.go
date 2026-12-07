@@ -457,6 +457,11 @@ func (vm *VM) run(stopAt int) Value {
 				vm.push(x)
 				fr.ip = int(in.A)
 			}
+		case OpReturn:
+			x := vm.stack[vm.sp-1]
+			vm.sp = fr.base + fr.proto.NLocals
+			vm.push(x)
+			fr.ip = int(in.A)
 		case OpClosure:
 			n := int(in.B)
 			caps := make([]Value, n)

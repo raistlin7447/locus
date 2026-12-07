@@ -92,6 +92,12 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   some readers and one to others, so it is refused (`E-PARSE-PLACEHOLDER`). `_` never crosses an
   explicit `fn`, and a stray `_` is an error rather than an undefined name. A field-only shorthand
   (`.first`) was rejected: it would not cover `_ > 0` or `seen.contains(_)`.
+- **`return x` for early exit.** AoC day 4 asked "does this period fit?" by scanning a 20,000-color
+  barcode, stopping at the first clash. Without `return` that took a `var ok` flag, a `break` and
+  `ok` again at the end; the `all(...)` alternative built every class in full, about 20x the work.
+  `return` is an expression, like `break`, so it fits in `if ... then return false end if`. It always
+  takes a value, leaves the innermost def or lambda the way a failing `?` does, and passes through the
+  same exit, so `ensures` and the return-type check cannot be skipped.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

@@ -40,7 +40,7 @@ var keywords = map[string]bool{
 	"namespace": true, "def": true, "private": true, "type": true, "record": true, "union": true,
 	"effects": true, "requires": true, "ensures": true, "why": true, "test": true, "body": true,
 	"end": true, "if": true, "then": true, "elif": true, "else": true, "match": true, "for": true,
-	"in": true, "do": true, "while": true, "break": true, "continue": true, "let": true, "var": true,
+	"in": true, "do": true, "while": true, "break": true, "continue": true, "return": true, "let": true, "var": true,
 	"fn": true, "and": true, "or": true, "not": true, "true": true, "false": true, "with": true,
 	"const": true,
 }

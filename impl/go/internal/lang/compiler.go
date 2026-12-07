@@ -48,16 +48,16 @@ type loopCtx struct {
 }
 
 type funcState struct {
-	c        *compiler
-	proto    *Proto
-	parent   *funcState
-	scopes   []map[string]*local
-	caps     []capture
-	capIdx   map[string]int
-	loops    []*loopCtx
-	effects  map[string]bool // declared effects of the enclosing def (nil = consts and tests: pure)
-	owner    string          // def / const / test name for diagnostics
-	tryJumps []int
+	c       *compiler
+	proto   *Proto
+	parent  *funcState
+	scopes  []map[string]*local
+	caps    []capture
+	capIdx  map[string]int
+	loops   []*loopCtx
+	effects map[string]bool // declared effects of the enclosing def (nil = consts and tests: pure)
+	owner   string          // def / const / test name for diagnostics
+	exits   []int           // `?` and `return` jumps to the epilogue
 }
 
 type compiler struct {
@@ -440,9 +440,9 @@ func (c *compiler) compileDef(d *Def) {
 	fs.epilogue(d.Pos, d.Ensures)
 }
 
-// epilogue: the body's value is on the stack. `?` jumps land here with their value on the stack.
+// epilogue: the body's value is on the stack. `?` and `return` jumps land here with their value on the stack.
 func (fs *funcState) epilogue(pos Pos, ensures []Expr) {
-	for _, j := range fs.tryJumps {
+	for _, j := range fs.exits {
 		fs.patch(j)
 	}
 	if len(ensures) == 0 && fs.proto.Def == nil {
@@ -506,9 +506,9 @@ func (c *compiler) compileTest(t *TestDecl) {
 	fs.finish(t.Pos)
 }
 
-// finish ends a const or test body: `?` failures return their value directly.
+// finish ends a const or test body: `?` failures and `return` leave with their value directly.
 func (fs *funcState) finish(pos Pos) {
-	for _, j := range fs.tryJumps {
+	for _, j := range fs.exits {
 		fs.patch(j)
 	}
 	fs.emit(pos, OpRet)
@@ -781,7 +781,14 @@ func (fs *funcState) expr(e Expr) {
 		fs.emit(e.Pos, OpWith, len(fs.proto.NameLists)-1, len(e.Fields))
 	case *Try:
 		fs.expr(e.X)
-		fs.tryJumps = append(fs.tryJumps, fs.emit(e.Pos, OpTry, 0))
+		fs.exits = append(fs.exits, fs.emit(e.Pos, OpTry, 0))
+	case *Return:
+		fs.expr(e.X)
+		// As for a body's final local: the frame is about to die, so its value need not be shared.
+		if _, isIdent := e.X.(*Ident); isIdent && fs.proto.Code[len(fs.proto.Code)-1].Op == OpLoad {
+			fs.proto.Code[len(fs.proto.Code)-1].Op = OpLoadMove
+		}
+		fs.exits = append(fs.exits, fs.emit(e.Pos, OpReturn, 0))
 	default:
 		panic(fmt.Sprintf("compiler: unhandled expression %T", e))
 	}

@@ -170,6 +170,10 @@ type (
 		Pos Pos
 		X   Expr
 	}
+	Return struct {
+		Pos Pos
+		X   Expr
+	}
 	Break    struct{ Pos Pos }
 	Continue struct{ Pos Pos }
 )
@@ -208,6 +212,7 @@ func (e *While) P() Pos     { return e.Pos }
 func (e *Lambda) P() Pos    { return e.Pos }
 func (e *With) P() Pos      { return e.Pos }
 func (e *Try) P() Pos       { return e.Pos }
+func (e *Return) P() Pos    { return e.Pos }
 func (e *Break) P() Pos     { return e.Pos }
 func (e *Continue) P() Pos  { return e.Pos }
 

@@ -127,6 +127,7 @@ for k, v in m do ... end for          // map key and value
 for Pair(a, b) in xs.pairs() do ... end for   // each name is a pattern, as in `let`
 while queue_has_work do ... end while
 break / continue                      // innermost loop
+return x                              // leave the def (or lambda) now with x; `ensures` still apply
 ```
 
 Values have **value semantics**: `let copy = grid` takes a snapshot; later changes to `grid`

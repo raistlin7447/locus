@@ -692,6 +692,9 @@ func (p *parser) primary() Expr {
 		case "continue":
 			p.next()
 			return &Continue{Pos: t.Pos}
+		case "return":
+			p.next()
+			return &Return{Pos: t.Pos, X: p.expr()}
 		case "fn":
 			p.next()
 			params := p.params()

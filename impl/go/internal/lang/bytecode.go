@@ -66,6 +66,7 @@ const (
 	OpReset                 // A=slot; restore the stack height
 	OpCheckRet              //
 	OpJmpRelease            // A=target; jump in --release mode (skips contract clauses)
+	OpReturn                // A=epilogue target; leave the function with the top of stack
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -73,7 +74,7 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"LT", "LE", "GT", "GE", "JMP", "JMP_F", "JMP_F_KEEP", "JMP_T_KEEP", "CALL", "CALL_FN", "CALL_BUILTIN", "MUT",
 	"RET", "LIST", "DATA", "RANGE", "GET_FIELD", "WITH", "INDEX", "TRY", "CLOSURE", "ITER_INIT", "ITER_NEXT",
 	"FOR_RANGE", "INCR", "TEST_TAG", "FIELD_AT", "FAIL", "REQUIRE", "ENSURE", "TEST_EQ", "MARK", "RESET",
-	"CHECK_RET", "JMP_RELEASE"}
+	"CHECK_RET", "JMP_RELEASE", "RETURN"}
 
 func (o Op) String() string { return opNames[o] }
 

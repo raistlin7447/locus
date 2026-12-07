@@ -39,6 +39,13 @@
   each side and dividing by 4 (564 ms to 290 ms). Building the 850k-element `pairs()` list cost about
   80 ms, so `for` over `pairs(xs)` now iterates in place. Calling small defs such as `plus`/`minus`
   per pair cost another ~80 ms; call overhead is worth profiling when the VM gets attention.
+- Day 4 (shortest repeating color cycle that fits a barcode with `?` gaps; part 2 joins 20,000 colors
+  into one): "does this period fit?" is a scan that should stop at the first clash, and Locus had no
+  early exit from a def. The choices were a `var ok` flag with `break`, or `all(...)` over the residue
+  classes, which builds every class in full. Added `return x`. Also noticed, not changed yet:
+  `repeat("?", n)` is the text `"???"`, not a list of n `"?"`, because `repeat` on Text means text
+  repetition. The solution used `repeat(None, n)` with `Some(color)`, which reads better anyway, but
+  the overload is a trap for a list of texts. Consider `fill(x, n)`, or renaming the text form.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

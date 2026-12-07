@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- `return x` leaves the innermost def or lambda early with `x`, from inside loops too. `ensures`
+  clauses and the return-type check still apply. `return` is now a keyword.
 - `--release` now skips contract clauses without evaluating them. Before, each clause still ran and
   only its result was ignored, so contracts cost the same time in release mode. Conformance `pass/`
   files may start with `// flags: --release`.
