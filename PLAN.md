@@ -255,6 +255,7 @@
      where Python has big integers. Go: a value kind in value.go, `+ - * /` and compare in vm.go, the
      type in the checker, stdlib (`frac`, `num`, `den`). Rust: the same in value.rs, vm.rs, types.rs,
      check.rs, builtins.rs; the native tier may fall back. Large in both.
+     Done in 9515328: `frac(n, d)`, Int mixes in operators and comparisons, overflow at the reduced result.
   4. Pos scaling: `k * p` and `p / k` (exact, aborting otherwise). `known[n] + known[n]`, `half`, and an
      `Eq` with `x`/`y` fields instead of a `Pos` right-hand side. Go: the checker's operator rule and the
      VM's Pos arithmetic. Rust: check.rs and vm.rs; the native tier can fall back. Small in both.
