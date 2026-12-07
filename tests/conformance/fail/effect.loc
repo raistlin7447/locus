@@ -1,0 +1,5 @@
+// expect: E-EFFECT-UNDECLARED
+def shout(x: Int) -> Unit
+body
+  print(x)
+end shout

@@ -1,0 +1,5 @@
+// expect: E-NAME-CASE
+def addOne(x: Int) -> Int
+body
+  x + 1
+end addOne

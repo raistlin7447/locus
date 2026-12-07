@@ -1,0 +1,9 @@
+// expect: E-RT-DEPTH
+def forever(n: Int) -> Int
+body
+  forever(n + 1)
+end forever
+
+test deep
+  forever(0) == 0
+end deep

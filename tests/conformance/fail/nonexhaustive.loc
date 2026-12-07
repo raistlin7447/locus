@@ -1,0 +1,14 @@
+// expect: E-MATCH-NONEXHAUSTIVE
+type Dir = union
+  North
+  South
+  East
+end Dir
+
+def f(d: Dir) -> Int
+body
+  match d
+    North -> 1
+    South -> 2
+  end match
+end f

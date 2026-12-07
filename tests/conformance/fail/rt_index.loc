@@ -1,0 +1,4 @@
+// expect: E-RT-INDEX
+test out_of_range
+  [1, 2, 3][3] == 0
+end out_of_range

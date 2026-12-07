@@ -1,0 +1,10 @@
+// expect: E-RT-REQUIRES
+def half(x: Int) -> Int
+  requires x % 2 == 0
+body
+  x / 2
+end half
+
+test odd
+  half(3) == 1
+end odd

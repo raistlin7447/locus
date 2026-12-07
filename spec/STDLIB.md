@@ -1,0 +1,73 @@
+# Locus standard library (v0)
+
+All functions can be called as `f(x, ...)` or `x.f(...)`. "Seq" means any List, Set, Map (its keys)
+or Range. Functions marked **mut** change their first argument, which must be a `var` (or an element
+of one).
+
+## Text
+| Function | Result |
+| --- | --- |
+| `lines(t)` | `List[Text]`, split on `\n`/`\r\n`, no trailing empty line |
+| `split(t, sep)`, `words(t)` | split on a separator / on runs of whitespace |
+| `trim(t)`, `upper(t)`, `lower(t)`, `reverse(t)` | `Text` |
+| `chars(t)` | `List[Text]` of code points |
+| `ints(t)` | every integer in the text, with `-` signs: `ints("x=-3,y=4") == [-3, 4]` |
+| `to_int(t)` | `Int`, aborts if malformed; `parse_int(t)` gives `Option[Int]` |
+| `to_float(x)` | from Int or Text |
+| `starts_with(t, p)`, `ends_with(t, s)`, `contains(t, sub)`, `is_digit(t)` | `Bool` |
+| `replace(t, old, new)`, `repeat(t, n)`, `slice(t, a, b)` | `Text` (slice counts code points; negative indexes count from the end) |
+| `index_of(t, sub)` | `Option[Int]` |
+| `join(seq, sep)` | `Text`, elements converted with `str` |
+| `char_code(t)`, `from_char_code(n)` | code point conversions |
+| `str(x)` / `show(x)` | display text / Locus literal (text quoted) |
+
+## Lists and sequences
+| Function | Result |
+| --- | --- |
+| `length(x)`, `is_empty(x)` | any Text or collection |
+| `get(xs, i)` | `Option[T]`; `xs[i]` aborts when out of range |
+| `get_or(xs_or_map, key, default)` | value or default |
+| `first(xs)`, `last(xs)` | abort if empty |
+| `slice(xs, a, b)`, `take(xs, n)`, `drop(xs, n)`, `reverse(xs)` | `List` |
+| `map(xs, f)`, `filter(xs, f)`, `flat_map(xs, f)`, `fold(xs, init, f)` | as usual; `f(acc, x)` for fold |
+| `any(xs, f)`, `all(xs, f)`, `count(xs, f)`, `find(xs, f)` | `Bool`, `Bool`, `Int`, `Option` |
+| `contains(xs, x)`, `index_of(xs, x)` | `Bool`, `Option[Int]` |
+| `sum(xs)`, `product(xs)` | Int (overflow-checked) or Float sum |
+| `min(xs)`, `max(xs)`, `min(a, b)`, `max(a, b)`, `min_by(xs, f)`, `max_by(xs, f)` | element |
+| `sort(xs)`, `sort_by(xs, key_fn)` | new sorted `List` (stable) |
+| `zip(a, b)`, `enumerate(xs)` | `List[Pair]` |
+| `unique(xs)`, `flatten(xss)`, `to_list(seq)` | `List` |
+| `windows(xs, n)`, `chunks(xs, n)`, `transpose(rows)` | `List[List[T]]` |
+| `counts(xs)` | `Map[T, Int]` |
+| `range(a, b)`, `range(a, b, step)` | `List[Int]` (`a..b` is a lazy Range) |
+| `repeat(x, n)` | `List` of n copies |
+| `push(xs, x)`, `pop(xs)`, `extend(xs, ys)`, `swap(xs, i, j)`, `sort_in_place(xs)`, `clear(xs)` | **mut** |
+
+## Maps and sets
+| Function | Result |
+| --- | --- |
+| `empty_map()`, `map_of(pairs)` | `Map`; insertion-ordered iteration |
+| `m[k]`, `get(m, k)`, `get_or(m, k, d)`, `contains(m, k)` | lookup |
+| `keys(m)`, `values(m)`, `entries(m)` | `List`, `List`, `List[Pair]` |
+| `m[k] = v`, `remove(m, k)`, `clear(m)` | **mut** |
+| `empty_set()`, `set_of(seq_or_text)` | `Set` |
+| `contains(s, x)`, `union(a, b)`, `intersect(a, b)`, `difference(a, b)` | |
+| `add(s, x)` → `Bool` (true if new), `remove(s, x)` → `Bool` | **mut** |
+
+Any value can be a key, including records and lists. Small Int records (such as `Point`) hash fast.
+
+## Heap (min-priority queue)
+`empty_heap()`; `push(h, priority, value)` **mut**; `pop(h)` **mut** returns
+`Pair { first: priority, second: value }` with the smallest priority; `length(h)`.
+
+## Option, Result, Pair
+`Some(x)`, `None`, `Ok(x)`, `Err(e)`, `unwrap(o)`, `unwrap_or(o, d)`, `is_some`, `is_none`,
+`is_ok`, `is_err`, `pair(a, b)`, `Pair { first: a, second: b }`, `x?`.
+
+## Math
+`abs`, `sign`, `pow(b, e)` (Int, overflow-checked), `gcd`, `lcm`, `isqrt`, `sqrt` (Float),
+`floor`, `ceil`, `round`, `trunc` (Float to Int), `to_float`.
+
+## Effects and debugging
+`print(x)` (`console`), `read_file(path)` → `Result[Text, Text]` (`io.fs.read`),
+`trace(label, x)` → `x`, `assert(cond, msg?)`, `fail(msg)`.

@@ -1,0 +1,10 @@
+// expect: E-MUT-CAPTURED
+def f() -> Int
+body
+  var n = 0
+  let g = fn(x) => do
+    n = n + x
+    n
+  end do
+  g(1)
+end f

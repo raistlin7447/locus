@@ -1,0 +1,1270 @@
+package lang
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+type Global struct {
+	Name  string
+	Proto int
+}
+
+type TestInfo struct {
+	Name  string
+	Proto int
+	Pos   Pos
+}
+
+type Program struct {
+	File      string
+	Protos    []*Proto
+	Defs      map[string]int
+	Ctors     map[string]*CtorInfo
+	CtorList  []*CtorInfo
+	Types     map[string]*CtorInfo // record types by type name; unions map to their first ctor
+	Unions    map[string][]string
+	Globals   []Global
+	GlobalIdx map[string]int
+	Tests     []TestInfo
+}
+
+type local struct {
+	slot    int
+	mutable bool
+}
+
+type capture struct {
+	name      string
+	fromLocal bool
+	idx       int
+}
+
+type loopCtx struct {
+	markSlot  int
+	breaks    []int
+	continues []int
+}
+
+type funcState struct {
+	c        *compiler
+	proto    *Proto
+	parent   *funcState
+	scopes   []map[string]*local
+	caps     []capture
+	capIdx   map[string]int
+	loops    []*loopCtx
+	effects  map[string]bool // declared effects of the enclosing def (nil = consts and tests: pure)
+	owner    string          // def / const / test name for diagnostics
+	tryJumps []int
+}
+
+type compiler struct {
+	mod   *Module
+	prog  *Program
+	diags []*Diag
+	defs  map[string]*Def
+}
+
+// Compile checks and compiles a module. It returns every diagnostic it finds.
+func Compile(mod *Module) (*Program, []*Diag) {
+	c := &compiler{mod: mod, defs: map[string]*Def{}, prog: &Program{
+		File: mod.File, Defs: map[string]int{}, Ctors: map[string]*CtorInfo{}, Types: map[string]*CtorInfo{},
+		Unions: map[string][]string{}, GlobalIdx: map[string]int{},
+	}}
+	c.registerBuiltinTypes()
+	c.registerTypes()
+	c.registerDefs()
+	for _, d := range mod.Defs {
+		c.compileDef(d)
+	}
+	for _, k := range mod.Consts {
+		c.compileConst(k)
+	}
+	for _, t := range mod.Tests {
+		c.compileTest(t)
+	}
+	sort.SliceStable(c.diags, func(i, j int) bool {
+		a, b := c.diags[i].Pos, c.diags[j].Pos
+		return a.Line < b.Line || a.Line == b.Line && a.Col < b.Col
+	})
+	return c.prog, c.diags
+}
+
+func (c *compiler) errAt(pos Pos, owner, code, fix, format string, args ...any) {
+	c.diags = append(c.diags, &Diag{Code: code, File: c.mod.File, Pos: pos, Def: owner,
+		Msg: fmt.Sprintf(format, args...), Fix: fix})
+}
+
+// ---- registration ----
+
+func (c *compiler) addCtor(typeName, name string, fields []string, isRecord bool, siblings []string) *CtorInfo {
+	ci := &CtorInfo{ID: len(c.prog.CtorList), Type: typeName, Name: name, Fields: fields, IsRecord: isRecord,
+		Siblings: siblings}
+	c.prog.CtorList = append(c.prog.CtorList, ci)
+	c.prog.Ctors[name] = ci
+	return ci
+}
+
+func (c *compiler) registerBuiltinTypes() {
+	c.addCtor("Option", "Some", []string{"value"}, false, []string{"Some", "None"})
+	c.addCtor("Option", "None", nil, false, []string{"Some", "None"})
+	c.addCtor("Result", "Ok", []string{"value"}, false, []string{"Ok", "Err"})
+	c.addCtor("Result", "Err", []string{"error"}, false, []string{"Ok", "Err"})
+	c.prog.Unions["Option"] = []string{"Some", "None"}
+	c.prog.Unions["Result"] = []string{"Ok", "Err"}
+	c.prog.Types["Pair"] = c.addCtor("Pair", "Pair", []string{"first", "second"}, true, nil)
+}
+
+var builtinTypeNames = map[string]bool{"Int": true, "Float": true, "Bool": true, "Text": true, "Unit": true,
+	"List": true, "Map": true, "Set": true, "Heap": true, "Option": true, "Result": true, "Pair": true,
+	"Fn": true, "Range": true}
+
+func isSnake(s string) bool {
+	if s == "" || !(s[0] >= 'a' && s[0] <= 'z' || s[0] == '_') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isPascal(s string) bool { return isUpper(s) && !strings.Contains(s, "_") }
+
+func toSnake(s string) string {
+	var sb strings.Builder
+	for i, r := range s {
+		if r >= 'A' && r <= 'Z' {
+			if i > 0 {
+				sb.WriteByte('_')
+			}
+			sb.WriteRune(r + 32)
+		} else {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+func (c *compiler) checkSnake(pos Pos, owner, what, name string) {
+	if !isSnake(name) {
+		c.errAt(pos, owner, "E-NAME-CASE", "rename to `"+toSnake(name)+"`", "%s `%s` must be snake_case", what, name)
+	}
+}
+
+func (c *compiler) registerTypes() {
+	for _, td := range c.mod.Types {
+		if !isPascal(td.Name) {
+			c.errAt(td.Pos, "", "E-NAME-CASE", "", "type `%s` must be PascalCase", td.Name)
+		}
+		if builtinTypeNames[td.Name] || c.prog.Types[td.Name] != nil || c.prog.Unions[td.Name] != nil {
+			c.errAt(td.Pos, "", "E-NAME-DUPLICATE", "", "type `%s` is already defined", td.Name)
+			continue
+		}
+		if !td.IsUnion {
+			var fields []string
+			for _, f := range td.Fields {
+				c.checkSnake(f.Pos, td.Name, "field", f.Name)
+				fields = append(fields, f.Name)
+			}
+			c.prog.Types[td.Name] = c.addCtor(td.Name, td.Name, fields, true, nil)
+			continue
+		}
+		var names []string
+		for _, cd := range td.Ctors {
+			names = append(names, cd.Name)
+		}
+		c.prog.Unions[td.Name] = names
+		for _, cd := range td.Ctors {
+			if !isPascal(cd.Name) {
+				c.errAt(cd.Pos, td.Name, "E-NAME-CASE", "", "constructor `%s` must be PascalCase", cd.Name)
+			}
+			if c.prog.Ctors[cd.Name] != nil {
+				c.errAt(cd.Pos, td.Name, "E-NAME-DUPLICATE", "", "constructor `%s` is already defined", cd.Name)
+				continue
+			}
+			var fields []string
+			for _, f := range cd.Fields {
+				fields = append(fields, f.Name)
+			}
+			c.addCtor(td.Name, cd.Name, fields, false, names)
+		}
+	}
+}
+
+func (c *compiler) registerDefs() {
+	for _, d := range c.mod.Defs {
+		c.checkSnake(d.Pos, "", "function", d.Name)
+		if _, dup := c.defs[d.Name]; dup {
+			c.errAt(d.Pos, "", "E-NAME-DUPLICATE", "", "function `%s` is already defined", d.Name)
+			continue
+		}
+		c.defs[d.Name] = d
+		p := &Proto{Name: d.Name, Def: d, NParams: len(d.Params)}
+		c.prog.Defs[d.Name] = len(c.prog.Protos)
+		c.prog.Protos = append(c.prog.Protos, p)
+	}
+	tests := map[string]bool{}
+	for _, t := range c.mod.Tests {
+		c.checkSnake(t.Pos, "", "test", t.Name)
+		if tests[t.Name] {
+			c.errAt(t.Pos, "", "E-NAME-DUPLICATE", "", "test `%s` is already defined", t.Name)
+		}
+		tests[t.Name] = true
+	}
+	for _, d := range c.mod.Defs {
+		for i, tn := range d.Tests {
+			if !tests[tn] {
+				c.errAt(d.TestPos[i], d.Name, "E-TEST-UNDEFINED", "define `test "+tn+" ... end "+tn+"`",
+					"`%s` names test `%s`, which does not exist", d.Name, tn)
+			}
+		}
+		for i, e := range d.Effects {
+			if !knownEffects[e] {
+				c.errAt(d.EffPos[i], d.Name, "E-EFFECT-UNKNOWN", "", "unknown effect `%s` (known: %s)", e,
+					strings.Join(sortedKeys(knownEffects), ", "))
+			}
+		}
+	}
+	for _, k := range c.mod.Consts {
+		c.checkSnake(k.Pos, "", "constant", k.Name)
+		if _, dup := c.prog.GlobalIdx[k.Name]; dup || c.defs[k.Name] != nil {
+			c.errAt(k.Pos, "", "E-NAME-DUPLICATE", "", "`%s` is already defined", k.Name)
+			continue
+		}
+		p := &Proto{Name: "const " + k.Name}
+		c.prog.GlobalIdx[k.Name] = len(c.prog.Globals)
+		c.prog.Globals = append(c.prog.Globals, Global{Name: k.Name, Proto: len(c.prog.Protos)})
+		c.prog.Protos = append(c.prog.Protos, p)
+	}
+}
+
+var knownEffects = map[string]bool{"console": true, "io.fs.read": true, "io.fs.write": true, "clock": true,
+	"random": true, "net": true}
+
+func sortedKeys[V any](m map[string]V) []string {
+	var ks []string
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
+}
+
+func (c *compiler) typeCheckFor(t *TypeExpr, tparams []string) typeCheck {
+	if t == nil {
+		return typeCheck{skip: true}
+	}
+	for _, tp := range tparams {
+		if tp == t.Name {
+			return typeCheck{skip: true}
+		}
+	}
+	switch t.Name {
+	case "Int":
+		return typeCheck{kind: KInt}
+	case "Float":
+		return typeCheck{kind: KFloat}
+	case "Bool":
+		return typeCheck{kind: KBool}
+	case "Text":
+		return typeCheck{kind: KText}
+	case "Unit":
+		return typeCheck{kind: KUnit}
+	case "List":
+		return typeCheck{kind: KList}
+	case "Map":
+		return typeCheck{kind: KMap}
+	case "Set":
+		return typeCheck{kind: KSet}
+	case "Heap":
+		return typeCheck{kind: KHeap}
+	case "Fn":
+		return typeCheck{kind: KFunc}
+	case "Range":
+		return typeCheck{kind: KRange}
+	}
+	if c.prog.Types[t.Name] != nil || c.prog.Unions[t.Name] != nil {
+		return typeCheck{kind: KData, typeName: t.Name}
+	}
+	if len(t.Name) == 1 && isUpper(t.Name) {
+		c.errAt(t.Pos, "", "E-TYPE-UNKNOWN", "declare it: `def f["+t.Name+"](...)`",
+			"type parameter `%s` is not declared", t.Name)
+	} else {
+		c.errAt(t.Pos, "", "E-TYPE-UNKNOWN", "", "unknown type `%s`", t.Name)
+	}
+	return typeCheck{skip: true}
+}
+
+// ---- function state ----
+
+func (c *compiler) newFunc(p *Proto, parent *funcState, effects map[string]bool, owner string) *funcState {
+	return &funcState{c: c, proto: p, parent: parent, scopes: []map[string]*local{{}}, capIdx: map[string]int{},
+		effects: effects, owner: owner}
+}
+
+func (fs *funcState) emit(pos Pos, op Op, abcd ...int) int {
+	in := Instr{Op: op}
+	if len(abcd) > 0 {
+		in.A = int32(abcd[0])
+	}
+	if len(abcd) > 1 {
+		in.B = int32(abcd[1])
+	}
+	if len(abcd) > 2 {
+		in.C = int32(abcd[2])
+	}
+	if len(abcd) > 3 {
+		in.D = int32(abcd[3])
+	}
+	fs.proto.Code = append(fs.proto.Code, in)
+	fs.proto.Lines = append(fs.proto.Lines, int32(pos.Line))
+	return len(fs.proto.Code) - 1
+}
+
+func (fs *funcState) here() int { return len(fs.proto.Code) }
+
+func (fs *funcState) patch(at int) {
+	in := &fs.proto.Code[at]
+	switch in.Op {
+	case OpIterNext, OpForRange:
+		in.C = int32(fs.here())
+	default:
+		in.A = int32(fs.here())
+	}
+}
+
+func (fs *funcState) constIdx(v Value) int {
+	for i, k := range fs.proto.Consts {
+		if k.K == v.K && k.N == v.N && (v.K != KText || k.S() == v.S()) {
+			return i
+		}
+	}
+	fs.proto.Consts = append(fs.proto.Consts, v)
+	return len(fs.proto.Consts) - 1
+}
+
+func (fs *funcState) newSlot() int {
+	s := fs.proto.NLocals
+	fs.proto.NLocals++
+	return s
+}
+
+func (fs *funcState) declare(pos Pos, name string, mutable bool) int {
+	if name != "_" && name != "result" {
+		fs.c.checkSnake(pos, fs.owner, "variable", name)
+	}
+	s := fs.newSlot()
+	fs.scopes[len(fs.scopes)-1][name] = &local{slot: s, mutable: mutable}
+	return s
+}
+
+func (fs *funcState) push() { fs.scopes = append(fs.scopes, map[string]*local{}) }
+func (fs *funcState) pop()  { fs.scopes = fs.scopes[:len(fs.scopes)-1] }
+
+func (fs *funcState) lookupLocal(name string) *local {
+	for i := len(fs.scopes) - 1; i >= 0; i-- {
+		if l, ok := fs.scopes[i][name]; ok {
+			return l
+		}
+	}
+	return nil
+}
+
+// lookupCapture finds name in an enclosing function and threads a capture through every lambda between.
+func (fs *funcState) lookupCapture(name string) (int, bool) {
+	if i, ok := fs.capIdx[name]; ok {
+		return i, true
+	}
+	if fs.parent == nil {
+		return 0, false
+	}
+	if l := fs.parent.lookupLocal(name); l != nil {
+		fs.caps = append(fs.caps, capture{name: name, fromLocal: true, idx: l.slot})
+	} else if pi, ok := fs.parent.lookupCapture(name); ok {
+		fs.caps = append(fs.caps, capture{name: name, fromLocal: false, idx: pi})
+	} else {
+		return 0, false
+	}
+	fs.capIdx[name] = len(fs.caps) - 1
+	return len(fs.caps) - 1, true
+}
+
+// ---- definitions ----
+
+func (c *compiler) compileDef(d *Def) {
+	idx, ok := c.prog.Defs[d.Name]
+	if !ok || c.prog.Protos[idx].Def != d {
+		return
+	}
+	p := c.prog.Protos[idx]
+	effects := map[string]bool{}
+	for _, e := range d.Effects {
+		effects[e] = true
+	}
+	fs := c.newFunc(p, nil, effects, d.Name)
+	for _, tp := range d.TParams {
+		if !isPascal(tp) {
+			c.errAt(d.Pos, d.Name, "E-NAME-CASE", "", "type parameter `%s` must be PascalCase", tp)
+		}
+	}
+	for _, prm := range d.Params {
+		fs.declare(prm.Pos, prm.Name, false)
+		p.ParamCheck = append(p.ParamCheck, c.typeCheckFor(prm.Type, d.TParams))
+	}
+	p.RetCheck = c.typeCheckFor(d.Ret, d.TParams)
+	for i, r := range d.Requires {
+		fs.expr(r)
+		fs.emit(r.P(), OpRequire, i)
+	}
+	fs.push()
+	fs.block(d.Body, true)
+	fs.pop()
+	// A body ending in a bare local returns it without sharing: the frame dies, so ownership moves.
+	if n := len(d.Body.Stmts); n > 0 {
+		if es, ok := d.Body.Stmts[n-1].(*ExprStmt); ok {
+			if _, isIdent := es.X.(*Ident); isIdent && p.Code[len(p.Code)-1].Op == OpLoad {
+				p.Code[len(p.Code)-1].Op = OpLoadMove
+			}
+		}
+	}
+	fs.epilogue(d.Pos, d.Ensures)
+}
+
+// epilogue: the body's value is on the stack. `?` jumps land here with their value on the stack.
+func (fs *funcState) epilogue(pos Pos, ensures []Expr) {
+	for _, j := range fs.tryJumps {
+		fs.patch(j)
+	}
+	if len(ensures) == 0 && fs.proto.Def == nil {
+		fs.emit(pos, OpRet)
+		return
+	}
+	fs.push()
+	rs := fs.declare(pos, "result", false)
+	fs.proto.ResultSlot = rs
+	fs.emit(pos, OpStore, rs)
+	for i, e := range ensures {
+		fs.expr(e)
+		fs.emit(e.P(), OpEnsure, i)
+	}
+	fs.emit(pos, OpCheckRet)
+	fs.emit(pos, OpLoadMove, rs)
+	fs.emit(pos, OpRet)
+	fs.pop()
+}
+
+func (c *compiler) compileConst(k *ConstDecl) {
+	gi, ok := c.prog.GlobalIdx[k.Name]
+	if !ok {
+		return
+	}
+	p := c.prog.Protos[c.prog.Globals[gi].Proto]
+	if p.Code != nil {
+		return
+	}
+	fs := c.newFunc(p, nil, nil, k.Name)
+	fs.expr(k.X)
+	fs.finish(k.Pos)
+}
+
+func (c *compiler) compileTest(t *TestDecl) {
+	p := &Proto{Name: "test " + t.Name}
+	c.prog.Tests = append(c.prog.Tests, TestInfo{Name: t.Name, Proto: len(c.prog.Protos), Pos: t.Pos})
+	c.prog.Protos = append(c.prog.Protos, p)
+	fs := c.newFunc(p, nil, nil, t.Name)
+	fs.push()
+	n := len(t.Body.Stmts)
+	if n > 0 {
+		if es, ok := t.Body.Stmts[n-1].(*ExprStmt); ok {
+			if b, ok := es.X.(*Binary); ok && b.Op == "==" {
+				for _, s := range t.Body.Stmts[:n-1] {
+					fs.stmt(s, false)
+				}
+				fs.expr(b.L)
+				fs.expr(b.R)
+				fs.emit(b.Pos, OpTestEq)
+				fs.finish(t.Pos)
+				return
+			}
+		}
+	}
+	fs.block(t.Body, true)
+	fs.finish(t.Pos)
+}
+
+// finish ends a const or test body: `?` failures return their value directly.
+func (fs *funcState) finish(pos Pos) {
+	for _, j := range fs.tryJumps {
+		fs.patch(j)
+	}
+	fs.emit(pos, OpRet)
+}
+
+// ---- statements ----
+
+// block compiles statements; when wantValue, leaves the block's value (or unit) on the stack.
+func (fs *funcState) block(b *Block, wantValue bool) {
+	n := len(b.Stmts)
+	for i, s := range b.Stmts {
+		last := i == n-1
+		fs.stmt(s, last && wantValue)
+	}
+	if wantValue {
+		if n == 0 {
+			fs.emit(b.Pos, OpUnit)
+		} else if _, ok := b.Stmts[n-1].(*ExprStmt); !ok {
+			fs.emit(b.Pos, OpUnit)
+		}
+	}
+}
+
+func (fs *funcState) stmt(s Stmt, keep bool) {
+	switch s := s.(type) {
+	case *LetStmt:
+		fs.expr(s.X)
+		if b, ok := s.Pat.(*PBind); ok {
+			slot := fs.declare(b.Pos, b.Name, s.Mutable)
+			fs.emit(s.Pos, OpStore, slot)
+			return
+		}
+		tmp := fs.newSlot()
+		fs.emit(s.Pos, OpStore, tmp)
+		var fails []int
+		fs.pattern(tmp, s.Pat, &fails)
+		if len(fails) > 0 {
+			skip := fs.emit(s.Pos, OpJmp, 0)
+			for _, f := range fails {
+				fs.patch(f)
+			}
+			fs.emit(s.Pos, OpFail, fs.constIdx(Text("value does not match the `let` pattern")),
+				fs.constIdx(Text("E-RT-LET-PATTERN")))
+			fs.patch(skip)
+		}
+	case *AssignStmt:
+		fs.assign(s)
+	case *ExprStmt:
+		fs.expr(s.X)
+		if !keep {
+			fs.emit(s.Pos, OpPop)
+		}
+	}
+}
+
+// placeRoot returns the var behind an assignable place (x, x[i], x[i][j]) and its index expressions.
+func (fs *funcState) placeRoot(e Expr, what string) (*local, []Expr, bool) {
+	var idxs []Expr
+	for {
+		switch x := e.(type) {
+		case *Index:
+			idxs = append([]Expr{x.Idx}, idxs...)
+			e = x.X
+			continue
+		case *Ident:
+			l := fs.lookupLocal(x.Name)
+			if l == nil {
+				if _, ok := fs.lookupCapture(x.Name); ok {
+					fs.c.errAt(x.Pos, fs.owner, "E-MUT-CAPTURED", "", "`%s` is captured by this fn and cannot be %s",
+						x.Name, what)
+				} else {
+					fs.c.errAt(x.Pos, fs.owner, "E-MUT-NOT-VAR", "", "`%s` is not a local variable and cannot be %s",
+						x.Name, what)
+				}
+				return nil, nil, false
+			}
+			if !l.mutable {
+				fs.c.errAt(x.Pos, fs.owner, "E-MUT-NOT-VAR", "declare it with `var "+x.Name+" = ...`",
+					"`%s` is bound with `let` and cannot be %s", x.Name, what)
+				return nil, nil, false
+			}
+			return l, idxs, true
+		case *Field:
+			fs.c.errAt(x.Pos, fs.owner, "E-MUT-FIELD", "use `x = x with { "+x.Name+": ... }`",
+				"records are immutable; field `%s` cannot be %s", x.Name, what)
+			return nil, nil, false
+		default:
+			fs.c.errAt(e.P(), fs.owner, "E-MUT-NOT-VAR", "", "only a `var` (or an element of one) can be %s", what)
+			return nil, nil, false
+		}
+	}
+}
+
+func (fs *funcState) assign(s *AssignStmt) {
+	l, idxs, ok := fs.placeRoot(s.Target, "assigned")
+	if !ok {
+		return
+	}
+	if len(idxs) == 0 {
+		fs.expr(s.X)
+		fs.emit(s.Pos, OpStore, l.slot)
+		return
+	}
+	for _, ix := range idxs {
+		fs.expr(ix)
+	}
+	fs.expr(s.X)
+	fs.emit(s.Pos, OpMut, l.slot, len(idxs)-1, builtinIndex["__set_index"], 2)
+	fs.emit(s.Pos, OpPop)
+}
+
+// ---- patterns ----
+
+// pattern tests the value in slot against pat, binding names; failed tests append jumps to fails.
+func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
+	switch p := pat.(type) {
+	case *PWild:
+	case *PBind:
+		s := fs.declare(p.Pos, p.Name, false)
+		fs.emit(p.Pos, OpLoad, slot)
+		fs.emit(p.Pos, OpStore, s)
+	case *PLit:
+		fs.emit(p.Pos, OpLoadB, slot)
+		fs.expr(p.X)
+		fs.emit(p.Pos, OpEq)
+		*fails = append(*fails, fs.emit(p.Pos, OpJmpF, 0))
+	case *PCtor:
+		ci := fs.c.prog.Ctors[p.Name]
+		if ci == nil {
+			fs.c.errAt(p.Pos, fs.owner, "E-NAME-UNDEFINED", "", "unknown constructor `%s`", p.Name)
+			return
+		}
+		if len(p.Args) != len(ci.Fields) && !(len(p.Args) == 0 && ci.IsRecord) {
+			fs.c.errAt(p.Pos, fs.owner, "E-ARITY", "", "constructor `%s` has %d fields, pattern gives %d",
+				p.Name, len(ci.Fields), len(p.Args))
+			return
+		}
+		fs.emit(p.Pos, OpLoadB, slot)
+		fs.emit(p.Pos, OpTestTag, ci.ID)
+		*fails = append(*fails, fs.emit(p.Pos, OpJmpF, 0))
+		for i, a := range p.Args {
+			switch ap := a.(type) {
+			case *PWild:
+				continue
+			case *PBind:
+				s := fs.declare(ap.Pos, ap.Name, false)
+				fs.emit(ap.Pos, OpLoadB, slot)
+				fs.emit(ap.Pos, OpFieldAt, i)
+				fs.emit(ap.Pos, OpStore, s)
+			default:
+				tmp := fs.newSlot()
+				fs.emit(a.P(), OpLoadB, slot)
+				fs.emit(a.P(), OpFieldAt, i)
+				fs.emit(a.P(), OpStore, tmp)
+				fs.pattern(tmp, a, fails)
+			}
+		}
+	}
+}
+
+// ---- expressions ----
+
+func (fs *funcState) expr(e Expr) {
+	switch e := e.(type) {
+	case *IntLit:
+		fs.emit(e.Pos, OpConst, fs.constIdx(Int(e.V)))
+	case *FloatLit:
+		fs.emit(e.Pos, OpConst, fs.constIdx(Float(e.V)))
+	case *TextLit:
+		fs.emit(e.Pos, OpConst, fs.constIdx(Text(e.V)))
+	case *BoolLit:
+		if e.V {
+			fs.emit(e.Pos, OpTrue)
+		} else {
+			fs.emit(e.Pos, OpFalse)
+		}
+	case *Ident:
+		fs.ident(e, false)
+	case *ListLit:
+		for _, x := range e.Elems {
+			fs.expr(x)
+		}
+		fs.emit(e.Pos, OpList, len(e.Elems))
+	case *RecordLit:
+		fs.recordLit(e)
+	case *Call:
+		fs.call(e)
+	case *Field:
+		fs.borrowOrExpr(e.X)
+		fs.emit(e.Pos, OpGetField, fs.constIdx(Text(e.Name)))
+	case *Index:
+		fs.borrowOrExpr(e.X)
+		fs.expr(e.Idx)
+		fs.emit(e.Pos, OpIndex)
+	case *Unary:
+		fs.expr(e.X)
+		if e.Op == "not" {
+			fs.emit(e.Pos, OpNot)
+		} else {
+			fs.emit(e.Pos, OpNeg)
+		}
+	case *Binary:
+		fs.binary(e)
+	case *Range:
+		fs.expr(e.Lo)
+		fs.expr(e.Hi)
+		inc := 0
+		if e.Inclusive {
+			inc = 1
+		}
+		fs.emit(e.Pos, OpRange, inc)
+	case *If:
+		fs.ifExpr(e)
+	case *Match:
+		fs.match(e)
+	case *BlockExpr:
+		fs.push()
+		fs.block(e.B, true)
+		fs.pop()
+	case *For:
+		fs.forExpr(e)
+	case *While:
+		fs.whileExpr(e)
+	case *Break, *Continue:
+		fs.jumpOut(e)
+	case *Lambda:
+		fs.lambda(e)
+	case *With:
+		fs.expr(e.X)
+		names := make([]string, len(e.Fields))
+		for i, f := range e.Fields {
+			names[i] = f.Name
+			fs.expr(f.X)
+		}
+		fs.proto.NameLists = append(fs.proto.NameLists, names)
+		fs.emit(e.Pos, OpWith, len(fs.proto.NameLists)-1, len(e.Fields))
+	case *Try:
+		fs.expr(e.X)
+		fs.tryJumps = append(fs.tryJumps, fs.emit(e.Pos, OpTry, 0))
+	default:
+		panic(fmt.Sprintf("compiler: unhandled expression %T", e))
+	}
+}
+
+// borrowOrExpr loads a plain local without sharing it, for ops that read and do not retain.
+func (fs *funcState) borrowOrExpr(e Expr) {
+	if id, ok := e.(*Ident); ok {
+		if l := fs.lookupLocal(id.Name); l != nil {
+			fs.emit(id.Pos, OpLoadB, l.slot)
+			return
+		}
+	}
+	fs.expr(e)
+}
+
+func (fs *funcState) ident(e *Ident, asCallee bool) {
+	if l := fs.lookupLocal(e.Name); l != nil {
+		fs.emit(e.Pos, OpLoad, l.slot)
+		return
+	}
+	if ci, ok := fs.lookupCapture(e.Name); ok {
+		fs.emit(e.Pos, OpLoadCap, ci)
+		return
+	}
+	if gi, ok := fs.c.prog.GlobalIdx[e.Name]; ok {
+		fs.emit(e.Pos, OpGlobal, gi)
+		return
+	}
+	if di, ok := fs.c.prog.Defs[e.Name]; ok {
+		fs.checkEffects(e.Pos, e.Name, fs.c.defs[e.Name].Effects)
+		fs.emit(e.Pos, OpFunc, di)
+		return
+	}
+	if ci := fs.c.prog.Ctors[e.Name]; ci != nil {
+		if len(ci.Fields) == 0 {
+			fs.emit(e.Pos, OpData, ci.ID, 0)
+		} else {
+			fs.c.errAt(e.Pos, fs.owner, "E-CTOR-VALUE", "wrap it: `fn(x) => "+e.Name+"(x)`",
+				"constructor `%s` takes %d fields and cannot be used as a value", e.Name, len(ci.Fields))
+		}
+		return
+	}
+	if bi, ok := builtinIndex[e.Name]; ok && !strings.HasPrefix(e.Name, "__") {
+		b := builtinList[bi]
+		if b.Mutates {
+			fs.c.errAt(e.Pos, fs.owner, "E-MUT-VALUE", "", "`%s` mutates a var and cannot be used as a value", e.Name)
+		}
+		if b.Effect != "" {
+			fs.checkEffects(e.Pos, e.Name, []string{b.Effect})
+		}
+		fs.emit(e.Pos, OpBuiltin, bi)
+		return
+	}
+	fs.undefined(e.Pos, e.Name)
+}
+
+func (fs *funcState) undefined(pos Pos, name string) {
+	var cands []string
+	for f := fs; f != nil; f = f.parent {
+		for _, sc := range f.scopes {
+			for n := range sc {
+				cands = append(cands, n)
+			}
+		}
+	}
+	for n := range fs.c.prog.Defs {
+		cands = append(cands, n)
+	}
+	for n := range fs.c.prog.GlobalIdx {
+		cands = append(cands, n)
+	}
+	for n := range fs.c.prog.Ctors {
+		cands = append(cands, n)
+	}
+	for n := range builtinIndex {
+		if !strings.HasPrefix(n, "__") {
+			cands = append(cands, n)
+		}
+	}
+	best, bd := "", 3
+	sort.Strings(cands)
+	for _, cnd := range cands {
+		if d := editDistance(name, cnd); d < bd {
+			best, bd = cnd, d
+		}
+	}
+	fix := ""
+	if best != "" {
+		fix = "did you mean `" + best + "`?"
+	}
+	fs.c.errAt(pos, fs.owner, "E-NAME-UNDEFINED", fix, "`%s` is not defined", name)
+}
+
+func editDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(b)]
+}
+
+func (fs *funcState) checkEffects(pos Pos, callee string, needed []string) {
+	for _, e := range needed {
+		if fs.effects != nil && fs.effects[e] {
+			continue
+		}
+		if fs.effects == nil {
+			fs.c.errAt(pos, fs.owner, "E-EFFECT-UNDECLARED", "",
+				"`%s` needs effect %s, but constants and tests must be pure", callee, e)
+			continue
+		}
+		fs.c.errAt(pos, fs.owner, "E-EFFECT-UNDECLARED", fmt.Sprintf("add `effects [%s]` to `%s`", e, fs.owner),
+			"call to `%s` needs effect %s, which `%s` does not declare", callee, e, fs.owner)
+	}
+}
+
+func (fs *funcState) recordLit(e *RecordLit) {
+	ci := fs.c.prog.Types[e.Type]
+	if ci == nil {
+		if fs.c.prog.Ctors[e.Type] != nil {
+			fs.c.errAt(e.Pos, fs.owner, "E-RECORD-SYNTAX", "use `"+e.Type+"(...)`",
+				"`%s` is a union constructor; braces are for records", e.Type)
+		} else {
+			fs.c.errAt(e.Pos, fs.owner, "E-NAME-UNDEFINED", "", "unknown record type `%s`", e.Type)
+		}
+		return
+	}
+	given := map[string]Expr{}
+	for _, f := range e.Fields {
+		if _, dup := given[f.Name]; dup {
+			fs.c.errAt(f.Pos, fs.owner, "E-RECORD-FIELD", "", "field `%s` is given twice", f.Name)
+		}
+		given[f.Name] = f.X
+	}
+	for _, f := range e.Fields {
+		found := false
+		for _, n := range ci.Fields {
+			found = found || n == f.Name
+		}
+		if !found {
+			fs.c.errAt(f.Pos, fs.owner, "E-RECORD-FIELD", "", "`%s` has no field `%s` (fields: %s)", e.Type, f.Name,
+				strings.Join(ci.Fields, ", "))
+		}
+	}
+	for _, n := range ci.Fields {
+		x, ok := given[n]
+		if !ok {
+			fs.c.errAt(e.Pos, fs.owner, "E-RECORD-FIELD", "", "`%s` is missing field `%s`", e.Type, n)
+			fs.emit(e.Pos, OpUnit)
+			continue
+		}
+		fs.expr(x)
+	}
+	fs.emit(e.Pos, OpData, ci.ID, len(ci.Fields))
+}
+
+func (fs *funcState) call(e *Call) {
+	id, isIdent := e.Fn.(*Ident)
+	if !isIdent {
+		fs.expr(e.Fn)
+		for _, a := range e.Args {
+			fs.expr(a)
+		}
+		fs.emit(e.Pos, OpCall, len(e.Args))
+		return
+	}
+	name := id.Name
+	// A local holding a function value shadows global names (not for method syntax).
+	if !e.Method {
+		if l := fs.lookupLocal(name); l != nil {
+			fs.emit(id.Pos, OpLoad, l.slot)
+			fs.args(e.Args)
+			fs.emit(e.Pos, OpCall, len(e.Args))
+			return
+		}
+		if _, ok := fs.capIdx[name]; ok || fs.isCapturable(name) {
+			ci, _ := fs.lookupCapture(name)
+			fs.emit(id.Pos, OpLoadCap, ci)
+			fs.args(e.Args)
+			fs.emit(e.Pos, OpCall, len(e.Args))
+			return
+		}
+	}
+	if di, ok := fs.c.prog.Defs[name]; ok {
+		d := fs.c.defs[name]
+		if len(e.Args) != len(d.Params) {
+			fs.c.errAt(e.Pos, fs.owner, "E-ARITY", "", "`%s` takes %d arguments, got %d", name, len(d.Params),
+				len(e.Args))
+		}
+		fs.checkEffects(e.Pos, name, d.Effects)
+		fs.args(e.Args)
+		fs.emit(e.Pos, OpCallFn, di, len(e.Args))
+		return
+	}
+	if ci := fs.c.prog.Ctors[name]; ci != nil {
+		if len(e.Args) != len(ci.Fields) {
+			fs.c.errAt(e.Pos, fs.owner, "E-ARITY", "", "constructor `%s` takes %d fields, got %d", name,
+				len(ci.Fields), len(e.Args))
+		}
+		fs.args(e.Args)
+		fs.emit(e.Pos, OpData, ci.ID, len(e.Args))
+		return
+	}
+	if bi, ok := builtinIndex[name]; ok && !strings.HasPrefix(name, "__") {
+		b := builtinList[bi]
+		if len(e.Args) < b.Min || len(e.Args) > b.Max {
+			want := fmt.Sprint(b.Min)
+			if b.Max != b.Min {
+				want = fmt.Sprintf("%d to %d", b.Min, b.Max)
+			}
+			fs.c.errAt(e.Pos, fs.owner, "E-ARITY", "", "`%s` takes %s arguments, got %d", name, want, len(e.Args))
+			return
+		}
+		if b.Effect != "" {
+			fs.checkEffects(e.Pos, name, []string{b.Effect})
+		}
+		if b.Mutates {
+			l, idxs, ok := fs.placeRoot(e.Args[0], "changed by `"+name+"`")
+			if !ok {
+				return
+			}
+			for _, ix := range idxs {
+				fs.expr(ix)
+			}
+			fs.args(e.Args[1:])
+			fs.emit(e.Pos, OpMut, l.slot, len(idxs), bi, len(e.Args)-1)
+			return
+		}
+		for i, a := range e.Args {
+			if i == 0 && b.Borrow {
+				fs.borrowOrExpr(a)
+			} else {
+				fs.expr(a)
+			}
+		}
+		fs.emit(e.Pos, OpCallBuiltin, bi, len(e.Args))
+		return
+	}
+	if e.Method {
+		fs.c.errAt(id.Pos, fs.owner, "E-NAME-UNDEFINED", "", "no function `%s` for method call `.%s(...)`", name, name)
+		return
+	}
+	fs.undefined(id.Pos, name)
+}
+
+func (fs *funcState) isCapturable(name string) bool {
+	for f := fs.parent; f != nil; f = f.parent {
+		if f.lookupLocal(name) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (fs *funcState) args(as []Expr) {
+	for _, a := range as {
+		fs.expr(a)
+	}
+}
+
+var binOps = map[string]Op{"+": OpAdd, "-": OpSub, "*": OpMul, "/": OpDiv, "%": OpMod, "++": OpConcat,
+	"==": OpEq, "!=": OpNe, "<": OpLt, "<=": OpLe, ">": OpGt, ">=": OpGe}
+
+func (fs *funcState) binary(e *Binary) {
+	switch e.Op {
+	case "and":
+		fs.expr(e.L)
+		j := fs.emit(e.Pos, OpJmpFKeep, 0)
+		fs.expr(e.R)
+		fs.patch(j)
+		return
+	case "or":
+		fs.expr(e.L)
+		j := fs.emit(e.Pos, OpJmpTKeep, 0)
+		fs.expr(e.R)
+		fs.patch(j)
+		return
+	}
+	fs.expr(e.L)
+	fs.expr(e.R)
+	fs.emit(e.Pos, binOps[e.Op])
+}
+
+func (fs *funcState) ifExpr(e *If) {
+	var ends []int
+	for i, cond := range e.Conds {
+		fs.expr(cond)
+		next := fs.emit(cond.P(), OpJmpF, 0)
+		fs.push()
+		fs.block(e.Thens[i], true)
+		fs.pop()
+		ends = append(ends, fs.emit(e.Pos, OpJmp, 0))
+		fs.patch(next)
+	}
+	if e.Else != nil {
+		fs.push()
+		fs.block(e.Else, true)
+		fs.pop()
+	} else {
+		fs.emit(e.Pos, OpUnit)
+	}
+	for _, j := range ends {
+		fs.patch(j)
+	}
+}
+
+func (fs *funcState) match(e *Match) {
+	fs.expr(e.Scrut)
+	tmp := fs.newSlot()
+	fs.emit(e.Pos, OpStore, tmp)
+	fs.checkExhaustive(e)
+	var ends []int
+	for _, arm := range e.Arms {
+		fs.push()
+		var fails []int
+		fs.pattern(tmp, arm.Pat, &fails)
+		if arm.Guard != nil {
+			fs.expr(arm.Guard)
+			fails = append(fails, fs.emit(arm.Guard.P(), OpJmpF, 0))
+		}
+		fs.expr(arm.Body)
+		fs.pop()
+		ends = append(ends, fs.emit(arm.Pos, OpJmp, 0))
+		for _, f := range fails {
+			fs.patch(f)
+		}
+	}
+	fs.emit(e.Pos, OpFail, fs.constIdx(Text("no match arm fits the value")), fs.constIdx(Text("E-RT-MATCH")))
+	for _, j := range ends {
+		fs.patch(j)
+	}
+}
+
+func irrefutable(p Pattern) bool {
+	switch p.(type) {
+	case *PWild, *PBind:
+		return true
+	}
+	return false
+}
+
+func (fs *funcState) checkExhaustive(e *Match) {
+	covered := map[string]bool{}
+	var siblings []string
+	for _, arm := range e.Arms {
+		if arm.Guard != nil {
+			continue
+		}
+		switch p := arm.Pat.(type) {
+		case *PWild, *PBind:
+			return
+		case *PCtor:
+			ci := fs.c.prog.Ctors[p.Name]
+			if ci == nil {
+				return
+			}
+			if ci.IsRecord {
+				all := true
+				for _, a := range p.Args {
+					all = all && irrefutable(a)
+				}
+				if all {
+					return
+				}
+				continue
+			}
+			siblings = ci.Siblings
+			all := true
+			for _, a := range p.Args {
+				all = all && irrefutable(a)
+			}
+			if all {
+				covered[p.Name] = true
+			}
+		case *PLit:
+			if b, ok := p.X.(*BoolLit); ok {
+				covered[fmt.Sprint(b.V)] = true
+				siblings = []string{"true", "false"}
+			}
+		}
+	}
+	var missing []string
+	for _, s := range siblings {
+		if !covered[s] {
+			missing = append(missing, s)
+		}
+	}
+	if siblings != nil && len(missing) == 0 {
+		return
+	}
+	if len(missing) > 0 {
+		fs.c.errAt(e.Pos, fs.owner, "E-MATCH-NONEXHAUSTIVE", "add arms for: "+strings.Join(missing, ", "),
+			"match does not cover: %s", strings.Join(missing, ", "))
+		return
+	}
+	fs.c.errAt(e.Pos, fs.owner, "E-MATCH-NONEXHAUSTIVE", "add a final `_ -> ...` arm",
+		"match on literals needs a final `_` arm")
+}
+
+func (fs *funcState) forExpr(e *For) {
+	mark := fs.newSlot()
+	fs.emit(e.Pos, OpMark, mark)
+	loop := &loopCtx{markSlot: mark}
+	fs.push()
+	var top, exitJ int
+	var counter int
+	if r, ok := e.Iter.(*Range); ok && len(e.Vars) == 1 {
+		fs.expr(r.Lo)
+		fs.expr(r.Hi)
+		if r.Inclusive {
+			fs.emit(e.Pos, OpConst, fs.constIdx(Int(1)))
+			fs.emit(e.Pos, OpAdd)
+		}
+		end := fs.newSlot()
+		fs.emit(e.Pos, OpStore, end)
+		counter = fs.declare(e.Pos, e.Vars[0], false)
+		fs.emit(e.Pos, OpStore, counter)
+		top = fs.here()
+		exitJ = fs.emit(e.Pos, OpForRange, counter, end, 0)
+	} else {
+		fs.expr(e.Iter)
+		it := fs.newSlot()
+		fs.emit(e.Pos, OpIterInit, it)
+		top = fs.here()
+		exitJ = fs.emit(e.Pos, OpIterNext, it, len(e.Vars), 0)
+		slots := make([]int, len(e.Vars))
+		for i, v := range e.Vars {
+			slots[i] = fs.declare(e.Pos, v, false)
+		}
+		for i := len(slots) - 1; i >= 0; i-- {
+			fs.emit(e.Pos, OpStore, slots[i])
+		}
+		counter = -1
+	}
+	fs.loops = append(fs.loops, loop)
+	fs.push()
+	fs.block(e.Body, false)
+	fs.pop()
+	fs.loops = fs.loops[:len(fs.loops)-1]
+	for _, c := range loop.continues {
+		fs.patch(c)
+	}
+	if counter >= 0 {
+		fs.emit(e.Pos, OpIncr, counter)
+	}
+	fs.emit(e.Pos, OpJmp, top)
+	fs.patch(exitJ)
+	for _, b := range loop.breaks {
+		fs.patch(b)
+	}
+	fs.pop()
+	fs.emit(e.Pos, OpUnit)
+}
+
+func (fs *funcState) whileExpr(e *While) {
+	mark := fs.newSlot()
+	fs.emit(e.Pos, OpMark, mark)
+	loop := &loopCtx{markSlot: mark}
+	top := fs.here()
+	fs.expr(e.Cond)
+	exitJ := fs.emit(e.Pos, OpJmpF, 0)
+	fs.loops = append(fs.loops, loop)
+	fs.push()
+	fs.block(e.Body, false)
+	fs.pop()
+	fs.loops = fs.loops[:len(fs.loops)-1]
+	for _, c := range loop.continues {
+		fs.patch(c)
+	}
+	fs.emit(e.Pos, OpJmp, top)
+	fs.patch(exitJ)
+	for _, b := range loop.breaks {
+		fs.patch(b)
+	}
+	fs.emit(e.Pos, OpUnit)
+}
+
+func (fs *funcState) jumpOut(e Expr) {
+	if len(fs.loops) == 0 {
+		fs.c.errAt(e.P(), fs.owner, "E-LOOP-OUTSIDE", "", "`break` and `continue` must be inside a loop")
+		fs.emit(e.P(), OpUnit)
+		return
+	}
+	loop := fs.loops[len(fs.loops)-1]
+	fs.emit(e.P(), OpReset, loop.markSlot)
+	j := fs.emit(e.P(), OpJmp, 0)
+	if _, ok := e.(*Break); ok {
+		loop.breaks = append(loop.breaks, j)
+	} else {
+		loop.continues = append(loop.continues, j)
+	}
+	fs.emit(e.P(), OpUnit) // unreachable; keeps the expression's stack shape
+}
+
+func (fs *funcState) lambda(e *Lambda) {
+	p := &Proto{Name: fs.owner + ".fn@" + e.Pos.String(), NParams: len(e.Params), IsLambda: true}
+	idx := len(fs.c.prog.Protos)
+	fs.c.prog.Protos = append(fs.c.prog.Protos, p)
+	inner := fs.c.newFunc(p, fs, fs.effects, fs.owner)
+	for _, prm := range e.Params {
+		inner.declare(prm.Pos, prm.Name, false)
+		p.ParamCheck = append(p.ParamCheck, fs.c.typeCheckFor(prm.Type, nil))
+	}
+	p.RetCheck = typeCheck{skip: true}
+	inner.expr(e.Body)
+	inner.epilogue(e.Pos, nil)
+	for _, cp := range inner.caps {
+		if cp.fromLocal {
+			fs.emit(e.Pos, OpLoad, cp.idx)
+		} else {
+			fs.emit(e.Pos, OpLoadCap, cp.idx)
+		}
+	}
+	fs.emit(e.Pos, OpClosure, idx, len(inner.caps))
+}

@@ -1,0 +1,7 @@
+// expect: E-MUT-NOT-VAR
+def f() -> Int
+body
+  let xs = [1]
+  xs.push(2)
+  length(xs)
+end f

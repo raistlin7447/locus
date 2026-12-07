@@ -1,0 +1,88 @@
+# Design
+
+Locus starts from the draft spec "Locus: A Language Built for LLM Authors"
+(https://claude.ai/artifact/FGC6FpYD3W6PDBVUNCzyuz). That spec is a starting point, not a requirement
+list. This file records what v0 takes from it, what it changes for Advent of Code, and why.
+
+## Goal
+
+A rudimentary compiler and language in which Claude writes each Advent of Code 2026 solution, with
+the toolchain catching mistakes before they become wrong answers. We extend the language and its
+standard library as each puzzle demands.
+
+## Architecture
+
+```
+source .loc ──▶ lexer ──▶ parser ──▶ AST ──▶ compiler/checker ──▶ bytecode ──▶ stack VM
+                (lexer.go) (parser.go) (ast.go) (compiler.go)    (bytecode.go)  (vm.go, builtins.go)
+```
+
+File names are from the Go implementation in `impl/go/internal/lang/`.
+
+## Repositories and implementations
+
+- This repo holds the language: `spec/` (shared by every implementation), `tests/conformance/`, and one
+  directory per implementation under `impl/`. Implementations are interchangeable behind the
+  command-line contract in `spec/CLI.md`. `scripts/conformance.ps1` tests a binary only through that
+  contract, so the same suite judges Go, Rust, or anything else.
+- Solutions live in a separate repo (`AoC2026`, `locus/dayNN/dayNN.loc`) that uses whichever binary
+  `$env:LOCUS` names. Every solution carries the puzzle's example as `test` blocks, so
+  `conformance.ps1 -Extra ..\AoC2026\locus` turns all solved days into regression tests without
+  publishing anyone's puzzle input.
+
+- Implementation language: Go 1.22, standard library only. It was already installed; Rust was not.
+  The spec defaulted to Rust; a Rust port can live in `impl/rust/` and be compared on the same suite.
+- One pass over the AST resolves names, checks arity, effects, naming, exhaustiveness and mutation
+  rules, and emits bytecode. Diagnostics are collected rather than stopping at the first.
+- The VM is a stack machine with per-call frames (`vm.go`). Recursion does not use the Go stack, so deep
+  recursion is limited only by `MaxDepth`.
+- Values are a tagged struct (`value.go`). Ints and floats do not allocate.
+
+## Kept from the spec
+
+| Spec | v0 |
+| --- | --- |
+| LANG-1 keyword blocks with labeled terminators | Yes; mismatches name the open block (E-PARSE-TERMINATOR) |
+| LANG-2 header order | Yes, enforced (E-PARSE-CLAUSE-ORDER) |
+| LANG-3 everything is an expression, `?` early exit | Yes. `break`/`continue` added (see below) |
+| LANG-6 naming enforced | Yes (E-NAME-CASE) |
+| LANG-7 overflow is a failure, never a wrap | Yes |
+| LANG-9 records, unions, Option, Result, Pair, no null or tuples | Yes |
+| LANG-12 exhaustive matching | Yes, top-level constructors and Bool |
+| LANG-13 immutable records with `with` | Yes |
+| LANG-14/15 declared effects, exact call reported | Yes, statically |
+| LANG-19 tests, test clause must name a real test | Yes (example tests; no properties yet) |
+| LANG-22 no exceptions, implicit conversions, default args, globals | Yes |
+| VER-7 contracts as runtime assertions | Yes; `--release` turns them off |
+| RT-1 structured runtime failures with call chain | Yes (code, args, stack) |
+| RT-3 `trace` in pure code | Yes |
+| TOOL-1 JSON diagnostics | `--json` flag; human text is the default for AoC work |
+
+## Changed for v0 (decisions)
+
+- **Q5 local mutation: yes.** `var` locals with in-place updates. AoC is full of grids, BFS queues and
+  visited sets; pure recursion would make solutions longer and slower. Mutation stays local, because
+  collections have value semantics: a var's collection is copied on write once it has been shared.
+  No caller or callee can see another's changes.
+- **Q6 loops: yes.** `for ... in`, `while`, `break`, `continue`.
+- **Types are checked at runtime in v0.** Signatures are required and their outer kind is verified on
+  every call and return. Static inference (LANG-10 generics, LANG-11 refinements) is the next big
+  milestone. Annotations are already written in the static form, so code will not need rewriting.
+- **`Int`/`Float` instead of `Int64`/`Float64`.** Shorter, and they are the only numeric types.
+- **Method syntax.** `a.f(b)` is sugar for `f(a, b)`, so chains read left to right.
+- **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
+- **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
+  passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads
+  the input.
+- **Single-file programs.** `namespace` is parsed; `use`, the content-addressed store, Git drivers, SMT
+  and property testing (STORE, VC, VER-2..6) are out of scope until the language needs them.
+
+## Value semantics implementation
+
+Collections carry a `frozen` flag. An unfrozen collection has exactly one owner (a var slot or an
+unfrozen parent), so it is mutated in place. Any read that lets a value escape (load into another
+binding, pass as an argument, read an element out) calls `share`, which sets the flag. A mutation
+through a var first clones a frozen collection shallowly, which marks the children shared. The
+compiler uses non-sharing loads (`LOAD_B`) only for builtins that read without retaining (`length`,
+`contains`, `get`, indexing...). That keeps `seen.contains(p)` followed by `seen.add(p)` O(1).
+A function's final expression is returned without sharing because its frame is dead.

@@ -1,0 +1,189 @@
+namespace tour
+
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+type Shape = union
+  Circle(radius: Int)
+  Rect(w: Int, h: Int)
+  Empty
+end Shape
+
+const sample = """
+  1abc2
+  pqr3stu8vwx
+  a1b2c3d4e5f
+  treb7uchet
+  """
+
+def area(s: Shape) -> Int
+  ensures result >= 0
+  why "Integer area; circles use 3 for pi."
+  test area_rect
+body
+  match s
+    Circle(r) -> 3 * r * r
+    Rect(w, h) -> w * h
+    Empty -> 0
+  end match
+end area
+
+def calibration(line: Text) -> Int
+  requires length(line) > 0
+body
+  let digits = chars(line).filter(fn(c) => is_digit(c))
+  to_int(first(digits) ++ last(digits))
+end calibration
+
+def neighbors(p: Point) -> List[Point]
+body
+  [p with { x: p.x + 1 }, p with { x: p.x - 1 }, p with { y: p.y + 1 }, p with { y: p.y - 1 }]
+end neighbors
+
+def bfs(start: Point, limit: Int) -> Int
+  why "Counts cells within `limit` steps on an open grid."
+body
+  var seen = set_of([start])
+  var queue = [Pair { first: start, second: 0 }]
+  var head = 0
+  while head < length(queue) do
+    let cur = queue[head]
+    head = head + 1
+    if cur.second < limit then
+      for n in neighbors(cur.first) do
+        if not seen.contains(n) then
+          seen.add(n)
+          queue.push(pair(n, cur.second + 1))
+        end if
+      end for
+    end if
+  end while
+  length(seen)
+end bfs
+
+def safe_div(a: Int, b: Int) -> Result[Int, Text]
+body
+  if b == 0 then Err("divide by zero") else Ok(a / b) end if
+end safe_div
+
+def sum_divs(a: Int, b: Int, c: Int) -> Result[Int, Text]
+body
+  let x = safe_div(a, b)?
+  let y = safe_div(a, c)?
+  Ok(x + y)
+end sum_divs
+
+def grid_demo() -> Int
+body
+  var grid = lines("..#\n.#.\n#..").map(chars)
+  grid[0][0] = "#"
+  let copy = grid
+  grid[2][2] = "#"
+  var total = 0
+  for r, row in grid do
+    for c, cell in row do
+      if cell == "#" then total = total + 1 end if
+    end for
+  end for
+  let copy_total = copy.flatten().count(fn(c) => c == "#")
+  total * 10 + copy_total
+end grid_demo
+
+def collatz(n: Int) -> Int
+body
+  var steps = 0
+  var x = n
+  while x != 1 do
+    x = if x % 2 == 0 then x / 2 else 3 * x + 1 end if
+    steps = steps + 1
+  end while
+  steps
+end collatz
+
+def first_big(xs: List[Int]) -> Int
+body
+  var found = -1
+  for x in xs do
+    if x > 10 then
+      found = x
+      break
+    end if
+  end for
+  found
+end first_big
+
+def part1(input: Text) -> Int
+body
+  lines(input).map(calibration).sum()
+end part1
+
+def part2(input: Text) -> Int
+body
+  var counts = empty_map()
+  for w in words(input) do
+    counts[w] = counts.get_or(w, 0) + 1
+  end for
+  counts.values().max()
+end part2
+
+test area_rect
+  area(Rect(3, 4)) == 12
+end area_rect
+
+test calibration_sample
+  part1(sample) == 142
+end calibration_sample
+
+test bfs_diamond
+  bfs(Point { x: 0, y: 0 }, 2) == 13
+end bfs_diamond
+
+test try_propagates
+  sum_divs(10, 0, 2) == Err("divide by zero") and sum_divs(10, 2, 5) == Ok(7)
+end try_propagates
+
+test value_semantics
+  grid_demo() == 54
+end value_semantics
+
+test collatz_27
+  collatz(27) == 111
+end collatz_27
+
+test break_works
+  first_big([1, 5, 30, 40]) == 30
+end break_works
+
+test floored_math
+  -7 / 2 == -4 and -7 % 3 == 2 and 7 % -3 == -2
+end floored_math
+
+test ints_parse
+  ints("x=-3, y=14 a-b 5") == [-3, 14, 5]
+end ints_parse
+
+test heap_order
+  let popped = do
+    var h = empty_heap()
+    h.push(5, "e")
+    h.push(1, "a")
+    h.push(3, "c")
+    let a = h.pop()
+    let b = h.pop()
+    [a.second, b.second]
+  end do
+  popped == ["a", "c"]
+end heap_order
+
+test sort_and_fold
+  let xs = [5, 3, 9, 1]
+  sort(xs) == [1, 3, 5, 9] and xs.fold(0, fn(acc, x) => acc + x) == 18 and sort_by(xs, fn(x) => -x) == [9, 5, 3, 1]
+end sort_and_fold
+
+test closures_capture
+  let k = 10
+  let add_k = fn(x) => x + k
+  [1, 2].map(add_k) == [11, 12]
+end closures_capture

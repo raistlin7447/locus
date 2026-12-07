@@ -1,0 +1,5 @@
+// expect: E-RT-KEY
+test missing_key
+  let m = map_of([pair("a", 1)])
+  m["b"] == 0
+end missing_key

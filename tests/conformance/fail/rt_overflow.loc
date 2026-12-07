@@ -1,0 +1,4 @@
+// expect: E-RT-OVERFLOW
+test overflow
+  9223372036854775807 + 1 == 0
+end overflow

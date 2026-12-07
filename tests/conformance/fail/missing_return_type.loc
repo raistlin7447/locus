@@ -1,0 +1,5 @@
+// expect: E-PARSE-RETURN-TYPE
+def f(x: Int)
+body
+  x
+end f

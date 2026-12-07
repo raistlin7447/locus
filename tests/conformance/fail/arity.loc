@@ -1,0 +1,10 @@
+// expect: E-ARITY
+def f(x: Int) -> Int
+body
+  x
+end f
+
+def g() -> Int
+body
+  f(1, 2)
+end g

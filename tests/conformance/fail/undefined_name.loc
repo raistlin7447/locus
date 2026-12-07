@@ -1,0 +1,5 @@
+// expect: E-NAME-UNDEFINED
+def f(x: Int) -> Int
+body
+  x + lenght([1])
+end f

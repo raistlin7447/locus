@@ -1,0 +1,6 @@
+// expect: E-TEST-UNDEFINED
+def f(x: Int) -> Int
+  test f_works
+body
+  x
+end f

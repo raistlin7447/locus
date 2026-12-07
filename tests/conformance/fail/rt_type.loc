@@ -1,0 +1,9 @@
+// expect: E-RT-TYPE
+def twice(x: Int) -> Int
+body
+  x * 2
+end twice
+
+test wrong_arg
+  twice(to_float(2)) == 4
+end wrong_arg
