@@ -50,12 +50,12 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 ## Maps and sets
 | Function | Result |
 | --- | --- |
-| `empty_map()`, `map_of(pairs)` | `Map`; insertion-ordered iteration (`remove` moves the last key into the gap) |
+| `empty_map()`, `map_of(pairs)` | `Map`; iterates in insertion order, also after `remove` (a key added again goes last) |
 | `empty_map(d)` | a `Map` whose missing keys read as `d`; `m[k].push(x)` and `m[k] += 1` start from it |
 | `m[k]`, `get(m, k)`, `get_or(m, k, d)`, `contains(m, k)` | lookup |
 | `keys(m)`, `values(m)`, `entries(m)` | `List`, `List`, `List[Pair]` |
 | `m[k] = v`, `remove(m, k)`, `clear(m)` | **mut** |
-| `empty_set()`, `set_of(seq_or_text)` | `Set` |
+| `empty_set()`, `set_of(seq_or_text)` | `Set`; insertion-ordered like a Map |
 | `contains(s, x)`, `union(a, b)`, `intersect(a, b)`, `difference(a, b)` | |
 | `add(s, x)` → `Bool` (true if new), `remove(s, x)` → `Bool` | **mut** |
 

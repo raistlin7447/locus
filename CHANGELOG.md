@@ -6,9 +6,11 @@
   conformance suite and every AoC day with output identical to Go's, and runs 9 of the 12 AoC parts
   faster (day 6: 0.87 and 1.23 ms against 1.30 and 1.90; day 4 part 2 is still slower, 12.5 ms against
   10.6), with every whole run 1 to 7 ms quicker. See DESIGN.md "Rust implementation".
-- STDLIB.md now says how a Float displays (`str(1000000.0) == "1e+06"`) and that `remove` on a Map or Set
-  moves the last key into the removed one's place, which is what Go always did; both pinned by
-  `pass/display_and_removal.loc`.
+- Maps and Sets keep insertion order after `remove` (it moved the last key into the removed one's
+  place, contrary to STDLIB.md); a key added again goes last. Removal is still O(1): it leaves a hole
+  that iteration skips, compacted once holes are half the entries. Both implementations.
+- STDLIB.md now says how a Float displays: `str(2.0) == "2.0"`, `str(1000000.0) == "1e+06"`.
+  `pass/display_and_removal.loc` covers both.
 - `empty_map(d)`: a map whose missing keys read as `d`, so `adj[a].push(b)` groups and `tally[w] += 1`
   counts without `get_or` (Python's `defaultdict`). Only written keys are in the map. `pass/default_maps.loc`.
 - `bfs(starts, next)` searches from a List or Set of states at once, each at distance 0; the checker

@@ -124,9 +124,9 @@ func seq(fn string, v Value) []Value {
 	case KList:
 		return v.L().items
 	case KSet:
-		return v.St().items
+		return v.St().live()
 	case KMap:
-		return v.M().keys
+		return v.M().live()
 	case KRange:
 		r := v.R()
 		if r.hi-r.lo > 100_000_000 {
@@ -440,9 +440,9 @@ func registerList() {
 		case KList:
 			return Int(int64(len(a[0].L().items)))
 		case KMap:
-			return Int(int64(len(a[0].M().keys)))
+			return Int(int64(a[0].M().n()))
 		case KSet:
-			return Int(int64(len(a[0].St().items)))
+			return Int(int64(a[0].St().n()))
 		case KHeap:
 			return Int(int64(len(a[0].H().prios)))
 		case KRange:
@@ -996,22 +996,23 @@ func registerCollections() {
 		if a[0].K() != KMap {
 			panic(typeErr("keys", "a Map", a[0]))
 		}
-		return NewList(sharedCopy(a[0].M().keys))
+		return NewList(sharedCopy(a[0].M().live()))
 	}).borrow()
 	def("values", 1, 1, func(vm *VM, a []Value) Value {
 		if a[0].K() != KMap {
 			panic(typeErr("values", "a Map", a[0]))
 		}
-		return NewList(sharedCopy(a[0].M().vals))
+		return NewList(sharedCopy(a[0].M().liveVals()))
 	}).borrow()
 	def("entries", 1, 1, func(vm *VM, a []Value) Value {
 		if a[0].K() != KMap {
 			panic(typeErr("entries", "a Map", a[0]))
 		}
 		m := a[0].M()
-		out := make([]Value, len(m.keys))
-		for i := range m.keys {
-			out[i] = pair(m.keys[i], share(m.vals[i]))
+		keys, vals := m.live(), m.liveVals()
+		out := make([]Value, len(keys))
+		for i := range keys {
+			out[i] = pair(keys[i], share(vals[i]))
 		}
 		return NewList(out)
 	}).borrow()
@@ -1022,12 +1023,12 @@ func registerCollections() {
 			}
 			x, y := a[0].St(), a[1].St()
 			out := NewSet()
-			for _, v := range x.items {
+			for _, v := range x.live() {
 				if keep(true, y.has(v)) {
 					out.add(v)
 				}
 			}
-			for _, v := range y.items {
+			for _, v := range y.live() {
 				if keep(x.has(v), true) {
 					out.add(v)
 				}

@@ -6,15 +6,78 @@ test float_display
     == ["0.5", "2.0", "-3.25", "100000.0", "1e+06", "0.0001", "1e-05", "0.3333333333333333", "1.23456789e+08"]
 end float_display
 
-// Removing a key moves the last key into its place; later keys still come last.
-test removal_order
+// Maps and Sets keep insertion order after `remove`; a key added again goes last.
+test removal_keeps_order
   do
     var m = map_of([pair("a", 1), pair("b", 2), pair("c", 3), pair("d", 4)])
     remove(m, "a")
+    remove(m, "c")
     m["e"] = 5
+    m["a"] = 6
     var s = set_of([1, 2, 3, 4])
     remove(s, 2)
     add(s, 9)
-    keys(m) == ["d", "b", "c", "e"] and to_list(s) == [1, 4, 3, 9]
+    add(s, 2)
+    keys(m) == ["b", "d", "e", "a"] and values(m) == [2, 4, 5, 6] and to_list(s) == [1, 3, 4, 9, 2]
+      and length(m) == 4 and length(s) == 5
   end do
-end removal_order
+end removal_keeps_order
+
+test removal_of_the_last_and_every_key
+  do
+    var m = map_of([pair(1, "x"), pair(2, "y"), pair(3, "z")])
+    remove(m, 3)
+    remove(m, 1)
+    m[4] = "w"
+    var e = map_of([pair(1, 1)])
+    remove(e, 1)
+    show(m) == "map_of([Pair { first: 2, second: \"y\" }, Pair { first: 4, second: \"w\" }])"
+      and is_empty(e) and keys(e) == [] and get(m, 1) == None and m[2] == "y"
+  end do
+end removal_of_the_last_and_every_key
+
+// Many removals (enough to compact the storage), then loops, indexes and lookups see only live keys.
+test many_removals
+  do
+    var m = empty_map()
+    var s = empty_set()
+    for i in 0..100 do
+      m[i] = i * i
+      add(s, i)
+    end for
+    for i in 0..100 do
+      if i % 3 != 0 then
+        remove(m, i)
+        remove(s, i)
+      end if
+    end for
+    var ks = []
+    for k, v in m do
+      push(ks, k)
+      assert(v == k * k)
+    end for
+    var idx = []
+    for i, x in s do
+      push(idx, i)
+    end for
+    ks == range(0, 100, 3) and to_list(s) == range(0, 100, 3) and idx == range(0, 34)
+      and length(m) == 34 and contains(m, 99) and not contains(m, 98) and m.entries()[1] == pair(3, 9)
+      and s.map(_ * 2).take(3) == [0, 6, 12] and sum(s) == 1683
+  end do
+end many_removals
+
+// Holes are invisible to equality, hashing and copies.
+test removal_and_values
+  do
+    var a = map_of([pair("x", 1), pair("y", 2), pair("z", 3)])
+    let before = a
+    remove(a, "y")
+    let b = map_of([pair("x", 1), pair("z", 3)])
+    var seen = empty_set()
+    add(seen, a)
+    var t = set_of([5, 6, 7])
+    remove(t, 6)
+    a == b and contains(seen, b) and keys(before) == ["x", "y", "z"]
+      and t == set_of([7, 5]) and set_of([t]) == set_of([set_of([5, 7])])
+  end do
+end removal_and_values

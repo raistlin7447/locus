@@ -1077,16 +1077,28 @@ impl<'p> Vm<'p> {
                 } => {
                     let i = int!(idx) as usize;
                     let two = b != NO_REG;
+                    if i == 0 {
+                        // The loop walks its own copy by position, so it drops removed keys' holes first:
+                        // positions then count the live elements, which `for i, x in s` exposes.
+                        let compact = match &*r!(src) {
+                            Value::Set(s) if s.has_holes() => Some(Value::Set(Rc::new(s.compacted()))),
+                            Value::Map(m) if m.has_holes() => Some(Value::Map(Rc::new(m.compacted()))),
+                            _ => None,
+                        };
+                        if let Some(c) = compact {
+                            r!(src).set(c);
+                        }
+                    }
                     let next: Option<(Value, Value)> = match &*r!(src) {
                         Value::List(l) => l.get(i).map(|x| (Value::Int(i as i64), x.clone())),
-                        Value::Set(s) => s.items.get(i).map(|x| (Value::Int(i as i64), x.clone())),
+                        Value::Set(s) => (i < s.slots()).then(|| (Value::Int(i as i64), s.item_at(i).clone())),
                         Value::Map(m) => {
-                            if i >= m.keys.len() {
+                            if i >= m.slots() {
                                 None
                             } else if two {
-                                Some((m.keys[i].clone(), m.vals[i].clone()))
+                                Some((m.key_at(i).clone(), m.val_at(i).clone()))
                             } else {
-                                Some((Value::Unit, m.keys[i].clone()))
+                                Some((Value::Unit, m.key_at(i).clone()))
                             }
                         }
                         Value::Range(rg) => {
@@ -1303,11 +1315,10 @@ fn unique_child<'v>(p: &Program, c: &'v mut Value, idx: &Value) -> R<&'v mut Val
                     let Some(d) = m.dflt.clone() else {
                         return Err(rt("E-RT-KEY", format!("key {} is not in the map", show(p, idx))));
                     };
-                    m.set(idx.clone(), d);
-                    m.keys.len() - 1
+                    m.entry(idx, || d)
                 }
             };
-            Ok(&mut m.vals[i])
+            Ok(m.val_at_mut(i))
         }
         v => Err(rt("E-RT-TYPE", format!("cannot index into {}", show(p, v)))),
     }

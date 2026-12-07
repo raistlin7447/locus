@@ -3,6 +3,7 @@
 //! copy-on-write: a mutation through a var calls `Rc::make_mut`, which copies only when the collection
 //! is shared, so a var that is the only holder is changed in place.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -411,10 +412,11 @@ impl KeyIndex {
         }
     }
 
-    /// Finds k, or records it at position `at` (the caller appends it) and returns None.
-    pub fn find_or_put(&mut self, keys: &[Value], k: &Value, at: usize) -> Option<usize> {
+    /// Finds k, or records it at position `at` (the caller appends it) and returns None. Positions
+    /// marked in `dead` are removed keys.
+    pub fn find_or_put(&mut self, keys: &[Value], dead: &[bool], k: &Value, at: usize) -> Option<usize> {
         if (self.used + 1) * 2 > self.slots.len() {
-            self.grow(keys);
+            self.grow(keys, dead);
         }
         let mask = self.slots.len() - 1;
         let mut i = self.start(key_hash(k));
@@ -447,20 +449,6 @@ impl KeyIndex {
         }
     }
 
-    /// Points the slot holding position `from` at position `to` (the key moved in the list).
-    fn moved(&mut self, keys: &[Value], k: &Value, from: usize, to: usize) {
-        let mask = self.slots.len() - 1;
-        let mut i = self.start(key_hash(k));
-        loop {
-            if self.slots[i] == from as u32 + 1 {
-                self.slots[i] = to as u32 + 1;
-                return;
-            }
-            debug_assert!(self.slots[i] != 0, "{}", keys.len());
-            i = (i + 1) & mask;
-        }
-    }
-
     fn delete(&mut self, k: &Value, pos: usize) {
         let mask = self.slots.len() - 1;
         let mut i = self.start(key_hash(k));
@@ -473,15 +461,20 @@ impl KeyIndex {
         }
     }
 
-    fn grow(&mut self, keys: &[Value]) {
+    /// Rebuilds the index for the live keys.
+    fn grow(&mut self, keys: &[Value], dead: &[bool]) {
+        let live = keys.len() - dead.iter().filter(|d| **d).count();
         let mut n = 8;
-        while n < (keys.len() + 1) * 4 {
+        while n < (live + 1) * 4 {
             n *= 2;
         }
         self.slots = vec![0; n];
-        self.used = keys.len();
+        self.used = live;
         let mask = n - 1;
         for (p, k) in keys.iter().enumerate() {
+            if dead.get(p).copied().unwrap_or(false) {
+                continue;
+            }
             let mut i = self.start(key_hash(k));
             while self.slots[i] != 0 {
                 i = (i + 1) & mask;
@@ -491,11 +484,64 @@ impl KeyIndex {
     }
 }
 
+/// Removed keys leave a hole (a tombstone) so the others keep their places: iteration stays in
+/// insertion order, and `remove` is O(1). Holes are dropped when the last key goes, and the arrays are
+/// compacted once holes make up half of them. Readers go through `len`, `live`, `iter` and `is_live`,
+/// never the raw arrays' length.
+#[derive(Clone, Default)]
+struct Holes {
+    /// Empty while there are no holes; otherwise one flag per position.
+    dead: Vec<bool>,
+    count: usize,
+}
+
+impl Holes {
+    #[inline]
+    fn is_dead(&self, i: usize) -> bool {
+        self.count > 0 && self.dead[i]
+    }
+
+    fn mark(&mut self, i: usize, len: usize) {
+        if self.dead.is_empty() {
+            self.dead = vec![false; len];
+        }
+        self.dead[i] = true;
+        self.count += 1;
+    }
+
+    fn pushed(&mut self) {
+        if !self.dead.is_empty() {
+            self.dead.push(false);
+        }
+    }
+
+    fn popped(&mut self, len: usize) {
+        if !self.dead.is_empty() {
+            self.dead.truncate(len);
+        }
+    }
+
+    /// Whether the arrays of this length should be compacted now.
+    fn too_many(&self, len: usize) -> bool {
+        self.count >= 16 && self.count * 2 >= len
+    }
+}
+
+/// Keeps the entries of `xs` whose positions are live.
+fn retain_live(xs: &mut Vec<Value>, dead: &[bool]) {
+    let mut i = 0;
+    xs.retain(|_| {
+        i += 1;
+        !dead[i - 1]
+    });
+}
+
 #[derive(Clone, Default)]
 pub struct MapObj {
-    pub keys: Vec<Value>,
-    pub vals: Vec<Value>,
+    keys: Vec<Value>,
+    vals: Vec<Value>,
     idx: KeyIndex,
+    holes: Holes,
     /// empty_map(d)'s d: what m[k] reads, and m[k].push(x) or m[k] += 1 starts from, for a missing k.
     pub dflt: Option<Value>,
 }
@@ -513,23 +559,92 @@ impl MapObj {
         self.idx.find(&self.keys, k).is_some()
     }
 
+    pub fn len(&self) -> usize {
+        self.keys.len() - self.holes.count
+    }
+
+    /// The number of positions, holes included: bfs and loops walk positions 0..slots().
+    pub fn slots(&self) -> usize {
+        self.keys.len()
+    }
+
+    #[inline]
+    pub fn is_live(&self, i: usize) -> bool {
+        !self.holes.is_dead(i)
+    }
+
+    pub fn key_at(&self, i: usize) -> &Value {
+        &self.keys[i]
+    }
+
+    pub fn val_at(&self, i: usize) -> &Value {
+        &self.vals[i]
+    }
+
+    pub fn val_at_mut(&mut self, i: usize) -> &mut Value {
+        &mut self.vals[i]
+    }
+
+    /// The live keys and values, in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Value, &Value)> {
+        (0..self.keys.len())
+            .filter(|&i| self.is_live(i))
+            .map(|i| (&self.keys[i], &self.vals[i]))
+    }
+
+    /// The live keys, borrowed when there are no holes.
+    pub fn live_keys(&self) -> Cow<'_, [Value]> {
+        if self.holes.count == 0 {
+            Cow::Borrowed(&self.keys)
+        } else {
+            Cow::Owned(self.iter().map(|(k, _)| k.clone()).collect())
+        }
+    }
+
+    pub fn live_vals(&self) -> Vec<Value> {
+        self.iter().map(|(_, v)| v.clone()).collect()
+    }
+
+    pub fn has_holes(&self) -> bool {
+        self.holes.count > 0
+    }
+
+    /// A copy without holes.
+    pub fn compacted(&self) -> MapObj {
+        let mut m = self.clone();
+        m.compact();
+        m
+    }
+
+    fn compact(&mut self) {
+        if self.holes.count == 0 {
+            return;
+        }
+        retain_live(&mut self.keys, &self.holes.dead);
+        retain_live(&mut self.vals, &self.holes.dead);
+        self.holes = Holes::default();
+        self.idx.grow(&self.keys, &[]);
+    }
+
     pub fn set(&mut self, k: Value, v: Value) {
-        match self.idx.find_or_put(&self.keys, &k, self.keys.len()) {
+        match self.idx.find_or_put(&self.keys, &self.holes.dead, &k, self.keys.len()) {
             Some(i) => self.vals[i] = v,
             None => {
                 self.keys.push(k);
                 self.vals.push(v);
+                self.holes.pushed();
             }
         }
     }
 
     /// The position of k, inserting `with()` first when it is missing.
     pub fn entry(&mut self, k: &Value, with: impl FnOnce() -> Value) -> usize {
-        match self.idx.find_or_put(&self.keys, k, self.keys.len()) {
+        match self.idx.find_or_put(&self.keys, &self.holes.dead, k, self.keys.len()) {
             Some(i) => i,
             None => {
                 self.keys.push(k.clone());
                 self.vals.push(with());
+                self.holes.pushed();
                 self.keys.len() - 1
             }
         }
@@ -539,24 +654,37 @@ impl MapObj {
         let Some(i) = self.idx.find(&self.keys, k) else {
             return false;
         };
-        let last = self.keys.len() - 1;
         self.idx.delete(k, i);
-        if i != last {
-            let lk = self.keys[last].clone();
-            self.idx.moved(&self.keys, &lk, last, i);
-            self.keys.swap(i, last);
-            self.vals.swap(i, last);
+        if i + 1 == self.keys.len() {
+            // The last key: pop it, and any holes it leaves at the end.
+            self.keys.pop();
+            self.vals.pop();
+            while self.holes.count > 0 && self.holes.dead[self.keys.len() - 1] {
+                self.keys.pop();
+                self.vals.pop();
+                self.holes.count -= 1;
+            }
+            self.holes.popped(self.keys.len());
+            if self.holes.count == 0 {
+                self.holes.dead.clear();
+            }
+            return true;
         }
-        self.keys.pop();
-        self.vals.pop();
+        self.keys[i] = Value::Unit;
+        self.vals[i] = Value::Unit;
+        self.holes.mark(i, self.keys.len());
+        if self.holes.too_many(self.keys.len()) {
+            self.compact();
+        }
         true
     }
 }
 
 #[derive(Clone, Default)]
 pub struct SetObj {
-    pub items: Vec<Value>,
+    items: Vec<Value>,
     idx: KeyIndex,
+    holes: Holes,
 }
 
 impl SetObj {
@@ -564,11 +692,69 @@ impl SetObj {
         self.idx.find(&self.items, v).is_some()
     }
 
+    pub fn len(&self) -> usize {
+        self.items.len() - self.holes.count
+    }
+
+    pub fn slots(&self) -> usize {
+        self.items.len()
+    }
+
+    #[inline]
+    pub fn is_live(&self, i: usize) -> bool {
+        !self.holes.is_dead(i)
+    }
+
+    pub fn item_at(&self, i: usize) -> &Value {
+        &self.items[i]
+    }
+
+    /// The live elements, in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = &Value> {
+        (0..self.items.len())
+            .filter(|&i| self.is_live(i))
+            .map(|i| &self.items[i])
+    }
+
+    /// The live elements, borrowed when there are no holes.
+    pub fn live(&self) -> Cow<'_, [Value]> {
+        if self.holes.count == 0 {
+            Cow::Borrowed(&self.items)
+        } else {
+            Cow::Owned(self.iter().cloned().collect())
+        }
+    }
+
+    pub fn has_holes(&self) -> bool {
+        self.holes.count > 0
+    }
+
+    /// A copy without holes.
+    pub fn compacted(&self) -> SetObj {
+        let mut s = self.clone();
+        s.compact();
+        s
+    }
+
+    fn compact(&mut self) {
+        if self.holes.count == 0 {
+            return;
+        }
+        retain_live(&mut self.items, &self.holes.dead);
+        self.holes = Holes::default();
+        self.idx.grow(&self.items, &[]);
+    }
+
     pub fn add(&mut self, v: Value) -> bool {
-        if self.idx.find_or_put(&self.items, &v, self.items.len()).is_some() {
+        if self
+            .idx
+            .find_or_put(&self.items, &self.holes.dead, &v, self.items.len())
+            .is_some()
+        {
             return false;
         }
         self.items.push(v);
+        self.holes.pushed();
         true
     }
 
@@ -576,14 +762,24 @@ impl SetObj {
         let Some(i) = self.idx.find(&self.items, v) else {
             return false;
         };
-        let last = self.items.len() - 1;
         self.idx.delete(v, i);
-        if i != last {
-            let lk = self.items[last].clone();
-            self.idx.moved(&self.items, &lk, last, i);
-            self.items.swap(i, last);
+        if i + 1 == self.items.len() {
+            self.items.pop();
+            while self.holes.count > 0 && self.holes.dead[self.items.len() - 1] {
+                self.items.pop();
+                self.holes.count -= 1;
+            }
+            self.holes.popped(self.items.len());
+            if self.holes.count == 0 {
+                self.holes.dead.clear();
+            }
+            return true;
         }
-        self.items.pop();
+        self.items[i] = Value::Unit;
+        self.holes.mark(i, self.items.len());
+        if self.holes.too_many(self.items.len()) {
+            self.compact();
+        }
         true
     }
 
@@ -691,12 +887,12 @@ pub fn key_hash(v: &Value) -> u64 {
             h
         }
         Value::Set(s) => {
-            let sum = s.items.iter().fold(0u64, |a, x| a.wrapping_add(mix(key_hash(x))));
+            let sum = s.iter().fold(0u64, |a, x| a.wrapping_add(mix(key_hash(x))));
             mix(sum ^ 0x5E7)
         }
         Value::Map(m) => {
-            let sum = (0..m.keys.len()).fold(0u64, |a, i| {
-                a.wrapping_add(mix(key_hash(&m.keys[i]) ^ key_hash(&m.vals[i]).rotate_left(7)))
+            let sum = m.iter().fold(0u64, |a, (k, v)| {
+                a.wrapping_add(mix(key_hash(k) ^ key_hash(v).rotate_left(7)))
             });
             mix(sum ^ 0x3A9)
         }
@@ -717,13 +913,9 @@ pub fn key_eq(a: &Value, b: &Value) -> bool {
         }
         (Value::SomeI(x), Value::SomeI(y)) => x == y,
         (Value::List(x), Value::List(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| key_eq(p, q)),
-        (Value::Set(x), Value::Set(y)) => x.items.len() == y.items.len() && x.items.iter().all(|i| y.has(i)),
+        (Value::Set(x), Value::Set(y)) => x.len() == y.len() && x.iter().all(|i| y.has(i)),
         (Value::Map(x), Value::Map(y)) => {
-            x.keys.len() == y.keys.len()
-                && x.keys
-                    .iter()
-                    .enumerate()
-                    .all(|(i, k)| y.get(k).is_some_and(|v| key_eq(v, &x.vals[i])))
+            x.len() == y.len() && x.iter().all(|(k, xv)| y.get(k).is_some_and(|v| key_eq(v, xv)))
         }
         _ => equal(a, b),
     }
@@ -749,13 +941,9 @@ pub fn equal(a: &Value, b: &Value) -> bool {
         (Value::Data(x), Value::Data(y)) => {
             x.ctor == y.ctor && x.fields().iter().zip(y.fields()).all(|(p, q)| equal(p, q))
         }
-        (Value::Set(x), Value::Set(y)) => x.items.len() == y.items.len() && x.items.iter().all(|i| y.has(i)),
+        (Value::Set(x), Value::Set(y)) => x.len() == y.len() && x.iter().all(|i| y.has(i)),
         (Value::Map(x), Value::Map(y)) => {
-            x.keys.len() == y.keys.len()
-                && x.keys
-                    .iter()
-                    .enumerate()
-                    .all(|(i, k)| y.get(k).is_some_and(|v| equal(v, &x.vals[i])))
+            x.len() == y.len() && x.iter().all(|(k, xv)| y.get(k).is_some_and(|v| equal(v, xv)))
         }
         (Value::Range(x), Value::Range(y)) => x == y,
         (Value::Heap(x), Value::Heap(y)) => Rc::ptr_eq(x, y),
@@ -851,7 +1039,7 @@ pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
         }
         Value::Set(s) => {
             sb.push_str("set_of([");
-            for (i, x) in s.items.iter().enumerate() {
+            for (i, x) in s.iter().enumerate() {
                 if i > 0 {
                     sb.push_str(", ");
                 }
@@ -861,14 +1049,14 @@ pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
         }
         Value::Map(m) => {
             sb.push_str("map_of([");
-            for i in 0..m.keys.len() {
+            for (i, (k, v)) in m.iter().enumerate() {
                 if i > 0 {
                     sb.push_str(", ");
                 }
                 sb.push_str("Pair { first: ");
-                show_into(p, sb, &m.keys[i]);
+                show_into(p, sb, k);
                 sb.push_str(", second: ");
-                show_into(p, sb, &m.vals[i]);
+                show_into(p, sb, v);
                 sb.push_str(" }");
             }
             sb.push_str("])");

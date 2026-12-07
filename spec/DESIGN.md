@@ -97,6 +97,18 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   over `a..b` checks its bounds like any other range: `for i in 0..2.5` used to run for 2^62 steps.
 - **`Int`/`Float` instead of `Int64`/`Float64`.** Shorter, and they are the only numeric types.
 - **Method syntax.** `a.f(b)` is sugar for `f(a, b)`, so chains read left to right.
+- **Maps and Sets keep insertion order after `remove`.** Both implementations used to move the last key
+  into the removed one's place (O(1)), so `[a, b, c, d]` without `a` iterated as `[d, b, c]`, while
+  STDLIB.md promised insertion order. The Rust port exposed the gap. Python's `dict`, JavaScript's `Map`
+  and Rust's `IndexMap::shift_remove` all keep order, so an LLM writing Locus assumes it, and a wrong
+  order is a silent wrong answer (`keys(m).first()`, a printed map) that no check catches: a round trip
+  lost to save nanoseconds. A removal now leaves a hole (a tombstone, marked in a side array that exists
+  only once a key is removed), so it stays O(1); removing the last key drops it and any holes before it,
+  and the arrays are compacted once holes make up half of them. Readers see only live keys: `length`,
+  `keys`, `show`, equality and hashing skip holes, and a `for` loop compacts its own copy first, so
+  `for i, x in s` counts live elements. Maps that never remove (most) pay nothing. Shifting the arrays on
+  every removal was rejected: O(n) per removal makes draining a large map quadratic.
+  `pass/display_and_removal.loc` checks the order against several removals and a compaction.
 - **`empty_map(d)`: maps with a default** (AoC day 6). Grouping into a map of lists was
   `adj[a] = get_or(adj, a, []) ++ [b]`, which copies the list on every edge (1.2 ms of day 6 part 1's
   2.2), where Python writes `defaultdict(list)` and `append`. A missing key of `empty_map(d)` reads as
@@ -423,9 +435,9 @@ quickly; Rust is where the native tier will go (below). No dependencies: the sta
   register write needs a drop and whether a copy needs a reference count. Rust otherwise calls the
   enum's out-of-line drop glue on every register write; skipping it (with `panic = "abort"`, which
   removes the unwinding bookkeeping) took the plain loop benchmark from 239 to 174 ms.
-- **Maps and Sets** keep keys in insertion order in a Vec with an open-addressing index beside it, as
-  Go does; `remove` moves the last key into the hole, as Go's does (pinned in STDLIB.md and
-  `pass/display_and_removal.loc`). Keys compare structurally with Floats by their bits, like Go's.
+- **Maps and Sets** keep keys in insertion order in a Vec with an open-addressing index beside it, and
+  `remove` leaves a tombstone, as Go's does (see "Maps keep insertion order after `remove`"). Keys
+  compare structurally with Floats by their bits, like Go's.
 - **A small-object allocator** (`alloc.rs`): per-thread free lists in 16-byte classes up to 256 bytes,
   carved from 256 KB chunks. The Windows heap took about 55 ns to allocate and free a `Some`; this takes
   a few. Freed blocks are reused but never returned to the system, which suits a process that runs one

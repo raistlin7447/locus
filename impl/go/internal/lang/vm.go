@@ -1222,9 +1222,9 @@ func newIter(v Value) *iterState {
 	case KList:
 		return &iterState{items: v.L().items}
 	case KSet:
-		return &iterState{items: v.St().items}
+		return &iterState{items: v.St().live()}
 	case KMap:
-		return &iterState{items: v.M().keys, vals: v.M().vals, isMap: true}
+		return &iterState{items: v.M().live(), vals: v.M().liveVals(), isMap: true}
 	case KRange:
 		return &iterState{rng: true, lo: v.R().lo, hi: v.R().hi}
 	}

@@ -200,16 +200,64 @@ type ListObj struct {
 
 type MapObj struct {
 	hdr
-	keys []Value
-	vals []Value
-	idx  keyIndex
-	dflt *Value // empty_map(d)'s d (shared): what m[k] reads, and m[k].push(x) or m[k] += 1 starts from, for a missing k
+	keys  []Value
+	vals  []Value
+	idx   keyIndex
+	holes holes
+	dflt  *Value // empty_map(d)'s d (shared): what m[k] reads, and m[k].push(x) or m[k] += 1 starts from, for a missing k
 }
 
 type SetObj struct {
 	hdr
 	items []Value
 	idx   keyIndex
+	holes holes
+}
+
+// holes marks the positions of removed keys. A removal leaves a hole (a tombstone) so the other keys keep
+// their places: iteration stays in insertion order and `remove` is O(1). Holes at the end are dropped,
+// and the slices are compacted once holes make up half of them. Readers go through n, live, liveVals
+// and isLive, never the raw slices' length.
+type holes struct {
+	dead  []bool // nil while there are no holes; otherwise one flag per position
+	count int
+}
+
+func (h *holes) isDead(i int) bool { return h.count > 0 && h.dead[i] }
+
+func (h *holes) mark(i, n int) {
+	if h.dead == nil {
+		h.dead = make([]bool, n)
+	}
+	h.dead[i] = true
+	h.count++
+}
+
+func (h *holes) pushed() {
+	if h.dead != nil {
+		h.dead = append(h.dead, false)
+	}
+}
+
+// tooMany reports whether slices of length n should be compacted now.
+func (h *holes) tooMany(n int) bool { return h.count >= 16 && h.count*2 >= n }
+
+func (h holes) clone() holes {
+	if h.dead == nil {
+		return h
+	}
+	return holes{dead: append([]bool(nil), h.dead...), count: h.count}
+}
+
+// keepLive returns the elements of xs at live positions, in a new slice.
+func keepLive(xs []Value, h *holes) []Value {
+	out := make([]Value, 0, len(xs)-h.count)
+	for i, x := range xs {
+		if !h.isDead(i) {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // keyIndex maps a key to its position in a Map's or Set's slice. Int keys, the common case, live in
@@ -523,14 +571,15 @@ func cloneShallow(v Value) Value {
 	case KMap:
 		o := v.M()
 		m := &MapObj{hdr: hdr{kind: KMap}, keys: append([]Value(nil), o.keys...), vals: make([]Value, len(o.vals)),
-			idx: o.idx.clone(), dflt: o.dflt}
+			idx: o.idx.clone(), holes: o.holes.clone(), dflt: o.dflt}
 		for i, x := range o.vals {
 			m.vals[i] = share(x)
 		}
 		return mapVal(m)
 	case KSet:
 		o := v.St()
-		s := &SetObj{hdr: hdr{kind: KSet}, items: append([]Value(nil), o.items...), idx: o.idx.clone()}
+		s := &SetObj{hdr: hdr{kind: KSet}, items: append([]Value(nil), o.items...), idx: o.idx.clone(),
+			holes: o.holes.clone()}
 		return setVal(s)
 	case KHeap:
 		o := v.H()
@@ -613,8 +662,8 @@ func encode(sb *strings.Builder, v Value) {
 		sb.WriteString("]")
 	case KSet:
 		// order-independent: sort encoded members
-		parts := make([]string, 0, len(v.St().items))
-		for _, x := range v.St().items {
+		parts := make([]string, 0, v.St().n())
+		for _, x := range v.St().live() {
 			var s strings.Builder
 			encode(&s, x)
 			parts = append(parts, s.String())
@@ -622,12 +671,13 @@ func encode(sb *strings.Builder, v Value) {
 		sort.Strings(parts)
 		sb.WriteString("{" + strings.Join(parts, ",") + "}")
 	case KMap:
-		parts := make([]string, 0, len(v.M().keys))
-		for i, k := range v.M().keys {
+		parts := make([]string, 0, v.M().n())
+		vals := v.M().liveVals()
+		for i, k := range v.M().live() {
 			var s strings.Builder
 			encode(&s, k)
 			s.WriteString(":")
-			encode(&s, v.M().vals[i])
+			encode(&s, vals[i])
 			parts = append(parts, s.String())
 		}
 		sort.Strings(parts)
@@ -655,6 +705,40 @@ func (m *MapObj) set(k, v Value) {
 	}
 	m.keys = append(m.keys, share(k))
 	m.vals = append(m.vals, v)
+	m.holes.pushed()
+}
+
+// n is the number of keys.
+func (m *MapObj) n() int { return len(m.keys) - m.holes.count }
+
+func (m *MapObj) isLive(i int) bool { return !m.holes.isDead(i) }
+
+// live is the keys in order; the slice must not be modified.
+func (m *MapObj) live() []Value {
+	if m.holes.count == 0 {
+		return m.keys
+	}
+	return keepLive(m.keys, &m.holes)
+}
+
+// liveVals is the values in order; the slice must not be modified.
+func (m *MapObj) liveVals() []Value {
+	if m.holes.count == 0 {
+		return m.vals
+	}
+	return keepLive(m.vals, &m.holes)
+}
+
+func (m *MapObj) compact() {
+	if m.holes.count == 0 {
+		return
+	}
+	m.keys, m.vals = keepLive(m.keys, &m.holes), keepLive(m.vals, &m.holes)
+	m.holes = holes{}
+	m.idx = keyIndex{}
+	for i, k := range m.keys {
+		m.idx.put(k, i)
+	}
 }
 
 func (m *MapObj) remove(k Value) bool {
@@ -662,13 +746,29 @@ func (m *MapObj) remove(k Value) bool {
 	if !ok {
 		return false
 	}
-	last := len(m.keys) - 1
-	if i != last {
-		m.keys[i], m.vals[i] = m.keys[last], m.vals[last]
-		m.idx.put(m.keys[i], i)
-	}
-	m.keys, m.vals = m.keys[:last], m.vals[:last]
 	m.idx.del(k)
+	if i == len(m.keys)-1 {
+		// The last key: drop it, and any holes it leaves at the end.
+		n := i
+		for n > 0 && m.holes.isDead(n-1) {
+			n--
+			m.holes.count--
+		}
+		clear(m.keys[n:])
+		clear(m.vals[n:])
+		m.keys, m.vals = m.keys[:n], m.vals[:n]
+		if m.holes.count == 0 {
+			m.holes.dead = nil
+		} else {
+			m.holes.dead = m.holes.dead[:n]
+		}
+		return true
+	}
+	m.keys[i], m.vals[i] = Value{}, Value{}
+	m.holes.mark(i, len(m.keys))
+	if m.holes.tooMany(len(m.keys)) {
+		m.compact()
+	}
 	return true
 }
 
@@ -679,7 +779,31 @@ func (s *SetObj) add(v Value) bool {
 		return false
 	}
 	s.items = append(s.items, share(v))
+	s.holes.pushed()
 	return true
+}
+
+// n is the number of elements.
+func (s *SetObj) n() int { return len(s.items) - s.holes.count }
+
+// live is the elements in order; the slice must not be modified.
+func (s *SetObj) live() []Value {
+	if s.holes.count == 0 {
+		return s.items
+	}
+	return keepLive(s.items, &s.holes)
+}
+
+func (s *SetObj) compact() {
+	if s.holes.count == 0 {
+		return
+	}
+	s.items = keepLive(s.items, &s.holes)
+	s.holes = holes{}
+	s.idx = keyIndex{}
+	for i, x := range s.items {
+		s.idx.put(x, i)
+	}
 }
 
 func (s *SetObj) remove(v Value) bool {
@@ -687,13 +811,27 @@ func (s *SetObj) remove(v Value) bool {
 	if !ok {
 		return false
 	}
-	last := len(s.items) - 1
-	if i != last {
-		s.items[i] = s.items[last]
-		s.idx.put(s.items[i], i)
-	}
-	s.items = s.items[:last]
 	s.idx.del(v)
+	if i == len(s.items)-1 {
+		n := i
+		for n > 0 && s.holes.isDead(n-1) {
+			n--
+			s.holes.count--
+		}
+		clear(s.items[n:])
+		s.items = s.items[:n]
+		if s.holes.count == 0 {
+			s.holes.dead = nil
+		} else {
+			s.holes.dead = s.holes.dead[:n]
+		}
+		return true
+	}
+	s.items[i] = Value{}
+	s.holes.mark(i, len(s.items))
+	if s.holes.tooMany(len(s.items)) {
+		s.compact()
+	}
 	return true
 }
 
@@ -779,10 +917,10 @@ func equal(a, b Value) bool {
 		return true
 	case KSet:
 		x, y := a.St(), b.St()
-		if len(x.items) != len(y.items) {
+		if x.n() != y.n() {
 			return false
 		}
-		for _, it := range x.items {
+		for _, it := range x.live() {
 			if !y.has(it) {
 				return false
 			}
@@ -790,12 +928,13 @@ func equal(a, b Value) bool {
 		return true
 	case KMap:
 		x, y := a.M(), b.M()
-		if len(x.keys) != len(y.keys) {
+		if x.n() != y.n() {
 			return false
 		}
-		for i, k := range x.keys {
+		xv := x.liveVals()
+		for i, k := range x.live() {
 			v, ok := y.get(k)
-			if !ok || !equal(v, x.vals[i]) {
+			if !ok || !equal(v, xv[i]) {
 				return false
 			}
 		}
@@ -898,7 +1037,7 @@ func show(sb *strings.Builder, v Value, quote bool) {
 		sb.WriteString("]")
 	case KSet:
 		sb.WriteString("set_of([")
-		for i, x := range v.St().items {
+		for i, x := range v.St().live() {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
@@ -908,14 +1047,15 @@ func show(sb *strings.Builder, v Value, quote bool) {
 	case KMap:
 		sb.WriteString("map_of([")
 		m := v.M()
-		for i := range m.keys {
+		keys, vals := m.live(), m.liveVals()
+		for i := range keys {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
 			sb.WriteString("Pair { first: ")
-			show(sb, m.keys[i], quote)
+			show(sb, keys[i], quote)
 			sb.WriteString(", second: ")
-			show(sb, m.vals[i], quote)
+			show(sb, vals[i], quote)
 			sb.WriteString(" }")
 		}
 		sb.WriteString("])")

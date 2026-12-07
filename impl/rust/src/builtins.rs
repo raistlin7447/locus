@@ -179,18 +179,14 @@ pub static BUILTINS: &[Builtin] = &[
     p("set_of", 1, 1, b_set_of),
     p("map_of", 1, 1, b_map_of),
     p("keys", 1, 1, |vm, a| {
-        map_part(vm, "keys", &a[0], |m| Value::list(m.keys.clone()))
+        map_part(vm, "keys", &a[0], |m| Value::list(m.live_keys().into_owned()))
     }),
     p("values", 1, 1, |vm, a| {
-        map_part(vm, "values", &a[0], |m| Value::list(m.vals.clone()))
+        map_part(vm, "values", &a[0], |m| Value::list(m.live_vals()))
     }),
     p("entries", 1, 1, |vm, a| {
         map_part(vm, "entries", &a[0], |m| {
-            Value::list(
-                (0..m.keys.len())
-                    .map(|i| Value::pair(m.keys[i].clone(), m.vals[i].clone()))
-                    .collect(),
-            )
+            Value::list(m.iter().map(|(k, v)| Value::pair(k.clone(), v.clone())).collect())
         })
     }),
     p("union", 2, 2, |vm, a| set_op(vm, "union", a, |_, _| true)),
@@ -272,8 +268,8 @@ fn truthy(vm: &Vm, f: &str, v: Value) -> R<bool> {
 pub fn seq<'v>(vm: &Vm, f: &str, v: &'v Value) -> R<Cow<'v, [Value]>> {
     match v {
         Value::List(l) => Ok(Cow::Borrowed(&l[..])),
-        Value::Set(s) => Ok(Cow::Borrowed(&s.items[..])),
-        Value::Map(m) => Ok(Cow::Borrowed(&m.keys[..])),
+        Value::Set(s) => Ok(s.live()),
+        Value::Map(m) => Ok(m.live_keys()),
         Value::Range(r) => {
             if r.1.saturating_sub(r.0) > 100_000_000 {
                 return Err(rt(
@@ -600,8 +596,8 @@ fn b_length(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     Ok(Value::Int(match &a[0] {
         v if v.is_text() => v.text_len() as i64,
         Value::List(l) => l.len() as i64,
-        Value::Map(m) => m.keys.len() as i64,
-        Value::Set(s) => s.items.len() as i64,
+        Value::Map(m) => m.len() as i64,
+        Value::Set(s) => s.len() as i64,
         Value::Heap(h) => h.prios.len() as i64,
         Value::Range(r) => (r.1 - r.0).max(0),
         v => return Err(type_err(vm, "length", "a Text or collection", v)),
@@ -1125,15 +1121,14 @@ fn bfs_from(vm: &mut Vm, mut m: MapObj, a: &mut [Value]) -> R<Value> {
     }
     let mut d = 1;
     let mut lo = 0;
-    while lo < m.keys.len() && (limit < 0 || d <= limit) {
-        let hi = m.keys.len();
+    // The search only inserts, so the map has no holes and positions are insertion order.
+    while lo < m.slots() && (limit < 0 || d <= limit) {
+        let hi = m.slots();
         for i in lo..hi {
-            let k = m.keys[i].clone();
+            let k = m.key_at(i).clone();
             let next = vm.call1(&f, k)?;
             for y in seq(vm, "bfs", &next)?.iter() {
-                let n = m.keys.len();
                 m.entry(y, || Value::Int(d));
-                let _ = n;
             }
         }
         lo = hi;
@@ -1147,7 +1142,7 @@ fn b_counts(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     let mut m = MapObj::default();
     for x in xs.iter() {
         let i = m.entry(x, || Value::Int(0));
-        if let Value::Int(n) = &mut m.vals[i] {
+        if let Value::Int(n) = m.val_at_mut(i) {
             *n += 1;
         }
     }
@@ -1222,8 +1217,8 @@ fn m_pop(p: &Program, t: &mut Value, _: &mut [Value]) -> R<Value> {
 fn m_extend(p: &Program, t: &mut Value, a: &mut [Value]) -> R<Value> {
     let items: Vec<Value> = match &a[0] {
         Value::List(l) => l.to_vec(),
-        Value::Set(s) => s.items.clone(),
-        Value::Map(m) => m.keys.clone(),
+        Value::Set(s) => s.live().into_owned(),
+        Value::Map(m) => m.live_keys().into_owned(),
         Value::Range(r) => (r.0..r.1).map(Value::Int).collect(),
         v => {
             return Err(rt(
@@ -1376,12 +1371,12 @@ fn set_op(vm: &mut Vm, name: &str, a: &mut [Value], keep: fn(bool, bool) -> bool
     };
     let _ = vm;
     let mut out = SetObj::default();
-    for v in &x.items {
+    for v in x.iter() {
         if keep(true, y.has(v)) {
             out.add(v.clone());
         }
     }
-    for v in &y.items {
+    for v in y.iter() {
         if keep(x.has(v), true) {
             out.add(v.clone());
         }
