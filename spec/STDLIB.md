@@ -13,7 +13,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `split(t, sep)`, `words(t)` | split on a separator / on runs of whitespace |
 | `trim(t)`, `upper(t)`, `lower(t)`, `reverse(t)` | `Text` |
 | `chars(t)` | `List[Text]` of code points |
-| `ints(t)` | every integer in the text, with `-` signs: `ints("x=-3,y=4") == [-3, 4]` |
+| `ints(t)` | every integer in the text, with `-` signs: `ints("x=-3,y=4") == [-3, 4]`; a `-` right after a digit separates: `ints("7-8") == [7, 8]` |
 | `to_int(t)` | `Int`, aborts if malformed; `parse_int(t)` gives `Option[Int]` |
 | `to_float(x)` | from Int or Text |
 | `starts_with(t, p)`, `ends_with(t, s)`, `contains(t, sub)`, `is_digit(t)` | `Bool` |

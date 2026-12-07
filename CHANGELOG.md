@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- STDLIB.md now says that `ints` reads a `-` right after a digit as a separator (`ints("7-8") == [7, 8]`),
+  as it always has; `tour.loc` checks it.
 - Faster start-up: every `locus run` is 2.1 to 2.5 ms quicker (day 2's whole run 11.8 to 9.3 ms).
   The Go implementation now needs Go 1.25, which no longer starts Winsock or loads `ws2_32.dll` and
   `winmm.dll` in every program (1 to 2.4 ms on Windows); `go.mod` names it, so `go build` switches

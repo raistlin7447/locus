@@ -161,7 +161,7 @@ test floored_math
 end floored_math
 
 test ints_parse
-  ints("x=-3, y=14 a-b 5") == [-3, 14, 5]
+  ints("x=-3, y=14 a-b 5") == [-3, 14, 5] and ints("7-8,-9") == [7, 8, -9]
 end ints_parse
 
 test heap_order

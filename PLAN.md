@@ -120,6 +120,10 @@
   11.8 to 9.3 ms against Rust's 7.1). What remains is Go's runtime start and process teardown (about
   2 ms more than Rust's), and on days 3 to 5 the parts themselves. Lesson: measure a hello-world in
   the host language before optimising a CLI's start-up; most of ours was outside our code.
+- Day 6 (graph of wires `7-8,6`): I took `ints("7-8")` to give `[7, -8]`, because STDLIB.md said only
+  "with `-` signs", and parsed each line with a text pattern instead. `ints` already reads a `-` after a
+  digit as a separator; STDLIB.md now says so with an example, and the solution uses `ints`. Lesson: a
+  builtin whose rule has an edge an LLM will guess at needs that edge in its one-line description.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
