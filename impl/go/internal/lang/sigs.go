@@ -83,6 +83,7 @@ var builtinSigSrc = map[string][]string{
 	"chunks":       {"(Seq[T], Int) -> List[List[T]]"},
 	"pairs":        {"(Seq[T]) -> List[Pair[T, T]]"},
 	"counts":       {"(Seq[T]) -> Map[T, Int]"},
+	"bfs":          {"(T, Fn(T) -> List[T]) -> Map[T, Int]", "(T, Fn(T) -> List[T], Int) -> Map[T, Int]"},
 	"range":        {"(Int, Int) -> List[Int]", "(Int, Int, Int) -> List[Int]"},
 
 	"push":          {"(List[T], T) -> Unit", "(Heap[P, V], P, V) -> Unit"},

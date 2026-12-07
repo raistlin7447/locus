@@ -795,6 +795,35 @@ func registerList() {
 		}
 		return NewList(out)
 	}).borrow()
+	// bfs maps every state reachable from a[0] to its distance in steps, in the order a breadth-first
+	// search reaches them; a third argument stops after that many steps. The map's keys after `lo` are
+	// the frontier, so no separate queue is kept.
+	def("bfs", 2, 3, func(vm *VM, a []Value) Value {
+		f := argFn("bfs", a[1])
+		limit := int64(-1)
+		if len(a) == 3 {
+			if limit = argInt("bfs", a[2]); limit < 0 {
+				panic(rtErr("E-RT-ARG", "bfs: the step limit is negative (%d)", limit))
+			}
+		}
+		m := NewMap()
+		m.set(a[0], Int(0))
+		for d, lo := int64(1), 0; lo < len(m.keys) && (limit < 0 || d <= limit); d++ {
+			hi := len(m.keys)
+			for i := lo; i < hi; i++ {
+				for _, y := range seq("bfs", vm.callValue(f, share(m.keys[i]))) {
+					hk := keyOf(y)
+					if _, seen := m.idx[hk]; !seen {
+						m.idx[hk] = len(m.keys)
+						m.keys = append(m.keys, share(y))
+						m.vals = append(m.vals, Int(d))
+					}
+				}
+			}
+			lo = hi
+		}
+		return mapVal(m)
+	})
 	def("counts", 1, 1, func(vm *VM, a []Value) Value {
 		m := NewMap()
 		for _, x := range seq("counts", a[0]) {

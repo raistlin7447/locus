@@ -60,6 +60,12 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 
 Any value can be a key, including records and lists. Small Int records (such as `Point`) hash fast.
 
+## Search
+`bfs(start, next)` → `Map[T, Int]`: every state reachable from `start` through `next(state)` (a
+`List[T]`), with its distance in steps, in the order a breadth-first search reaches them (`start` maps
+to 0). `bfs(start, next, n)` stops after `n` steps. States are compared like map keys.
+`bfs(p, neighbors(grid, _))[goal]` is a shortest path length; `bfs(0, f, 3).keys()` is what three steps reach.
+
 ## Heap (min-priority queue)
 `empty_heap()`; `push(h, priority, value)` **mut**; `pop(h)` **mut** returns
 `Pair { first: priority, second: value }` with the smallest priority; `length(h)`.

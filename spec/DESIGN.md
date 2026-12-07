@@ -127,6 +127,15 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   so the arity and names are lost). `strip_prefix`/`split_once` builtins would return Options that a
   `match` then has to unpack; the pattern does both in one arm. Each pattern compiles to one
   `TEXT_PAT` instruction that writes the captures straight into their slots.
+- **`bfs(start, next)` is a builtin.** AoC day 5 (every number a microwave's buttons can reach) was
+  solved the same way by all four people who compared notes: a seen set, a frontier and a loop until
+  it runs dry, with a step limit for part 1. Breadth-first search recurs in most AoC years (grids,
+  mazes, state spaces), and the hand-written loop has the usual traps: marking states seen when they
+  are dequeued rather than enqueued, forgetting the start, or counting levels off by one. The builtin
+  returns the distance map, which answers "what is reachable", "how far is X" and "what is within n
+  steps" (the optional limit). It keeps states in a map whose tail is the frontier, so it needs no
+  queue, and calls `next` once per state. A weighted search (Dijkstra) is left to `Heap` until a
+  puzzle needs it; a goal-directed early exit is left until one is too large to explore whole.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

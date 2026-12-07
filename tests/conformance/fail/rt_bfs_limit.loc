@@ -1,0 +1,5 @@
+// expect: E-RT-ARG
+// A negative step limit is a mistake, not "no limit".
+test negative
+  length(bfs(0, fn(n) => [n + 1], -1)) == 1
+end negative

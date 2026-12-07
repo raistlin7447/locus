@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- `bfs(start, next)` and `bfs(start, next, max_steps)`: the distance of every state reachable from
+  `start`, as a `Map[T, Int]` in breadth-first order. A negative limit is `E-RT-ARG`.
+  `pass/bfs.loc`, `fail/rt_bfs_limit.loc`.
 - `to_base(n, base)` and `from_base(text, base)` for bases 2 to 36 (`to_base(123, 8) == "173"`). A base
   outside 2..36 is `E-RT-ARG`; a digit outside the base is `E-RT-PARSE`. `pass/base_conversion.loc`,
   `fail/rt_base_digit.loc`, `fail/rt_base_range.loc`. `oct`, `bin`, `hex` and radix names hint at them.
