@@ -49,12 +49,14 @@
 
 - Native tier, first step (2026-12-07): Cranelift compiles hot functions of `run --release` in the
   Rust implementation on a background thread, with on-stack replacement into running loops; every
-  instruction has a lowering (inline for the common kinds, the VM's handler otherwise). Whole runs, VM to
-  native: day 3 40.4 to 20.2 ms, day 4 19.4 to 15.6, day 5 13.6 to 12.8; days 1, 2 and 6 level. See
-  DESIGN.md "Native tier". Build cost of the Cranelift crates (this machine): clean release build 3.9 s
-  to 80 s (once per machine or `cargo clean`); an edit to the VM or the tier still rebuilds in about
-  1 s, and the in-crate tests, built without the tier, still take 2 to 3 s after an edit (6 s from
-  clean). `build.ps1 -Impl rust` from clean also runs clippy over the dependencies (about 2 minutes once).
+  instruction has a lowering (inline for the common kinds, the VM's handler otherwise). Whole runs
+  before and after: day 3 40.7 to 19.1 ms, day 4 19.1 to 15.5, day 5 13.2 to 12.0; days 1, 2 and 6
+  level. Claude's Rust is still ahead: day 3 part 2 2.55 ms against 10.4, day 4 part 2 0.16 against
+  6.1 (its algorithm does far less work). See DESIGN.md "Native tier". Build cost of the Cranelift
+  crates (this machine): clean release build 3.9 s to 80 s (once per machine or `cargo clean`); an
+  edit to the VM or the tier still rebuilds in about 1 s, and the in-crate tests, built without the
+  tier, still take 2 to 3 s after an edit (6 s from clean). `build.ps1 -Impl rust` from clean also
+  runs clippy over the dependencies (about 2 minutes once).
 
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.

@@ -578,7 +578,8 @@ quickly; Rust has the native tier (below). Its only dependencies are the Craneli
   checker does not see) and trusts the checker elsewhere; a typed instruction that meets the wrong kind
   still fails with `E-RT-TYPE` rather than misbehaving.
 - **Build and test cost.** One crate, the release profile with incremental compilation, 16 codegen
-  units: a clean release build takes 3.9 s here, an edit to the VM or checker 1.3 to 2.0 s, and
+  units: a clean release build took 3.9 s here before the native tier's Cranelift crates (80 s with
+  them, once), an edit to the VM or checker 1.3 to 2.0 s, and
   `cargo test --release` after that edit 2.8 s more (it compiles the crate once more in test mode and
   runs the suite in-process, plus a rename of every symbol of every program and back). Go: 0.95 s to
   build after an edit, 2.2 s for its tests. A workspace split was not needed at this size, full LTO with
@@ -637,9 +638,28 @@ quickly; Rust has the native tier (below). Its only dependencies are the Craneli
   in-crate tests build without the feature (the test harness unwinds, which would compile Cranelift
   twice); the conformance runs test the tier instead.
 
-Results (AoC release, median of 15 interleaved whole runs, VM against native): day 3 40.4 to 20.2 ms
-(part 2 31.6 to 11.1), day 4 19.4 to 15.6 ms (part 2 10.1 to 5.9), day 5 13.6 to 12.8 ms (part 2 5.65
-to 4.78); days 1, 2 and 6 compile nothing and are level.
+Results (AoC release; whole runs are the median of 21 interleaved runs of the binary before the tier and
+this one, parts from TIMINGS.md):
+
+| Day | Whole run before / now | Part 2 VM / native | Compiled | Claude's Rust (part 2, whole) |
+| ---: | ---: | ---: | --- | ---: |
+| 1 | 7.26 / 6.94 ms | 0.10 / 0.10 ms | nothing | 0.05, 7.1 ms |
+| 2 | 7.78 / 7.43 ms | 0.06 / 0.06 ms | nothing | 0.007, 6.8 ms |
+| 3 | 40.7 / 19.1 ms | 31.8 / 10.4 ms | part1, part2 | 2.55, 9.5 ms |
+| 4 | 19.1 / 15.5 ms | 10.0 / 6.1 ms | repeats_every, instructions | 0.16, 6.4 ms |
+| 5 | 13.2 / 12.0 ms | 5.58 / 4.61 ms | press and part 2's lambda | 3.27, 10.8 ms |
+| 6 | 10.1 / 9.8 ms | 1.24 / 1.26 ms | nothing | 0.39, 8.8 ms |
+
+Day 3 part 2 runs in 6.9 ms when its code is ready from the start (`LOCUS_NATIVE=all`); the rest is the
+VM's share while Cranelift starts (about 1 ms the first time) and compiles part 2 (2 ms). Day 4 part 2
+is bounded by its algorithm: 541,000 loop steps of about 7 ns (29 in the VM), each with a divide for `%`,
+and 1.5 million slots filled by `repeat`; Claude's Rust does far less work. With every function native,
+376 of the 381 functions in the conformance and AoC programs compile (the other 5 are never called).
+
+What would close more of the gap, in order: compile less (the IR of a 40-instruction function is about
+1,800 Cranelift instructions, at about 1 µs each, most of it in inline type dispatch and slow paths);
+let a register that holds one packed record (a `Pos`) skip its tag checks; and call small defs with
+their arguments in machine registers.
 
 ## Static type checker
 

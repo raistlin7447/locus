@@ -4,11 +4,13 @@
 - A native tier for the Rust implementation (DESIGN.md "Native tier"): `locus run --release` compiles
   hot functions to machine code with Cranelift on a background thread and moves running loops into it;
   `check`, `test` and short runs stay in the VM, and `--no-native` (or `LOCUS_NATIVE=off`) keeps `run`
-  there. Results, errors and stack traces are the VM's. `LOCUS_NATIVE=all` compiles every function at
-  its first call, for running the conformance suite natively; `LOCUS_NATIVE_STATS=1` reports what was
-  compiled. AoC release, whole runs, VM to native: day 3 40.4 to 20.2 ms (part 2 31.6 to 11.1), day 4
-  19.4 to 15.6 ms (part 2 10.1 to 5.9), day 5 13.6 to 12.8 ms; days 1, 2 and 6 compile nothing and are
-  level. Go is unchanged.
+  there. Results, errors and stack traces are the VM's (a differential run over every conformance and
+  AoC program finds no difference). `LOCUS_NATIVE=all` compiles every function at its first call, for
+  running the conformance suite natively; `LOCUS_NATIVE_STATS=1` reports what was compiled. Codegen
+  records the checker's Int, Float and Bool results for the tier (`Proto::dst_kinds`). AoC release,
+  whole runs before and after: day 3 40.7 to 19.1 ms (part 2 31.8 to 10.4), day 4 19.1 to 15.5 ms
+  (part 2 10.0 to 6.1), day 5 13.2 to 12.0 ms; days 1, 2 and 6 compile nothing and are level. Go is
+  unchanged.
 - `Grid[T]` and `Pos` in both implementations (DESIGN.md "Grid and Pos"). `grid(input)` reads a 2D
   map; `g[Pos(r, c)]`, `get_or(g, p, d)`, `get(g, p)`, `contains(g, p)`, `for p, x in g` and
   `g[p] = x` read and write it like a Map from Pos to cell; `rows`, `cols`, `positions(g, x or f)`,
