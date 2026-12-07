@@ -8,6 +8,12 @@
   `let` or parameter reads it in place, and one over three or more distinct constructors is one
   `SWITCH_TAG` jump; Map and Set keep Int keys in a plain Int-keyed index; `str` of an Int, `to_base`
   and Text `++` build short results in one allocation. Behaviour is unchanged.
+- Loops step at the bottom in one instruction (`LIST_NEXT` for a `for` over a List and for inlined
+  builtins, `RANGE_NEXT` for ranges); chains of inlined `map`/`filter` with pure lambdas share one loop and
+  build no intermediate list (not before `any`/`all`/`find`, which stop early); a passing `requires`
+  clause is one compare-and-jump; `to_int` parses plain digits directly; `replace` on ASCII text skips
+  counting code points. Day 5 part 2: about 12 ms. `pass/inline_higher_order.loc`,
+  `fail/rt_map_before_any.loc`.
 - `locus run --repeat N` (median of N calls per part) and `--cpuprofile FILE` (Go implementation).
 - `bfs(start, next)` and `bfs(start, next, max_steps)`: the distance of every state reachable from
   `start`, as a `Map[T, Int]` in breadth-first order. A negative limit is `E-RT-ARG`.

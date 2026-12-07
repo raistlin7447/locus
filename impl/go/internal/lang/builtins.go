@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // Builtin is a standard-library function implemented in Go.
@@ -56,6 +57,30 @@ func BuiltinNames() []string {
 
 func typeErr(fn string, want string, got Value) *RuntimeError {
 	return rtErr("E-RT-TYPE", "%s expects %s, got %s", fn, want, Show(got))
+}
+
+// fastInt parses plain decimal digits with an optional sign, the common case of to_int, without
+// strconv's error value; it declines anything else (spaces, too many digits) for the full parser.
+func fastInt(s string) (int64, bool) {
+	neg, i := false, 0
+	if len(s) > 0 && (s[0] == '-' || s[0] == '+') {
+		neg, i = s[0] == '-', 1
+	}
+	if i == len(s) || len(s)-i > 18 {
+		return 0, false
+	}
+	var n int64
+	for ; i < len(s); i++ {
+		c := s[i] - '0'
+		if c > 9 {
+			return 0, false
+		}
+		n = n*10 + int64(c)
+	}
+	if neg {
+		n = -n
+	}
+	return n, true
 }
 
 func argInt(fn string, v Value) int64 {
@@ -262,6 +287,9 @@ func registerText() {
 		return NewList(out)
 	})
 	def("to_int", 1, 1, func(vm *VM, a []Value) Value {
+		if n, ok := fastInt(argText("to_int", a[0])); ok {
+			return Int(n)
+		}
 		s := strings.TrimSpace(argText("to_int", a[0]))
 		n, err := strconv.ParseInt(strings.TrimPrefix(s, "+"), 10, 64)
 		if err != nil {
@@ -327,7 +355,15 @@ func registerText() {
 		return Bool(strings.HasSuffix(argText("ends_with", a[0]), argText("ends_with", a[1])))
 	})
 	def("replace", 3, 3, func(vm *VM, a []Value) Value {
-		return Text(strings.ReplaceAll(argText("replace", a[0]), argText("replace", a[1]), argText("replace", a[2])))
+		t, old, new := argText("replace", a[0]), argText("replace", a[1]), argText("replace", a[2])
+		if !strings.Contains(t, old) {
+			return a[0]
+		}
+		r := strings.ReplaceAll(t, old, new)
+		if a[0].N == int64(len(t)) && a[2].N == int64(len(new)) { // all ASCII: no code points to count
+			return Value{p: unsafe.Pointer(&textObj{hdr{kind: KText}, r}), N: int64(len(r))}
+		}
+		return Text(r)
 	})
 	def("join", 2, 2, func(vm *VM, a []Value) Value {
 		xs := seq("join", a[0])

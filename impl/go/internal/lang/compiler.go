@@ -522,11 +522,13 @@ func (c *compiler) compileDef(d *Def) {
 	}
 	p.ReleaseCheck = releaseChecks(p.ParamCheck)
 	p.RetCheck = c.typeCheckFor(d.Ret, d.TParams)
+	// Each clause is a compare-and-jump to a failure stub placed after the body, so a passing clause
+	// costs one instruction.
+	var reqFails [][]int
 	if len(d.Requires) > 0 {
 		skip := fs.emit(d.Pos, OpJmpRelease, 0)
-		for i, r := range d.Requires {
-			fs.expr(r)
-			fs.emit(r.P(), OpRequire, i)
+		for _, r := range d.Requires {
+			reqFails = append(reqFails, fs.jumpIf(r, false))
 		}
 		fs.patch(skip)
 	}
@@ -542,6 +544,13 @@ func (c *compiler) compileDef(d *Def) {
 		}
 	}
 	fs.epilogue(d.Pos, d.Ensures)
+	for i, js := range reqFails {
+		for _, j := range js {
+			fs.patch(j)
+		}
+		fs.emit(d.Requires[i].P(), OpFalse)
+		fs.emit(d.Requires[i].P(), OpRequire, i)
+	}
 }
 
 // epilogue: the body's value is on the stack. `?` and `return` jumps land here with their value on the stack.
@@ -1870,6 +1879,7 @@ func (fs *funcState) forExpr(e *For) {
 	fs.push()
 	var top, exitJ int
 	var counter int
+	var step func() // emits a bottom-of-loop step that jumps back to top; nil for iterators
 	single, simple := "", len(e.Pats) == 1
 	if simple {
 		switch p := e.Pats[0].(type) {
@@ -1898,8 +1908,28 @@ func (fs *funcState) forExpr(e *For) {
 			counter = fs.newSlot()
 		}
 		fs.emit(e.Pos, OpStore, counter)
-		top = fs.here()
 		exitJ = fs.emit(e.Pos, OpForRange, counter, end, 0)
+		top = fs.here()
+		step = func() { fs.emit(e.Pos, OpRangeNext, counter, end, top) }
+	} else if t := fs.tyAt(e.Iter); t != nil && t.name == "List" && !t.rigid && simple {
+		fs.expr(e.Iter)
+		src, idx := fs.newSlot(), fs.newSlot()
+		fs.emit(e.Pos, OpStore, src)
+		fs.emit(e.Pos, OpConst, fs.constIdx(Int(0)))
+		fs.emit(e.Pos, OpStore, idx)
+		x := -1
+		if single != "" {
+			x = fs.declare(e.Pos, single, false)
+		} else {
+			x = fs.newSlot()
+		}
+		exitJ = fs.emit(e.Pos, OpJmp, 0) // to the first step
+		top = fs.here()
+		step = func() {
+			fs.patch(exitJ)
+			exitJ = -1
+			fs.emit(e.Pos, OpListNext, src, idx, top, x)
+		}
 	} else {
 		fs.expr(e.Iter)
 		it := fs.newSlot()
@@ -1932,11 +1962,14 @@ func (fs *funcState) forExpr(e *For) {
 	for _, c := range loop.continues {
 		fs.patch(c)
 	}
-	if counter >= 0 {
-		fs.emit(e.Pos, OpIncr, counter)
+	if step != nil {
+		step()
+	} else {
+		fs.emit(e.Pos, OpJmp, top)
 	}
-	fs.emit(e.Pos, OpJmp, top)
-	fs.patch(exitJ)
+	if exitJ >= 0 {
+		fs.patch(exitJ)
+	}
 	for _, b := range loop.breaks {
 		fs.patch(b)
 	}

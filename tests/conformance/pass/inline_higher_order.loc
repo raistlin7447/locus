@@ -1,0 +1,65 @@
+// map, filter, count, any, all and find with a lambda written in place compile to loops in the caller,
+// and chains of map and filter share one loop. Results must match the builtins exactly.
+
+type Shape = union
+  Circle(Int)
+  Square(Int)
+  Rect(Int, Int)
+  Dot
+end Shape
+
+def area(s: Shape) -> Int
+body
+  match s
+    Circle(r) -> 3 * r * r
+    Square(a) -> a * a
+    Rect(w, h) -> w * h
+    Dot -> 0
+  end match
+end area
+
+test lists
+  let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+  xs.map(_ * 2) == [6, 2, 8, 2, 10, 18, 4, 12] and xs.filter(_ > 3) == [4, 5, 9, 6]
+    and xs.count(_ % 2 == 1) == 5 and xs.any(_ == 9) and not xs.any(_ > 9)
+    and xs.all(_ > 0) and not xs.all(_ > 1) and xs.find(_ > 4) == Some(5) and xs.find(_ > 9) == None
+end lists
+
+test chains
+  let xs = 1..=10
+  xs.map(_ * 3).filter(_ % 2 == 0) == [6, 12, 18, 24, 30]
+    and xs.filter(_ % 2 == 0).map(fn(x) => x * x).count(_ > 20) == 3
+    and [1, 2, 3].map(_ + 1).map(_ * 10).filter(_ != 30) == [20, 40]
+end chains
+
+test other_sequences
+  let s = set_of([5, 6, 7])
+  let m = map_of([pair("a", 1), pair("b", 2)])
+  s.map(_ + 1) == [6, 7, 8] and m.filter(_ != "a") == ["b"] and (0..5).count(_ >= 2) == 3
+    and [].map(fn(x) => x + 1) == [] and [].filter(_ > 0).count(_ > 0) == 0
+end other_sequences
+
+test captures_and_shadowing
+  let k = 10
+  let x = 100
+  let xs = [1, 2, 3]
+  xs.map(fn(x) => x + k) == [11, 12, 13] and x == 100
+    and xs.map(fn(y) => xs.filter(_ < y).length()) == [0, 1, 2]
+    and [[1, 2], [3, 4, 5]].map(_.count(_ > 1)) == [1, 3]
+end captures_and_shadowing
+
+test match_bodies
+  [Circle(1), Square(2), Rect(2, 3), Dot].map(area) == [3, 4, 6, 0]
+    and [Circle(1), Square(2), Rect(2, 3), Dot].map(fn(s) => match s
+      Rect(w, _) -> w
+      _ -> -1
+    end match) == [-1, -1, 2, -1]
+end match_bodies
+
+test results_are_values
+  var ys = [1, 2, 3].map(_ * 2)
+  ys.push(8)
+  let zs = ys
+  ys[0] = 0
+  zs == [2, 4, 6, 8] and ys == [0, 4, 6, 8]
+end results_are_values

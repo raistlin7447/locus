@@ -533,6 +533,20 @@ func (vm *VM) run(stopAt int) Value {
 			}
 		case OpFieldStore:
 			vm.stack[fr.base+int(in.C)] = share(vm.stack[fr.base+int(in.A)].field(int(in.B)))
+		case OpListNext:
+			l := vm.stack[fr.base+int(in.A)].L()
+			ix := &vm.stack[fr.base+int(in.B)]
+			if i := ix.N; i < int64(len(l.items)) {
+				vm.stack[fr.base+int(in.D)] = share(l.items[i])
+				ix.N = i + 1
+				fr.ip = int(in.C)
+			}
+		case OpRangeNext:
+			c := &vm.stack[fr.base+int(in.A)]
+			c.N++
+			if c.N < vm.stack[fr.base+int(in.B)].N {
+				fr.ip = int(in.C)
+			}
 		case OpSwitchTag:
 			sw := &fr.proto.Switches[in.B]
 			fr.ip = int(sw.def)

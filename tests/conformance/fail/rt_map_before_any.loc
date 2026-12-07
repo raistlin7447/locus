@@ -1,0 +1,6 @@
+// expect: E-RT-DIV-ZERO
+// `map` finishes before `any` starts, even when both are compiled in place: the second element fails
+// although the first already satisfies `any`.
+test map_runs_in_full
+  [1, 0].map(fn(x) => 10 / x).any(_ == 10)
+end map_runs_in_full
