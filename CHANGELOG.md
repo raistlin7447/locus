@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- `Grid[T]` and `Pos` in both implementations (DESIGN.md "Grid and Pos"). `grid(input)` reads a 2D
+  map; `g[Pos(r, c)]`, `get_or(g, p, d)`, `get(g, p)`, `contains(g, p)`, `for p, x in g` and
+  `g[p] = x` read and write it like a Map from Pos to cell; `rows`, `cols`, `positions(g, x or f)`,
+  `count(g, x or f)`, `neighbors(g, p)` and `neighbors8(g, p)` work on the whole grid; `print(g)` shows
+  the map. `Pos { r, c }` is a built-in record with `+` and `-`. `grid(rows)` and `grid(n, m, x)` build
+  Grids of any cell type. Diagnostics: `g[r][c]` gets the fix `g[Pos(r, c)]`, `length(g)` names
+  `rows`/`cols`, a user type named `Pos` says it is built in, `+` on another record names Pos, and
+  `in_bounds`, `width`, `height`, `neighbours`, `adjacent` and `find_all` get their Locus spelling.
+  A ragged grid aborts with `E-RT-ARG`, `g[p]` outside with `E-RT-INDEX`. Grid reads and Pos `+`/`-`
+  compile to typed instructions. AoC day 3 with a Grid, release, Go / Rust: part 2 36.7 to 30.8 /
+  37.4 to 31.9 ms, part 1 level; other days level. `pass/grid.loc`, `fail/hint_grid_*.loc`,
+  `fail/pos_builtin.loc`, `fail/type_record_plus.loc`, `fail/rt_grid_*.loc`.
 - Cheaper values in both implementations (DESIGN.md "Records without objects"). A constructor of one
   small Int or of two fields that are each a small Int or a one-character ASCII Text (`Point(r, c)`,
   `Pair(i, "x")`, `Ok(5)`) is stored in the value with no object, and is a Set or Map key hashed as a

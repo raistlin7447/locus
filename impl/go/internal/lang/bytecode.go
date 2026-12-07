@@ -175,6 +175,14 @@ const (
 	OpSetIndexL    // A=slot, B=index slot; pop v; set A[B] = v in place (emitted by assign, not fused)
 	OpCharsNext    // A=Text slot, B=byte offset slot (B+1 counts characters), C=target, D=character slot
 	OpListNextPair // A=List slot (A+1 = index slot), B, B+1=slots for the next Pair's fields, C=target, D=exit
+
+	// Grid and Pos instructions, for operands the checker proved to be a Grid and Pos values.
+	OpPosArith // A=0 for +, 1 for -; pop r, l (both Pos); push l op r
+	// With A=1 the Pos p is instead two Ints r, c (pushed in that order): `g[Pos(r, c)]` builds no Pos.
+	// With B > 0 the grid g is not on the stack but in slot B-1.
+	OpGridAt    // pop p (Pos), g (Grid); push g[p], aborting outside the grid
+	OpGridGetOr // pop d, p (Pos), g (Grid); push g[p], or d outside the grid
+	OpGridHas   // pop p (Pos), g (Grid); push whether p is inside the grid
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -189,7 +197,7 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"ARITH_F", "CMP_I", "CMP_F", "JMP_F_CMP_F", "EQ_T", "JMP_F_EQ_T", "CONCAT_T", "INDEX_L", "INDEX_LL", "INDEX_SL", "TEXT_PAT", "APPEND", "LIST_CAP", "RET_CHECK", "SWITCH_TAG", "LIST_NEXT", "RANGE_NEXT", "FIELD_LL",
 	"ADD_LLS", "SUB_LLS", "MUL_LLS", "DIV_LLS", "MOD_LLS", "ADD_LKS", "SUB_LKS", "MUL_LKS", "DIV_LKS", "MOD_LKS",
 	"INDEX_LLS", "MOVE", "CONST_S", "FIELD_STORE2", "JMP_F_EQ_T_LL", "SOME_L", "SET_INDEX_L", "CHARS_NEXT",
-	"LIST_NEXT_PAIR"}
+	"LIST_NEXT_PAIR", "POS_ARITH", "GRID_AT", "GRID_GET_OR", "GRID_HAS"}
 
 func (o Op) String() string { return opNames[o] }
 

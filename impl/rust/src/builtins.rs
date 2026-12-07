@@ -173,6 +173,16 @@ pub static BUILTINS: &[Builtin] = &[
     m("swap", 3, 3, m_swap),
     m("sort_in_place", 1, 1, m_sort_in_place),
     m("__set_index", 3, 3, m_set_index),
+    p("grid", 1, 3, b_grid),
+    p("rows", 1, 1, |vm, a| {
+        Ok(Value::Int(arg_grid(vm, "rows", &a[0])?.rows as i64))
+    }),
+    p("cols", 1, 1, |vm, a| {
+        Ok(Value::Int(arg_grid(vm, "cols", &a[0])?.cols as i64))
+    }),
+    p("positions", 2, 2, b_positions),
+    p("neighbors", 2, 2, |vm, a| near(vm, "neighbors", a, &SIDES)),
+    p("neighbors8", 2, 2, |vm, a| near(vm, "neighbors8", a, &AROUND8)),
     p("empty_map", 0, 1, b_empty_map),
     p("empty_set", 0, 0, |_, _| Ok(Value::Set(Rc::new(SetObj::default())))),
     p("empty_heap", 0, 0, |_, _| Ok(Value::Heap(Rc::new(HeapObj::default())))),
@@ -234,6 +244,18 @@ pub fn public_names() -> impl Iterator<Item = &'static str> {
 
 fn type_err(vm: &Vm, f: &str, want: &str, got: &Value) -> Box<crate::vm::RtErr> {
     rt("E-RT-TYPE", format!("{f} expects {want}, got {}", vm.show(got)))
+}
+
+fn arg_grid<'v>(vm: &Vm, f: &str, v: &'v Value) -> R<&'v GridObj> {
+    match v {
+        Value::Grid(g) => Ok(g),
+        _ => Err(type_err(vm, f, "a Grid", v)),
+    }
+}
+
+/// The row and column of a Pos argument.
+pub fn arg_pos(vm: &Vm, f: &str, v: &Value) -> R<(i64, i64)> {
+    v.as_pos().ok_or_else(|| type_err(vm, f, "a Pos", v))
 }
 
 fn arg_int(vm: &Vm, f: &str, v: &Value) -> R<i64> {
@@ -390,6 +412,151 @@ fn b_unwrap_or(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
         Some(NONE_ID) | Some(ERR_ID) => Ok(std::mem::take(&mut a[1])),
         _ => Err(type_err(vm, "unwrap_or", "an Option or Result", &a[0])),
     }
+}
+
+// ---- grids ----
+
+/// Offsets of the neighbors of a cell, in reading order: the four that share a side, then all eight.
+const SIDES: [(i64, i64); 4] = [(-1, 0), (0, -1), (0, 1), (1, 0)];
+const AROUND8: [(i64, i64); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)];
+
+fn ragged(row: usize, n: usize, cols: usize) -> Box<crate::vm::RtErr> {
+    rt(
+        "E-RT-ARG",
+        format!("grid rows must have one length: row {row} has {n} cells, row 0 has {cols}"),
+    )
+}
+
+fn b_grid(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if a.len() == 3 {
+        let (r, c) = (arg_int(vm, "grid", &a[0])?, arg_int(vm, "grid", &a[1])?);
+        if r < 0 || c < 0 || r > 1 << 31 || c > 1 << 31 || r * c > 1 << 31 {
+            return Err(rt(
+                "E-RT-ARG",
+                format!("grid({r}, {c}, x): rows and columns must be from 0 to 2^31 cells"),
+            ));
+        }
+        return Ok(Value::Grid(Rc::new(GridObj {
+            rows: r as usize,
+            cols: c as usize,
+            cells: vec![std::mem::take(&mut a[2]); (r * c) as usize],
+        })));
+    }
+    if a.len() == 2 {
+        return Err(rt(
+            "E-RT-ARITY",
+            "grid takes a Text, a List of rows, or (rows, cols, value)".into(),
+        ));
+    }
+    let mut g = GridObj::default();
+    if let Some(s) = a[0].as_str() {
+        // Rows end at "\n" or "\r\n", and a final line break ends the last row, as `lines` reads them.
+        g.cells.reserve(s.len());
+        let mut n = 0; // cells in the current row
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let ch = bytes[i];
+            if ch == b'\n' {
+                if g.rows == 0 {
+                    g.cols = n;
+                } else if n != g.cols {
+                    return Err(ragged(g.rows, n, g.cols));
+                }
+                g.rows += 1;
+                n = 0;
+                i += 1;
+                continue;
+            }
+            if ch == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+                continue;
+            }
+            if ch < 0x80 {
+                g.cells.push(Value::ascii(ch));
+                i += 1;
+            } else {
+                let c = s[i..].chars().next().unwrap();
+                g.cells.push(Value::string(c.to_string()));
+                i += c.len_utf8();
+            }
+            n += 1;
+        }
+        if n > 0 {
+            if g.rows == 0 {
+                g.cols = n;
+            } else if n != g.cols {
+                return Err(ragged(g.rows, n, g.cols));
+            }
+            g.rows += 1;
+        }
+        return Ok(Value::Grid(Rc::new(g)));
+    }
+    let rows = match &a[0] {
+        Value::List(l) => l.clone(),
+        v => return Err(type_err(vm, "grid", "a List", v)),
+    };
+    g.rows = rows.len();
+    for (r, row) in rows.iter().enumerate() {
+        let Value::List(items) = row else {
+            return Err(type_err(vm, "grid", "a List", row));
+        };
+        if r == 0 {
+            g.cols = items.len();
+            g.cells.reserve(rows.len() * items.len());
+        } else if items.len() != g.cols {
+            return Err(ragged(r, items.len(), g.cols));
+        }
+        g.cells.extend(items.iter().cloned());
+    }
+    Ok(Value::Grid(Rc::new(g)))
+}
+
+/// The indexes of every cell of g that equals x, or for which x returns true when it is a function,
+/// in reading order.
+fn grid_scan(vm: &mut Vm, f: &str, g: &GridObj, x: &Value) -> R<Vec<usize>> {
+    let mut out = vec![];
+    if matches!(x, Value::Func(_) | Value::Builtin(_)) {
+        for (i, v) in g.cells.iter().enumerate() {
+            let r = vm.call1(x, v.clone())?;
+            if truthy(vm, f, r)? {
+                out.push(i);
+            }
+        }
+        return Ok(out);
+    }
+    for (i, v) in g.cells.iter().enumerate() {
+        if equal(v, x) {
+            out.push(i);
+        }
+    }
+    Ok(out)
+}
+
+fn b_positions(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let g = match &a[0] {
+        Value::Grid(g) => g.clone(),
+        v => return Err(type_err(vm, "positions", "a Grid", v)),
+    };
+    let hits = grid_scan(vm, "positions", &g, &a[1])?;
+    let cols = g.cols.max(1);
+    Ok(Value::list(
+        hits.into_iter()
+            .map(|i| Value::pos((i / cols) as i64, (i % cols) as i64))
+            .collect(),
+    ))
+}
+
+fn near(vm: &mut Vm, f: &str, a: &mut [Value], offs: &[(i64, i64)]) -> R<Value> {
+    let g = arg_grid(vm, f, &a[0])?;
+    let (r, c) = arg_pos(vm, f, &a[1])?;
+    let mut out = Vec::with_capacity(offs.len());
+    for (dr, dc) in offs {
+        if g.at(r + dr, c + dc).is_some() {
+            out.push(Value::pos(r + dr, c + dc));
+        }
+    }
+    Ok(Value::list(out))
 }
 
 // ---- text ----
@@ -626,6 +793,10 @@ fn b_contains(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
         Value::Set(s) => s.has(&a[1]),
         Value::Map(m) => m.contains(&a[1]),
         Value::Range(r) => matches!(a[1], Value::Int(n) if n >= r.0 && n < r.1),
+        Value::Grid(g) => {
+            let (r, c) = arg_pos(vm, "contains", &a[1])?;
+            g.at(r, c).is_some()
+        }
         v => seq(vm, "contains", v)?.iter().any(|x| equal(x, &a[1])),
     }))
 }
@@ -644,7 +815,14 @@ fn b_get(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
                 Value::some(l[i as usize].clone())
             })
         }
-        v => Err(type_err(vm, "get", "a List or Map", v)),
+        Value::Grid(g) => {
+            let (r, c) = arg_pos(vm, "get", &a[1])?;
+            Ok(match g.at(r, c) {
+                Some(i) => Value::some(g.cells[i].clone()),
+                None => Value::none(),
+            })
+        }
+        v => Err(type_err(vm, "get", "a List, Map or Grid", v)),
     }
 }
 
@@ -662,7 +840,14 @@ fn b_get_or(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
                 l[i as usize].clone()
             })
         }
-        v => Err(type_err(vm, "get", "a List or Map", v)),
+        Value::Grid(g) => {
+            let (r, c) = arg_pos(vm, "get_or", &a[1])?;
+            Ok(match g.at(r, c) {
+                Some(i) => g.cells[i].clone(),
+                None => std::mem::take(&mut a[2]),
+            })
+        }
+        v => Err(type_err(vm, "get", "a List, Map or Grid", v)),
     }
 }
 
@@ -867,6 +1052,10 @@ fn b_all(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 }
 
 fn b_count(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    if let Value::Grid(g) = &a[0] {
+        let g = g.clone();
+        return Ok(Value::Int(grid_scan(vm, "count", &g, &a[1])?.len() as i64));
+    }
     arg_fn(vm, "count", &a[1])?;
     let f = a[1].clone();
     let xs = seq(vm, "count", &a[0])?.into_owned();

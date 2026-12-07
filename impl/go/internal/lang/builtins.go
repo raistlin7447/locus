@@ -156,7 +156,25 @@ var stdCtors = map[string]*CtorInfo{}
 
 func mkData(name string, fields ...Value) Value { return makeData(stdCtors[name], fields) }
 
-var pairCtor *CtorInfo // set in init
+var pairCtor, posCtor *CtorInfo // set in init
+
+// mkPos is Pos(r, c).
+func mkPos(r, c int64) Value {
+	if v, ok := posCtor.pack2(Int(r), Int(c)); ok {
+		return v
+	}
+	d := (*data2)(unsafe.Pointer(newData(posCtor, 2)))
+	d.f[0], d.f[1] = Int(r), Int(c)
+	return dataVal(&d.DataObj)
+}
+
+// posOf reads a Pos's row and column.
+func posOf(fn string, v Value) (int64, int64) {
+	if v.K() != KData || v.tag() != posID {
+		panic(typeErr(fn, "a Pos", v))
+	}
+	return v.field(0).N, v.field(1).N
+}
 
 func pair(a, b Value) Value {
 	if v, ok := pairCtor.pack2(a, b); ok {
@@ -178,21 +196,23 @@ func truthy(fn string, v Value) bool {
 }
 
 func init() {
-	// Constructor ids 0..4 are fixed by Compile's registerBuiltinTypes.
-	for i, n := range []string{"Some", "None", "Ok", "Err", "Pair"} {
-		types := []string{"Option", "Option", "Result", "Result", "Pair"}
-		fields := [][]string{{"value"}, nil, {"value"}, {"error"}, {"first", "second"}}
-		stdCtors[n] = &CtorInfo{ID: i, Type: types[i], Name: n, Fields: fields[i], IsRecord: n == "Pair"}
+	// Constructor ids 0..5 are fixed by Compile's registerBuiltinTypes.
+	for i, n := range []string{"Some", "None", "Ok", "Err", "Pair", "Pos"} {
+		types := []string{"Option", "Option", "Result", "Result", "Pair", "Pos"}
+		fields := [][]string{{"value"}, nil, {"value"}, {"error"}, {"first", "second"}, {"r", "c"}}
+		stdCtors[n] = &CtorInfo{ID: i, Type: types[i], Name: n, Fields: fields[i], IsRecord: n == "Pair" || n == "Pos"}
 		stdCtors[n].initPacked()
 	}
 	someCtor = stdCtors["Some"]
 	pairCtor = stdCtors["Pair"]
+	posCtor = stdCtors["Pos"]
 	noneValue = dataVal(newData(stdCtors["None"], 0))
 	registerCore()
 	registerText()
 	registerList()
 	registerCollections()
 	registerMath()
+	registerGrid()
 }
 
 func registerCore() {
@@ -466,6 +486,9 @@ func registerList() {
 		case KRange:
 			r := a[0].R()
 			return Bool(a[1].IsInt() && a[1].N >= r.lo && a[1].N < r.hi)
+		case KGrid:
+			r, c := posOf("contains", a[1])
+			return Bool(a[0].G().at(r, c) >= 0)
 		}
 		for _, x := range seq("contains", a[0]) {
 			if equal(x, a[1]) {
@@ -487,10 +510,23 @@ func registerList() {
 				return none()
 			}
 			return some(share(items[i]))
+		case KGrid:
+			g := a[0].G()
+			if i := g.at(posOf("get", a[1])); i >= 0 {
+				return some(share(g.cells[i]))
+			}
+			return none()
 		}
-		panic(typeErr("get", "a List or Map", a[0]))
+		panic(typeErr("get", "a List, Map or Grid", a[0]))
 	}).borrow()
 	def("get_or", 3, 3, func(vm *VM, a []Value) Value {
+		if a[0].K() == KGrid {
+			g := a[0].G()
+			if i := g.at(posOf("get_or", a[1])); i >= 0 {
+				return share(g.cells[i])
+			}
+			return a[2]
+		}
 		r := builtinList[builtinIndex["get"]].Fn(vm, a[:2])
 		if r.ctor().Name == "Some" {
 			return r.field(0)
@@ -642,6 +678,11 @@ func registerList() {
 		return Bool(true)
 	}).borrow()
 	def("count", 2, 2, func(vm *VM, a []Value) Value {
+		if a[0].K() == KGrid {
+			n := int64(0)
+			gridScan(vm, "count", a[0].G(), a[1], func(int) { n++ })
+			return Int(n)
+		}
 		f := argFn("count", a[1])
 		n := int64(0)
 		for _, x := range seq("count", a[0]) {
@@ -951,11 +992,150 @@ func registerList() {
 			l.items[listIndex(l, a[1])] = a[2]
 		case KMap:
 			a[0].M().set(a[1], a[2])
+		case KGrid:
+			g := a[0].G()
+			g.cells[gridIndex(g, a[1])] = a[2]
 		default:
 			panic(rtErr("E-RT-TYPE", "cannot assign into %s by index", Show(a[0])))
 		}
 		return Unit
 	}).mut()
+}
+
+// gridScan calls hit with the index of every cell of g that equals x, or for which x returns true
+// when it is a function, in reading order.
+func gridScan(vm *VM, fn string, g *GridObj, x Value, hit func(i int)) {
+	if x.K() == KFunc {
+		for i, v := range g.cells {
+			if truthy(fn, vm.call1(x, share(v))) {
+				hit(i)
+			}
+		}
+		return
+	}
+	if x.K() == KText && x.N == 1 && x.S()[0] < utf8.RuneSelf { // a character: compare pointers first
+		for i, v := range g.cells {
+			if v.p == x.p || v.K() == KText && textEq(v, x) {
+				hit(i)
+			}
+		}
+		return
+	}
+	for i, v := range g.cells {
+		if equal(v, x) {
+			hit(i)
+		}
+	}
+}
+
+// Offsets of the neighbors of a cell, in reading order: the four that share a side, then all eight.
+var (
+	sides   = [][2]int64{{-1, 0}, {0, -1}, {0, 1}, {1, 0}}
+	around8 = [][2]int64{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}, {0, 1}, {1, -1}, {1, 0}, {1, 1}}
+)
+
+func registerGrid() {
+	def("grid", 1, 3, func(vm *VM, a []Value) Value {
+		switch {
+		case len(a) == 3:
+			r, c := argInt("grid", a[0]), argInt("grid", a[1])
+			if r < 0 || c < 0 || r*c > 1<<31 {
+				panic(rtErr("E-RT-ARG", "grid(%d, %d, x): rows and columns must be from 0 to 2^31 cells", r, c))
+			}
+			cells := make([]Value, r*c)
+			x := share(a[2])
+			for i := range cells {
+				cells[i] = x
+			}
+			return gridVal(&GridObj{rows: int(r), cols: int(c), cells: cells})
+		case len(a) == 2:
+			panic(rtErr("E-RT-ARITY", "grid takes a Text, a List of rows, or (rows, cols, value)"))
+		case a[0].K() == KText:
+			// Rows end at "\n" or "\r\n", and a final line break ends the last row, as `lines` reads them.
+			s := a[0].S()
+			g := &GridObj{cells: make([]Value, 0, len(s))}
+			n := 0 // cells in the current row
+			endRow := func() {
+				if g.rows == 0 {
+					g.cols = n
+				} else if n != g.cols {
+					panic(rtErr("E-RT-ARG", "grid rows must have one length: row %d has %d cells, row 0 has %d",
+						g.rows, n, g.cols))
+				}
+				g.rows++
+				n = 0
+			}
+			for i := 0; i < len(s); {
+				ch := s[i]
+				switch {
+				case ch == '\n':
+					endRow()
+					i++
+					continue
+				case ch == '\r' && i+1 < len(s) && s[i+1] == '\n':
+					i++
+					continue
+				case ch < utf8.RuneSelf:
+					g.cells = append(g.cells, asciiText[ch])
+					i++
+				default:
+					r, size := utf8.DecodeRuneInString(s[i:])
+					g.cells = append(g.cells, runeText(r))
+					i += size
+				}
+				n++
+			}
+			if n > 0 {
+				endRow()
+			}
+			return gridVal(g)
+		}
+		rows := argList("grid", a[0]).items
+		g := &GridObj{rows: len(rows)}
+		for r, row := range rows {
+			items := argList("grid", row).items
+			if r == 0 {
+				g.cols = len(items)
+				g.cells = make([]Value, 0, len(rows)*len(items))
+			} else if len(items) != g.cols {
+				panic(rtErr("E-RT-ARG", "grid rows must have one length: row %d has %d cells, row 0 has %d", r,
+					len(items), g.cols))
+			}
+			for _, x := range items {
+				g.cells = append(g.cells, share(x))
+			}
+		}
+		return gridVal(g)
+	})
+	argGrid := func(fn string, v Value) *GridObj {
+		if v.K() != KGrid {
+			panic(typeErr(fn, "a Grid", v))
+		}
+		return v.G()
+	}
+	def("rows", 1, 1, func(vm *VM, a []Value) Value { return Int(int64(argGrid("rows", a[0]).rows)) }).borrow()
+	def("cols", 1, 1, func(vm *VM, a []Value) Value { return Int(int64(argGrid("cols", a[0]).cols)) }).borrow()
+	def("positions", 2, 2, func(vm *VM, a []Value) Value {
+		g := argGrid("positions", a[0])
+		var out []Value
+		gridScan(vm, "positions", g, a[1], func(i int) { out = append(out, mkPos(int64(i/g.cols), int64(i%g.cols))) })
+		return NewList(out)
+	}).borrow()
+	near := func(name string, offs [][2]int64) {
+		def(name, 2, 2, func(vm *VM, a []Value) Value {
+			g := argGrid(name, a[0])
+			r, c := posOf(name, a[1])
+			out := make([]Value, 0, len(offs))
+			for _, d := range offs {
+				if g.at(r+d[0], c+d[1]) >= 0 {
+					out = append(out, mkPos(r+d[0], c+d[1]))
+				}
+			}
+			return NewList(out)
+		}).borrow()
+	}
+	near("neighbors", sides)
+	near("neighbors8", around8)
 }
 
 func registerCollections() {

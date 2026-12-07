@@ -291,6 +291,16 @@ pub enum Op {
         x: Reg,
         i: Reg,
     },
+    /// A Grid or Pos operation on operands the checker proved (see GridFn); one instruction, so the
+    /// dispatch loop grows by one small case.
+    Grid {
+        f: GridFn,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        c: Reg,
+        d: Reg,
+    },
     With {
         dst: Reg,
         x: Reg,
@@ -484,6 +494,21 @@ pub fn thread_jumps(code: &mut [Op]) {
 }
 
 pub const NO_REG: Reg = !TAKE;
+
+/// The operation of an `Op::Grid`. For At, GetOr and Has, a holds the Grid and b the Pos, or with
+/// c != NO_REG, b and c hold its two Ints (for `g[Pos(r, c)]`, which then builds no Pos); d holds
+/// get_or's default. Add and Sub are `a + b` and `a - b` on two Pos values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridFn {
+    /// `g[p]`, aborting outside the grid.
+    At,
+    /// `get_or(g, p, d)`.
+    GetOr,
+    /// `contains(g, p)`.
+    Has,
+    Add,
+    Sub,
+}
 
 #[derive(Clone, Debug)]
 pub struct TextPat {

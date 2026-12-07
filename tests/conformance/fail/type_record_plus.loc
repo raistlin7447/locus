@@ -1,0 +1,11 @@
+// expect: E-TYPE-OPERAND
+// fix: `+` and `-` work on Int, Float and the built-in `Pos { r: Int, c: Int }`
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+def step(p: Point, d: Point) -> Point
+body
+  p + d
+end step

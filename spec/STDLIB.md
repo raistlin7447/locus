@@ -63,13 +63,37 @@ Any value can be a key, including records and lists. Small Int records (such as 
 `var adj = empty_map([])` then `adj[a].push(b)` groups; `var tally = empty_map(0)` then `tally[w] += 1`
 counts. Only written keys are in the map: `contains`, `get`, `get_or`, `length` and loops see those.
 
+## Grids
+`Grid[T]` is a rectangle of cells, read and written by position: `Pos(r, c)` (row and column from 0;
+fields `r`, `c`). `+` and `-` work on Pos: `p + Pos(0, 1)` is one step right. A Grid reads like a Map
+from Pos to cell: `g[p]` (aborts outside), `get(g, p)`, `get_or(g, p, d)`, `contains(g, p)` (inside the
+grid), `for p, x in g` and `for p in g` in reading order, and `g[p] = x` / `g[p] += 1` on a var.
+Write `g[Pos(r, c)]`, not `g[r][c]`.
+
+| Function | Result |
+| --- | --- |
+| `grid(t)` | `Grid[Text]`, one cell per character of each line of t; every row must have one length |
+| `grid(rows)`, `grid(n_rows, n_cols, x)` | `Grid[T]` from a List of Lists, or n_rows by n_cols copies of x |
+| `rows(g)`, `cols(g)` | `Int` |
+| `positions(g, x)`, `positions(g, f)` | `List[Pos]` of the cells equal to x, or where `f(cell)`, in reading order |
+| `count(g, x)`, `count(g, f)` | `Int`, the same cells |
+| `neighbors(g, p)`, `neighbors8(g, p)` | `List[Pos]` of the 4 sides (or 8 with diagonals) inside the grid, in reading order |
+| `str(g)` | one line per row (Text cells side by side, others separated by spaces); `print(g)` |
+
+```
+let g = grid(input)
+let start = g.positions("S").first()
+let dist = bfs(start, fn(p) => g.neighbors(p).filter(g[_] != "#"))
+```
+
 ## Search
 `bfs(start, next)` → `Map[T, Int]`: every state reachable from `start` through `next(state)` (a
 `List[T]`), with its distance in steps, in the order a breadth-first search reaches them (`start` maps
 to 0). `bfs(start, next, n)` stops after `n` steps. States are compared like map keys.
 `bfs(starts, next)` with a List or Set of states starts from all of them at once (each maps to 0);
 `bfs(corners, next).keys().last()` is the state farthest from every start.
-`bfs(p, neighbors(grid, _))[goal]` is a shortest path length; `bfs(0, f, 3).keys()` is what three steps reach.
+`bfs(start, next)[goal]` is a shortest path length (on a grid, see Grids); `bfs(0, f, 3).keys()` is what
+three steps reach.
 
 ## Heap (min-priority queue)
 `empty_heap()`; `push(h, priority, value)` **mut**; `pop(h)` **mut** returns

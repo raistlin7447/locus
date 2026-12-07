@@ -1,0 +1,10 @@
+// expect: E-NAME-UNDEFINED
+// fix: use `contains(g, p)` for a Grid
+// fix: use `neighbors(g, p)` (sides)
+// fix: use `cols(g)` for a Grid
+def open_steps(input: Text, p: Pos) -> Int
+body
+  let g = grid(input)
+  if not in_bounds(g, p) then return 0 end if
+  neighbours(g, p).count(g[_] == ".") + width(g)
+end open_steps

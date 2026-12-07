@@ -1,0 +1,7 @@
+// expect: E-TYPE-OPERAND
+// fix: a Grid has `rows(g)` and `cols(g)`
+def size(input: Text) -> Int
+body
+  let g = grid(input)
+  g.length() * g[0].length()
+end size

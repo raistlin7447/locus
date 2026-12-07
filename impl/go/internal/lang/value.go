@@ -23,13 +23,14 @@ const (
 	KMap
 	KSet
 	KHeap
+	KGrid
 	KRange
 	KData // record or union variant
 	KFunc // user function, closure or builtin
 	kIter // a for loop's iterator, held in a hidden local
 )
 
-var kindNames = [...]string{"Unit", "Bool", "Int", "Float", "Text", "List", "Map", "Set", "Heap", "Range",
+var kindNames = [...]string{"Unit", "Bool", "Int", "Float", "Text", "List", "Map", "Set", "Heap", "Grid", "Range",
 	"Data", "Fn", "Iter"}
 
 func (k Kind) String() string { return kindNames[k] }
@@ -184,6 +185,7 @@ func (v Value) L() *ListObj     { return (*ListObj)(v.p) }
 func (v Value) M() *MapObj      { return (*MapObj)(v.p) }
 func (v Value) St() *SetObj     { return (*SetObj)(v.p) }
 func (v Value) H() *HeapObj     { return (*HeapObj)(v.p) }
+func (v Value) G() *GridObj     { return (*GridObj)(v.p) }
 func (v Value) R() *RangeObj    { return (*RangeObj)(v.p) }
 func (v Value) it() *iterState  { return (*iterState)(v.p) }
 func (v Value) clo() *Closure   { return (*Closure)(v.p) }
@@ -339,6 +341,22 @@ type HeapObj struct {
 	hdr
 	prios []Value
 	vals  []Value
+}
+
+// GridObj is a rectangle of cells kept row by row in one slice: the cell at row r, column c is
+// cells[r*cols+c].
+type GridObj struct {
+	hdr
+	rows, cols int
+	cells      []Value
+}
+
+// at is the index in cells of position (r, c), or -1 when it is outside the grid.
+func (g *GridObj) at(r, c int64) int {
+	if uint64(r) >= uint64(g.rows) || uint64(c) >= uint64(g.cols) {
+		return -1
+	}
+	return int(r)*g.cols + int(c)
 }
 
 type RangeObj struct {
@@ -593,6 +611,7 @@ func heapVal(o *HeapObj) Value    { return Value{p: unsafe.Pointer(o)} }
 func NewMap() *MapObj             { return &MapObj{hdr: hdr{kind: KMap}} }
 func NewSet() *SetObj             { return &SetObj{hdr: hdr{kind: KSet}} }
 func newHeap() *HeapObj           { return &HeapObj{hdr: hdr{kind: KHeap}} }
+func gridVal(o *GridObj) Value    { o.kind = KGrid; return Value{p: unsafe.Pointer(o)} }
 func rangeVal(lo, hi int64) Value {
 	return Value{p: unsafe.Pointer(&RangeObj{hdr{kind: KRange}, lo, hi})}
 }
@@ -702,7 +721,7 @@ func Some(x Value) Value {
 // container or a var.
 func share(v Value) Value {
 	if v.p != nil {
-		if h := (*hdr)(v.p); h.kind >= KList && h.kind <= KHeap {
+		if h := (*hdr)(v.p); h.kind >= KList && h.kind <= KGrid {
 			h.frozen = true
 		}
 	}
@@ -714,7 +733,7 @@ func isFrozen(v Value) bool {
 		return false
 	}
 	h := (*hdr)(v.p)
-	return h.kind >= KList && h.kind <= KHeap && h.frozen
+	return h.kind >= KList && h.kind <= KGrid && h.frozen
 }
 
 // cloneShallow copies a frozen collection so the copy can be mutated. Children become shared.
@@ -747,6 +766,13 @@ func cloneShallow(v Value) Value {
 			h.vals[i] = share(x)
 		}
 		return heapVal(h)
+	case KGrid:
+		o := v.G()
+		g := &GridObj{rows: o.rows, cols: o.cols, cells: make([]Value, len(o.cells))}
+		for i, x := range o.cells {
+			g.cells[i] = share(x)
+		}
+		return gridVal(g)
 	}
 	return v
 }
@@ -841,6 +867,14 @@ func encode(sb *strings.Builder, v Value) {
 		}
 		sort.Strings(parts)
 		sb.WriteString("{" + strings.Join(parts, ",") + "}")
+	case KGrid:
+		g := v.G()
+		fmt.Fprintf(sb, "G%d,%d[", g.rows, g.cols)
+		for _, x := range g.cells {
+			encode(sb, x)
+			sb.WriteString(",")
+		}
+		sb.WriteString("]")
 	case KRange:
 		fmt.Fprintf(sb, "%d..%d", v.R().lo, v.R().hi)
 	default:
@@ -1101,6 +1135,17 @@ func equal(a, b Value) bool {
 			}
 		}
 		return true
+	case KGrid:
+		x, y := a.G(), b.G()
+		if x.rows != y.rows || x.cols != y.cols {
+			return false
+		}
+		for i := range x.cells {
+			if !equal(x.cells[i], y.cells[i]) {
+				return false
+			}
+		}
+		return true
 	case KRange:
 		return *a.R() == *b.R()
 	}
@@ -1145,6 +1190,20 @@ func compare(a, b Value) int {
 			}
 		}
 		return len(x) - len(y)
+	case KGrid: // by shape, then cell by cell in reading order
+		x, y := a.G(), b.G()
+		if c := cmpInt(int64(x.rows), int64(y.rows)); c != 0 {
+			return c
+		}
+		if c := cmpInt(int64(x.cols), int64(y.cols)); c != 0 {
+			return c
+		}
+		for i := range x.cells {
+			if c := compare(x.cells[i], y.cells[i]); c != 0 {
+				return c
+			}
+		}
+		return 0
 	case KData:
 		if a.p == b.p && a.isPacked() && b.isPacked() { // packing keeps the fields' order
 			return cmpInt(a.N, b.N)
@@ -1169,10 +1228,46 @@ func Show(v Value) string { var sb strings.Builder; show(&sb, v, true); return s
 
 // Display renders v for printing: like Show, but top-level text is not quoted.
 func Display(v Value) string {
-	if v.K() == KText {
+	switch v.K() {
+	case KText:
 		return v.S()
+	case KGrid:
+		return gridText(v.G())
 	}
 	return Show(v)
+}
+
+// gridText is a Grid as printed: one line per row, Text cells side by side and other cells separated
+// by spaces.
+func gridText(g *GridObj) string {
+	var sb strings.Builder
+	sep := len(g.cells) > 0 && g.cells[0].K() != KText
+	for r := 0; r < g.rows; r++ {
+		if r > 0 {
+			sb.WriteByte('\n')
+		}
+		for c, x := range g.cells[r*g.cols : (r+1)*g.cols] {
+			if sep && c > 0 {
+				sb.WriteByte(' ')
+			}
+			sb.WriteString(Display(x))
+		}
+	}
+	return sb.String()
+}
+
+// charGrid reports whether every cell of g is a one-character Text other than a line break, so that
+// grid(gridText(g)) rebuilds it.
+func charGrid(g *GridObj) bool {
+	if g.cols == 0 {
+		return false
+	}
+	for _, x := range g.cells {
+		if x.K() != KText || x.N != 1 || x.S() == "\n" || x.S() == "\r" {
+			return false
+		}
+	}
+	return true
 }
 
 func show(sb *strings.Builder, v Value, quote bool) {
@@ -1230,6 +1325,27 @@ func show(sb *strings.Builder, v Value, quote bool) {
 		sb.WriteString("])")
 	case KHeap:
 		fmt.Fprintf(sb, "<heap of %d>", len(v.H().prios))
+	case KGrid: // a call that builds it: grid("#.\n.#"), or grid([[1, 2], [3, 4]])
+		g := v.G()
+		if charGrid(g) {
+			sb.WriteString("grid(" + strconv.Quote(gridText(g)) + ")")
+			return
+		}
+		sb.WriteString("grid([")
+		for r := 0; r < g.rows; r++ {
+			if r > 0 {
+				sb.WriteString(", ")
+			}
+			sb.WriteString("[")
+			for c, x := range g.cells[r*g.cols : (r+1)*g.cols] {
+				if c > 0 {
+					sb.WriteString(", ")
+				}
+				show(sb, x, quote)
+			}
+			sb.WriteString("]")
+		}
+		sb.WriteString("])")
 	case KRange:
 		fmt.Fprintf(sb, "%d..%d", v.R().lo, v.R().hi)
 	case KData:
@@ -1274,4 +1390,5 @@ const (
 	okID
 	errID
 	pairID
+	posID
 )

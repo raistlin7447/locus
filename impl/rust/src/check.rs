@@ -22,6 +22,11 @@ enum Task {
         pos: Pos,
         what: String,
     },
+    /// `+` or `-`: Int, Float or Pos.
+    AddSub {
+        pos: Pos,
+        op: &'static str,
+    },
     Elem {
         pos: Pos,
         e: Ty,
@@ -365,6 +370,20 @@ impl<'a, 'm> Checker<'a, 'm> {
                     self.err(pos, "E-TYPE-OPERAND", fix, msg);
                 }
             }
+            Task::AddSub { pos, op } => {
+                let name = self.c.ty.name(t);
+                if !self.is_num(t) && !(name == "Pos" && !self.c.ty.is_rigid(t)) {
+                    let fix = if name == "Text" && op == "+" {
+                        "join text with ++"
+                    } else if name != "Text" && !self.c.ty.is_rigid(t) && self.c.records.contains_key(name) {
+                        "`+` and `-` work on Int, Float and the built-in `Pos { r: Int, c: Int }`"
+                    } else {
+                        ""
+                    };
+                    let msg = format!("`{op}` needs Int, Float or Pos, got {}", self.show(t));
+                    self.err(pos, "E-TYPE-OPERAND", fix, msg);
+                }
+            }
             Task::Elem { pos, e, what } => {
                 let ty = &self.c.ty;
                 if ty.is_rigid(t) {
@@ -389,13 +408,29 @@ impl<'a, 'm> Checker<'a, 'm> {
                     let (k, v) = (self.c.ty.arg(t, 0), self.c.ty.arg(t, 1));
                     self.expect(idx_pos, it, k, "map key");
                     self.c.ty.unify(r, v);
+                } else if self.c.ty.is(t, "Grid") {
+                    // An Int index is most likely `g[r][c]`; the element type stays unknown then, so the
+                    // second index reports nothing more.
+                    let pos_ty = self.c.ty.con("Pos", &[]);
+                    if !self.c.ty.unify(it, pos_ty) {
+                        let msg = format!("grid index: expected Pos, got {}", self.show(it));
+                        self.err(
+                            idx_pos,
+                            "E-TYPE-MISMATCH",
+                            "index a Grid with a Pos: `g[Pos(r, c)]`",
+                            msg,
+                        );
+                        return;
+                    }
+                    let a = self.c.ty.arg(t, 0);
+                    self.c.ty.unify(r, a);
                 } else {
-                    let fix = if self.c.ty.name(t) == "Text" {
-                        "use chars(t)[i] or slice(t, a, b)"
-                    } else {
-                        ""
+                    let fix = match self.c.ty.name(t) {
+                        "Text" => "use chars(t)[i] or slice(t, a, b)",
+                        "Pos" => "index a Grid with the whole Pos: `g[Pos(r, c)]`, not `g[r][c]`",
+                        _ => "",
                     };
-                    let msg = format!("only a List or Map can be indexed, got {}", self.show(t));
+                    let msg = format!("only a List, Map or Grid can be indexed, got {}", self.show(t));
                     self.err(pos, "E-TYPE-OPERAND", fix, msg);
                 }
             }
@@ -448,6 +483,7 @@ impl<'a, 'm> Checker<'a, 'm> {
                 self.c.ty.unify(r, res);
             }
             Task::For { pos, elems } => {
+                let pos_ty = self.c.ty.con("Pos", &[]);
                 let ty = &self.c.ty;
                 let got: Option<(Ty, Ty)> = if ty.is_rigid(t) {
                     None
@@ -456,17 +492,21 @@ impl<'a, 'm> Checker<'a, 'm> {
                         "List" | "Set" => Some((INT, ty.arg(t, 0))),
                         "Map" => Some((ty.arg(t, 0), ty.arg(t, 1))),
                         "Range" => Some((INT, INT)),
+                        "Grid" => Some((pos_ty, ty.arg(t, 0))),
                         _ => None,
                     }
                 };
                 let Some(got) = got else {
-                    let msg = format!("`for` iterates over a List, Set, Map or Range, got {}", self.show(t));
+                    let msg = format!(
+                        "`for` iterates over a List, Set, Map, Range or Grid, got {}",
+                        self.show(t)
+                    );
                     self.err(pos, "E-TYPE-OPERAND", "", msg);
                     return;
                 };
                 if elems.len() == 1 {
-                    if self.c.ty.name(t) == "Map" {
-                        self.c.ty.unify(elems[0], got.0); // a Map iterates by key
+                    if matches!(self.c.ty.name(t), "Map" | "Grid") {
+                        self.c.ty.unify(elems[0], got.0); // a Map iterates by key, a Grid by position
                     } else {
                         self.c.ty.unify(elems[0], got.1);
                     }
@@ -862,6 +902,10 @@ impl<'a, 'm> Checker<'a, 'm> {
             l,
             &format!("both sides of `{}` must have one type", op.as_str()),
         );
+        if matches!(op, BinOp::Add | BinOp::Sub) {
+            self.when_known(l, Task::AddSub { pos, op: op.as_str() });
+            return l;
+        }
         if op.is_arith() {
             self.numeric(pos, l, &format!("`{}`", op.as_str()));
             return l;
@@ -1034,7 +1078,12 @@ impl<'a, 'm> Checker<'a, 'm> {
         if cands.is_empty() {
             let got: Vec<String> = args.iter().map(|a| self.show(*a)).collect();
             let msg = format!("`{name}` does not take ({})", got.join(", "));
-            self.err(pos, "E-TYPE-OPERAND", &format!("it takes {}", sig_list(name)), msg);
+            let mut fix = format!("it takes {}", sig_list(name));
+            let hint = crate::hints::grid_hint(name);
+            if !hint.is_empty() && !args.is_empty() && self.c.ty.name(args[0]) == "Grid" {
+                fix = hint.to_string();
+            }
+            self.err(pos, "E-TYPE-OPERAND", &fix, msg);
             return true;
         }
         if cands.len() > 1 && !all_sure {

@@ -1,0 +1,6 @@
+// expect: E-NAME-DUPLICATE
+// fix: `Pos` is built in: `Pos(r, c)` with fields `r` and `c`
+type Pos = record
+  x: Int
+  y: Int
+end Pos

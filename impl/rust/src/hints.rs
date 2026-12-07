@@ -76,7 +76,34 @@ const FOREIGN_NAMES: &[(&str, &str)] = &[
     ("to_string_radix", "use `to_base(n, b)`"),
     ("from_str_radix", "use `from_base(t, b)`"),
     ("parse_int_base", "use `from_base(t, b)`"),
+    (
+        "in_bounds",
+        "use `contains(g, p)` for a Grid, or `get_or(g, p, default)` to read with a default",
+    ),
+    (
+        "neighbours",
+        "use `neighbors(g, p)` (sides) or `neighbors8(g, p)` (with diagonals)",
+    ),
+    (
+        "adjacent",
+        "use `neighbors(g, p)` (sides) or `neighbors8(g, p)` (with diagonals)",
+    ),
+    ("find_all", "use `positions(g, x)` for a Grid, or `filter(xs, f)`"),
+    ("width", "use `cols(g)` for a Grid"),
+    ("height", "use `rows(g)` for a Grid"),
 ];
+
+/// Fixes for a builtin called on a Grid that it does not take.
+pub fn grid_hint(name: &str) -> &'static str {
+    match name {
+        "length" | "is_empty" => "a Grid has `rows(g)` and `cols(g)`",
+        "map" => "loop with `for p, x in g do ... end for`, or build one with `grid(rows, cols, x)`",
+        "filter" => "use `positions(g, f)`, which gives the Pos of every cell where f is true",
+        "index_of" => "use `positions(g, x)`",
+        "find" => "use `positions(g, f)`",
+        _ => "",
+    }
+}
 
 /// The fix for a name another language uses, or "".
 pub fn foreign_hint(name: &str) -> &'static str {

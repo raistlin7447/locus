@@ -769,7 +769,9 @@ impl<'a, 'm> Gen<'a, 'm> {
                 }
                 let r = self.expr_any(x);
                 let dst = self.alloc();
-                self.binop_regs(pos, op, self.scalar(target), self.scalar(x), cur, r, dst);
+                if !self.pos_arith(pos, op, target, cur, r, dst) {
+                    self.binop_regs(pos, op, self.scalar(target), self.scalar(x), cur, r, dst);
+                }
                 dst | TAKE
             }
         };
@@ -1068,6 +1070,21 @@ impl<'a, 'm> Gen<'a, 'm> {
                 self.emit(e.pos, Op::Field { dst, x: xr, field });
             }
             ExprKind::Index { x, idx } => {
+                if self.ty_name(x).as_deref() == Some("Grid") {
+                    let (g, r, c, _) = self.grid_operands(x, idx, None);
+                    self.emit(
+                        e.pos,
+                        Op::Grid {
+                            f: GridFn::At,
+                            dst,
+                            a: g,
+                            b: r,
+                            c,
+                            d: NO_REG,
+                        },
+                    );
+                    return;
+                }
                 let typed = self.ty_name(x).as_deref() == Some("List") && self.scalar(idx) == Scalar::Int;
                 let ops = self.operands(&[x, idx]);
                 let (xr, ir) = (ops[0] & !TAKE, ops[1] & !TAKE);
@@ -1535,7 +1552,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                 self.emit(e.pos, Op::Mut { dst, spec });
                 return;
             }
-            if self.inline_ho(e, name, args, dst) {
+            if self.inline_ho(e, name, args, dst) || self.grid_call(e.pos, name, args, dst) {
                 return;
             }
             if name == "sum" && self.scalar(e) == Scalar::Float {
@@ -1652,7 +1669,89 @@ impl<'a, 'm> Gen<'a, 'm> {
             }
         }
         let ops = self.operands(&[l, r]);
+        if self.pos_arith(pos, op, l, ops[0], ops[1], dst) {
+            return;
+        }
         self.binop_regs(pos, op, ls, rs, ops[0] & !TAKE, ops[1] & !TAKE, dst);
+    }
+
+    /// Emits `+` or `-` of two Pos values in registers a and b, when the checker proved l a Pos.
+    fn pos_arith(&mut self, pos: Pos, op: BinOp, l: &Expr, a: Reg, b: Reg, dst: Reg) -> bool {
+        if self.ty_name(l).as_deref() != Some("Pos") || !matches!(op, BinOp::Add | BinOp::Sub) {
+            return false;
+        }
+        let (a, b, sub) = (a & !TAKE, b & !TAKE, op == BinOp::Sub);
+        let f = if sub { GridFn::Sub } else { GridFn::Add };
+        self.emit(
+            pos,
+            Op::Grid {
+                f,
+                dst,
+                a,
+                b,
+                c: NO_REG,
+                d: NO_REG,
+            },
+        );
+        true
+    }
+
+    /// Compiles a call of get_or or contains on a value the checker proved a Grid to a Grid
+    /// instruction, and reports whether it did.
+    fn grid_call(&mut self, pos: Pos, name: &str, args: &[Expr], dst: Reg) -> bool {
+        if !matches!((name, args.len()), ("get_or", 3) | ("contains", 2))
+            || self.ty_name(&args[0]).as_deref() != Some("Grid")
+        {
+            return false;
+        }
+        let (g, r, c, d) = self.grid_operands(&args[0], &args[1], args.get(2));
+        let f = if name == "contains" { GridFn::Has } else { GridFn::GetOr };
+        self.emit(
+            pos,
+            Op::Grid {
+                f,
+                dst,
+                a: g,
+                b: r,
+                c,
+                d,
+            },
+        );
+        true
+    }
+
+    /// The grid, position and default registers of a Grid instruction, evaluating g, the position and
+    /// then d (NO_REG without one). A position written `Pos(r, c)` or `Pos { r: .., c: .. }` with Int
+    /// fields gives its two registers, and builds no Pos; any other gives its register and NO_REG.
+    fn grid_operands(&mut self, g: &Expr, p: &Expr, d: Option<&Expr>) -> (Reg, Reg, Reg, Reg) {
+        let parts: Option<(&Expr, &Expr)> = match &p.kind {
+            ExprKind::Call { func, args, .. } if func.ident() == Some("Pos") && args.len() == 2 => {
+                Some((&args[0], &args[1]))
+            }
+            ExprKind::Record { ty, fields }
+                if ty == "Pos" && fields.len() == 2 && fields[0].name == "r" && fields[1].name == "c" =>
+            {
+                Some((&fields[0].x, &fields[1].x))
+            }
+            _ => None,
+        };
+        let parts = parts.filter(|(r, c)| {
+            self.scalar(r) == Scalar::Int && self.scalar(c) == Scalar::Int && self.lookup_local("Pos").is_none()
+        });
+        let mut es: Vec<&Expr> = vec![g];
+        match parts {
+            Some((r, c)) => es.extend([r, c]),
+            None => es.push(p),
+        }
+        es.extend(d);
+        let ops = self.operands(&es);
+        let d = if d.is_some() {
+            ops[ops.len() - 1] & !TAKE
+        } else {
+            NO_REG
+        };
+        let c = if parts.is_some() { ops[2] & !TAKE } else { NO_REG };
+        (ops[0] & !TAKE, ops[1] & !TAKE, c, d)
     }
 
     /// Operator op on two registers, typed when both sides have the same known type.
@@ -2583,6 +2682,9 @@ impl<'a, 'm> Gen<'a, 'm> {
         };
         if !self.calls_builtin(e, name, 2) {
             return None;
+        }
+        if self.ty_name(&args[0]).as_deref() == Some("Grid") {
+            return None; // `count(g, f)` passes cells, not positions
         }
         let ExprKind::Lambda { params, body } = &args[1].kind else {
             return None;

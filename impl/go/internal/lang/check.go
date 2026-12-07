@@ -393,12 +393,24 @@ func (k *checker) infer(e Expr, want bool) *Ty {
 			case t.name == "Map" && !t.rigid:
 				k.expect(e.Idx.P(), it, t.args[0], "map key")
 				unify(r, t.args[1])
+			case t.name == "Grid" && !t.rigid:
+				// An Int index is most likely `g[r][c]`; the element type stays unknown then, so the
+				// second index reports nothing more.
+				if !unify(it, tyPos) {
+					k.err(e.Idx.P(), "E-TYPE-MISMATCH", "index a Grid with a Pos: `g[Pos(r, c)]`",
+						"grid index: expected Pos, got %s", it)
+					return
+				}
+				unify(r, t.args[0])
 			default:
 				fix := ""
-				if t.name == "Text" {
+				switch {
+				case t.name == "Text":
 					fix = "use chars(t)[i] or slice(t, a, b)"
+				case t.name == "Pos":
+					fix = "index a Grid with the whole Pos: `g[Pos(r, c)]`, not `g[r][c]`"
 				}
-				k.err(e.Pos, "E-TYPE-OPERAND", fix, "only a List or Map can be indexed, got %s", t)
+				k.err(e.Pos, "E-TYPE-OPERAND", fix, "only a List, Map or Grid can be indexed, got %s", t)
 			}
 		})
 		return r
@@ -537,7 +549,21 @@ func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
 	}
 	k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
 	switch op {
-	case "+", "-", "*", "/", "%":
+	case "+", "-":
+		k.whenKnown(l, func(t *Ty) {
+			if !isNum(t) && !(t.name == "Pos" && !t.rigid) {
+				fix := ""
+				if t.name == "Text" && op == "+" {
+					fix = "join text with ++"
+				}
+				if t.name != "Text" && !t.rigid && k.c.prog.Types[t.name] != nil {
+					fix = "`+` and `-` work on Int, Float and the built-in `Pos { r: Int, c: Int }`"
+				}
+				k.err(pos, "E-TYPE-OPERAND", fix, "`%s` needs Int, Float or Pos, got %s", op, t)
+			}
+		})
+		return l
+	case "*", "/", "%":
 		k.numeric(pos, l, "`"+op+"`")
 		return l
 	case "++":
@@ -733,8 +759,11 @@ func (k *checker) builtin(pos Pos, name string, args []*Ty, r *Ty) {
 			for _, a := range args {
 				got = append(got, a.String())
 			}
-			k.err(pos, "E-TYPE-OPERAND", "it takes "+sigList(name), "`%s` does not take (%s)", name,
-				strings.Join(got, ", "))
+			fix := "it takes " + sigList(name)
+			if h := gridHints[name]; h != "" && len(args) > 0 && args[0].prune().name == "Grid" {
+				fix = h
+			}
+			k.err(pos, "E-TYPE-OPERAND", fix, "`%s` does not take (%s)", name, strings.Join(got, ", "))
 			return true
 		case len(cands) > 1 && !allSure && !final:
 			return false
@@ -860,14 +889,16 @@ func (k *checker) forExpr(e *For) {
 			got = []*Ty{t.args[0], t.args[1]}
 		case t.name == "Range":
 			got = []*Ty{tyInt, tyInt}
+		case t.name == "Grid":
+			got = []*Ty{tyPos, t.args[0]}
 		}
 		if got == nil {
-			k.err(e.Iter.P(), "E-TYPE-OPERAND", "", "`for` iterates over a List, Set, Map or Range, got %s", t)
+			k.err(e.Iter.P(), "E-TYPE-OPERAND", "", "`for` iterates over a List, Set, Map, Range or Grid, got %s", t)
 			return
 		}
 		if len(elems) == 1 {
-			if t.name == "Map" {
-				unify(elems[0], got[0]) // a Map iterates by key
+			if t.name == "Map" || t.name == "Grid" {
+				unify(elems[0], got[0]) // a Map iterates by key, a Grid by position
 			} else {
 				unify(elems[0], got[1])
 			}

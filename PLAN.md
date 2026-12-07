@@ -41,6 +41,11 @@
   AoC release, Go / Rust: day 3 part 2 58.9 to 36.6 / 52.2 to 37.7 ms, day 4 part 2 10.5 to 9.6 / 12.6
   to 10.0 ms; no part slower. Claude's Rust is still 14x and 60x ahead on these two: what is left is
   dispatch (DESIGN.md "Records without objects").
+- Grid and Pos (2026-12-07): `Grid[T]` (flat cells, read and written by `Pos { r, c }` like a Map),
+  `grid`, `rows`, `cols`, `positions`, `count`, `neighbors`, `neighbors8`, `+`/`-` on Pos, hints for
+  `g[r][c]` and other languages' grid names, and typed instructions for grid reads and Pos arithmetic,
+  in both implementations. Day 3 rewritten with it: shorter, part 2 36.7 to 30.8 ms (Go) and 37.4 to
+  31.9 ms (Rust), part 1 level. See DESIGN.md "Grid and Pos".
 
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
@@ -67,7 +72,8 @@
   - A Rust implementation in `impl/rust/`: done (2026-12-07), see "Done". Next for it: keeping it in
     step with Go as the language changes, then the native tier. Day 4 part 2 is now 10.0 ms against
     Go's 9.6 (it was 12.5 against 10.6).
-  - Next speed sessions, chosen by the user: a grid type in the stdlib, then the Cranelift tier.
+  - Next speed sessions, chosen by the user: a grid type in the stdlib (done, 2026-12-07), then the
+    Cranelift tier, which should compile `Op::Grid` to inline index arithmetic.
   - A native tier in the Rust implementation: Cranelift for `locus run` on real input, while `check`
     and `test` keep the instant-start VM. LLVM for `--release` only if Cranelift leaves a gap.
   - Speed that only Locus can have: automatic parallelism for pure `map`/`filter`/`fold` over large
@@ -92,6 +98,8 @@
   Part 2 (squares at any rotation) wanted point arithmetic: two four-line `plus`/`minus` defs on a
   `Point` record, and a nested loop to collect the `#` cells into a set. If the next grid day repeats
   both, consider a stdlib grid-to-positions helper and `+`/`-` on records whose fields are all Int.
+  Done later as `Grid[T]` with `positions` and the built-in `Pos` with `+`/`-` (only Pos: one rule,
+  and grid code has Pos); day 3 now reads its map with `grid(input)` (DESIGN.md "Grid and Pos").
   Comparing with friends' solutions: counting each square once from one canonical corner beat counting
   each side and dividing by 4 (564 ms to 290 ms). Building the 850k-element `pairs()` list cost about
   80 ms, so `for` over `pairs(xs)` now iterates in place. Calling small defs such as `plus`/`minus`

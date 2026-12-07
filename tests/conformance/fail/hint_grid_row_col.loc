@@ -1,0 +1,8 @@
+// expect: E-TYPE-MISMATCH
+// fix: index a Grid with a Pos: `g[Pos(r, c)]`
+// A Grid is indexed by one Pos, not by row then column as a List of Lists is.
+def corner(input: Text) -> Text
+body
+  let g = grid(input)
+  g[0][0]
+end corner

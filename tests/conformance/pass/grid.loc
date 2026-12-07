@@ -1,0 +1,150 @@
+// Grid[T]: a rectangle of cells read and written by Pos { r, c }. grid(text) makes one cell per
+// character; positions, neighbors and count work on the whole grid; loops go in reading order.
+
+const maze = """
+  #####
+  #S.##
+  #.#.#
+  #..E#
+  #####
+  """
+
+test parse_and_size
+  let g = grid(maze)
+  g.rows() == 5 and g.cols() == 5 and g[Pos(1, 1)] == "S" and g[Pos { r: 3, c: 3 }] == "E"
+end parse_and_size
+
+test bounds_safe_reads
+  let g = grid(maze)
+  g.get_or(Pos(-1, 0), "#") == "#" and g.get_or(Pos(0, 5), "?") == "?" and g.get_or(Pos(1, 2), "?") == "."
+    and g.get(Pos(5, 0)) == None and g.get(Pos(2, 1)) == Some(".")
+    and g.contains(Pos(4, 4)) and not g.contains(Pos(4, 5)) and not g.contains(Pos(-1, -1))
+end bounds_safe_reads
+
+test positions_and_count
+  let g = grid(maze)
+  g.positions("S") == [Pos(1, 1)] and g.positions(".") == [Pos(1, 2), Pos(2, 1), Pos(2, 3), Pos(3, 1), Pos(3, 2)]
+    and g.positions(_ != "#").length() == 7 and g.positions("x") == []
+    and g.count("#") == 18 and g.count(_ == ".") == 5 and count(g, fn(ch) => ch != "#") == 7
+end positions_and_count
+
+test neighbors_in_bounds_reading_order
+  let g = grid(maze)
+  g.neighbors(Pos(2, 2)) == [Pos(1, 2), Pos(2, 1), Pos(2, 3), Pos(3, 2)]
+    and g.neighbors(Pos(0, 0)) == [Pos(0, 1), Pos(1, 0)]
+    and g.neighbors(Pos(4, 4)) == [Pos(3, 4), Pos(4, 3)]
+    and g.neighbors8(Pos(0, 4)) == [Pos(0, 3), Pos(1, 3), Pos(1, 4)]
+    and g.neighbors8(Pos(2, 2)).length() == 8
+    and g.neighbors8(Pos(1, 1)).count(g[_] == "#") == 6
+end neighbors_in_bounds_reading_order
+
+test shortest_path_with_bfs
+  let g = grid(maze)
+  let start = g.positions("S").first()
+  let dist = bfs(start, fn(p) => g.neighbors(p).filter(g[_] != "#"))
+  dist[g.positions("E").first()] == 4 and dist.length() == 7
+end shortest_path_with_bfs
+
+test loops_go_in_reading_order
+  let g = grid("ab\ncd")
+  var seen = []
+  for p, ch in g do
+    seen.push(str(p.r) ++ str(p.c) ++ ch)
+  end for
+  var ps = []
+  for p in g do
+    ps.push(p)
+  end for
+  seen == ["00a", "01b", "10c", "11d"] and ps == [Pos(0, 0), Pos(0, 1), Pos(1, 0), Pos(1, 1)]
+end loops_go_in_reading_order
+
+test set_cells_on_a_var
+  var g = grid(maze)
+  let before = g
+  g[Pos(1, 2)] = "#"
+  for p in g.positions(".") do
+    g[p] = "o"
+  end for
+  g.count("o") == 4 and g[Pos(1, 2)] == "#" and before[Pos(1, 2)] == "." and before.count("o") == 0
+end set_cells_on_a_var
+
+test filled_and_numeric_grids
+  var dist = grid(2, 3, -1)
+  dist[Pos(1, 2)] = 7
+  dist[Pos(1, 2)] += 1
+  var heights = grid([[1, 2, 3], [4, 5, 6]])
+  heights[Pos(0, 0)] *= 10
+  dist[Pos(1, 2)] == 8 and dist.count(-1) == 5 and dist.rows() == 2 and dist.cols() == 3
+    and heights[Pos(0, 0)] == 10 and heights.positions(_ > 4) == [Pos(0, 0), Pos(1, 1), Pos(1, 2)]
+end filled_and_numeric_grids
+
+test cells_holding_collections
+  var groups = grid(1, 2, [])
+  groups[Pos(0, 1)].push(5)
+  groups[Pos(0, 1)].push(6)
+  groups[Pos(0, 1)] == [5, 6] and groups[Pos(0, 0)] == []
+end cells_holding_collections
+
+test display
+  let g = grid("#.\n.#")
+  str(g) == "#.\n.#" and show(g) == "grid(\"#.\\n.#\")"
+    and str(grid([[1, 20], [3, 4]])) == "1 20\n3 4" and show(grid([[1, 20], [3, 4]])) == "grid([[1, 20], [3, 4]])"
+    and str(grid("")) == "" and grid("").rows() == 0 and grid("").cols() == 0
+end display
+
+test equality_order_and_keys
+  var a = grid("ab\ncd")
+  let b = grid([["a", "b"], ["c", "d"]])
+  var seen = empty_set()
+  seen.add(a)
+  a[Pos(0, 0)] = "z"
+  a != b and grid("ab\ncd") == b and b < a and seen.contains(b) and not seen.contains(a)
+    and grid(1, 2, 0) != grid(2, 1, 0)
+end equality_order_and_keys
+
+// Reads take the same result whether the grid is a local or a temporary, and whether the position is
+// written in place, held in a variable, or too large to keep in the value.
+test reads_in_every_form
+  let g = grid(maze)
+  let far = Pos(1_000_000_000_000, 0)
+  let p = Pos(1, 1)
+  let r = 3
+  let reads = [g[p], g[Pos(r, 3)], g[Pos { r: 1, c: 2 }], grid(maze)[Pos(1, 1)], g.get_or(far, "?"),
+    g.get_or(Pos(r, -1), "?"), grid(maze).get_or(p, "?"), g.get_or(Pos { r: 0, c: 0 }, "?")]
+  let has = [g.contains(far), g.contains(Pos(r, 4)), g.contains(p + Pos(0, 9)), grid(maze).contains(p),
+    contains(g, Pos(5, 0))]
+  let found = [Pos(1, 1), Pos(9, 9), far].map(fn(q) => g.get_or(q, "?"))
+  reads == ["S", "E", ".", "S", "?", "?", "S", "#"] and has == [false, true, false, true, false]
+    and found == ["S", "?", "?"] and g.get(far) == None and far - far == Pos(0, 0)
+end reads_in_every_form
+
+test pos_arithmetic
+  let p = Pos(2, 3)
+  let up = Pos(-1, 0)
+  var q = p
+  q += up
+  q -= Pos(0, 1)
+  p + up == Pos(1, 3) and p - p == Pos(0, 0) and q == Pos(1, 2) and (p + up).r == 1 and p.c == 3
+    and Pos(1_000_000_000_000, 1) + Pos(1, 1) == Pos(1_000_000_000_001, 2)
+    and Pos(1, 2) < Pos(1, 3) and Pos(0, 9) < Pos(1, 0)
+end pos_arithmetic
+
+test walking_off_the_edge
+  let g = grid(maze)
+  var p = Pos(1, 1)
+  var steps = 0
+  while g.get_or(p + Pos(0, 1), "#") != "#" do
+    p += Pos(0, 1)
+    steps += 1
+  end while
+  steps == 1 and p == Pos(1, 2)
+end walking_off_the_edge
+
+def walls(g: Grid[Text]) -> Set[Pos]
+body
+  set_of(g.positions("#"))
+end walls
+
+test typed_signatures
+  walls(grid(maze)).length() == 18 and walls(grid(maze)).contains(Pos(0, 0))
+end typed_signatures

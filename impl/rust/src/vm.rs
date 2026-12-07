@@ -8,7 +8,7 @@ use std::rc::Rc;
 use crate::ast::BinOp;
 use crate::builtins::{self, BFn};
 use crate::bytecode::*;
-use crate::compiler::{ERR_ID, NONE_ID, OK_ID, SOME_ID};
+use crate::compiler::{ERR_ID, NONE_ID, OK_ID, POS_ID, SOME_ID};
 use crate::value::*;
 
 /// An RT-1 failure: it aborts the program and cannot be caught.
@@ -1134,11 +1134,15 @@ impl<'p> Vm<'p> {
                                 None
                             }
                         }
+                        Value::Grid(g) => (i < g.cells.len()).then(|| {
+                            let p = Value::pos((i / g.cols) as i64, (i % g.cols) as i64);
+                            if two { (p, g.cells[i].clone()) } else { (Value::Unit, p) }
+                        }),
                         v => {
                             let s = self.show(v);
                             fail!(
                                 "E-RT-TYPE",
-                                "cannot iterate over {} (lists, sets, maps and ranges are iterable)",
+                                "cannot iterate over {} (lists, sets, maps, ranges and grids are iterable)",
                                 s
                             )
                         }
@@ -1155,6 +1159,11 @@ impl<'p> Vm<'p> {
                     } else {
                         ip = exit as usize;
                     }
+                }
+                Op::Grid { f, dst, a, b, c, d } => {
+                    // SAFETY: the operands are registers of this frame, as r! reads them.
+                    let v = tri!(unsafe { grid_op(prog, f, regs, a, b, c, d) });
+                    r!(dst).set(v);
                 }
             }
         }
@@ -1278,6 +1287,7 @@ impl<'p> Vm<'p> {
 
     fn index(&self, c: &Value, idx: &Value) -> R<Value> {
         match c {
+            Value::Grid(g) => Ok(g.cells[grid_index(self.prog, g, idx)?].clone()),
             Value::List(l) => {
                 let i = list_index(self.prog, l.len(), idx)?;
                 Ok(l[i].clone())
@@ -1314,6 +1324,94 @@ pub fn list_index(p: &Program, n: usize, idx: &Value) -> R<usize> {
     Ok(*i as usize)
 }
 
+/// a + b, or a - b when sub, for two Pos values.
+#[inline(never)]
+pub fn pos_arith(sub: bool, a: &Value, b: &Value) -> R<Value> {
+    if let (Value::Rec2(POS_ID, ar, ac), Value::Rec2(POS_ID, br, bc)) = (a, b) {
+        // Each field fits an i32, so the i64 sums cannot overflow.
+        let (ar, ac, br, bc) = (*ar as i64, *ac as i64, *br as i64, *bc as i64);
+        return Ok(if sub {
+            Value::pos(ar - br, ac - bc)
+        } else {
+            Value::pos(ar + br, ac + bc)
+        });
+    }
+    let ((ar, ac), (br, bc)) = (a.as_pos().unwrap(), b.as_pos().unwrap());
+    Ok(if sub {
+        Value::pos(sub_int(ar, br)?, sub_int(ac, bc)?)
+    } else {
+        Value::pos(add_int(ar, br)?, add_int(ac, bc)?)
+    })
+}
+
+/// The index in g's cells of the Pos idx, which must be inside the grid.
+pub fn grid_index(p: &Program, g: &GridObj, idx: &Value) -> R<usize> {
+    let Some((r, c)) = idx.as_pos() else {
+        return Err(rt(
+            "E-RT-TYPE",
+            format!("grid index expects a Pos, got {}", show(p, idx)),
+        ));
+    };
+    g.at(r, c).ok_or_else(|| grid_outside(g, r, c))
+}
+
+/// Runs an `Op::Grid` (see GridFn) on the frame's registers. Out of line, so the dispatch loop's code
+/// stays as it was for programs without grids.
+///
+/// # Safety
+/// regs must point at the frame's registers, and a, b, c (unless NO_REG) and d (unless NO_REG) must be
+/// registers of it.
+#[inline(never)]
+unsafe fn grid_op(p: &Program, f: GridFn, regs: *mut Value, a: Reg, b: Reg, c: Reg, d: Reg) -> R<Value> {
+    // SAFETY: the caller's contract.
+    let reg = |x: Reg| unsafe { &*regs.add((x & !TAKE) as usize) };
+    if matches!(f, GridFn::Add | GridFn::Sub) {
+        return pos_arith(f == GridFn::Sub, reg(a), reg(b));
+    }
+    let Value::Grid(g) = reg(a) else {
+        unreachable!("a Grid instruction on a value that is not a Grid")
+    };
+    let what = match f {
+        GridFn::At => "grid index",
+        GridFn::GetOr => "get_or",
+        _ => "contains",
+    };
+    let (row, col) = match (reg(b), c) {
+        (Value::Int(r), c) if c != NO_REG => match reg(c) {
+            Value::Int(c) => (*r, *c),
+            v => return Err(rt("E-RT-TYPE", format!("expected an Int, got {}", show(p, v)))),
+        },
+        (v, c) if c != NO_REG => return Err(rt("E-RT-TYPE", format!("expected an Int, got {}", show(p, v)))),
+        (v, _) => match v.as_pos() {
+            Some(rc) => rc,
+            None => return Err(rt("E-RT-TYPE", format!("{what} expects a Pos, got {}", show(p, v)))),
+        },
+    };
+    let at = g.at(row, col);
+    Ok(match f {
+        GridFn::Has => Value::Bool(at.is_some()),
+        GridFn::GetOr => match at {
+            Some(k) => g.cells[k].clone(),
+            None => reg(d).clone(),
+        },
+        _ => match at {
+            Some(k) => g.cells[k].clone(),
+            None => return Err(grid_outside(g, row, col)),
+        },
+    })
+}
+
+#[cold]
+pub fn grid_outside(g: &GridObj, r: i64, c: i64) -> Box<RtErr> {
+    rt(
+        "E-RT-INDEX",
+        format!(
+            "Pos({r}, {c}) is outside the grid of {} rows and {} columns (use get_or(g, p, default) or contains(g, p))",
+            g.rows, g.cols
+        ),
+    )
+}
+
 pub fn arith(p: &Program, op: BinOp, a: &Value, b: &Value) -> R<Value> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(Value::Int(match op {
@@ -1324,6 +1422,9 @@ pub fn arith(p: &Program, op: BinOp, a: &Value, b: &Value) -> R<Value> {
             _ => mod_int(*x, *y)?,
         })),
         (Value::Float(x), Value::Float(y)) => Ok(Value::Float(arith_f(op, *x, *y))),
+        _ if matches!(op, BinOp::Add | BinOp::Sub) && a.as_pos().is_some() && b.as_pos().is_some() => {
+            pos_arith(op == BinOp::Sub, a, b)
+        }
         _ => {
             let hint = if a.is_text() || b.is_text() {
                 " (join text with ++)"
@@ -1383,6 +1484,10 @@ fn unique_child<'v>(p: &Program, c: &'v mut Value, idx: &Value) -> R<&'v mut Val
             };
             Ok(m.val_at_mut(i))
         }
+        Value::Grid(g) => {
+            let i = grid_index(p, g, idx)?;
+            Ok(&mut Rc::make_mut(g).cells[i])
+        }
         v => Err(rt("E-RT-TYPE", format!("cannot index into {}", show(p, v)))),
     }
 }
@@ -1402,6 +1507,10 @@ pub fn set_index(p: &Program, slot: &mut Value, idx: Value, v: Value) -> R<Value
             Rc::make_mut(l)[i] = v;
         }
         Value::Map(m) => Rc::make_mut(m).set(idx, v),
+        Value::Grid(g) => {
+            let i = grid_index(p, g, &idx)?;
+            Rc::make_mut(g).cells[i] = v;
+        }
         s => return Err(rt("E-RT-TYPE", format!("cannot assign into {} by index", show(p, s)))),
     }
     Ok(Value::Unit)

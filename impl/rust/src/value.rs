@@ -79,6 +79,7 @@ pub enum Value {
     Map(Rc<MapObj>),
     Set(Rc<SetObj>),
     Heap(Rc<HeapObj>),
+    Grid(Rc<GridObj>),
     Range(Rc<(i64, i64)>),
     Data(Rc<DataObj>),
     Func(Rc<Closure>),
@@ -191,6 +192,7 @@ impl Value {
             Value::Map(x) => Value::Map(x.clone()),
             Value::Set(x) => Value::Set(x.clone()),
             Value::Heap(x) => Value::Heap(x.clone()),
+            Value::Grid(x) => Value::Grid(x.clone()),
             Value::Range(x) => Value::Range(x.clone()),
             Value::Data(x) => Value::Data(x.clone()),
             Value::Func(x) => Value::Func(x.clone()),
@@ -236,6 +238,7 @@ pub enum Kind {
     Map,
     Set,
     Heap,
+    Grid,
     Range,
     Data,
     Func,
@@ -253,6 +256,7 @@ impl Kind {
             Kind::Map => "Map",
             Kind::Set => "Set",
             Kind::Heap => "Heap",
+            Kind::Grid => "Grid",
             Kind::Range => "Range",
             Kind::Data => "Data",
             Kind::Func => "Fn",
@@ -441,6 +445,25 @@ impl Value {
         Value::rec2(crate::compiler::PAIR_ID, a, b)
     }
 
+    /// Pos(r, c).
+    #[inline]
+    pub fn pos(r: i64, c: i64) -> Value {
+        Value::rec2(crate::compiler::POS_ID, Value::Int(r), Value::Int(c))
+    }
+
+    /// The row and column of a Pos, or None for any other value.
+    #[inline(always)]
+    pub fn as_pos(&self) -> Option<(i64, i64)> {
+        match self {
+            Value::Rec2(crate::compiler::POS_ID, r, c) => Some((*r as i64, *c as i64)),
+            Value::Data(d) if d.ctor == crate::compiler::POS_ID => match d.fields() {
+                [Value::Int(r), Value::Int(c)] => Some((*r, *c)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn range(lo: i64, hi: i64) -> Value {
         Value::Range(Rc::new((lo, hi)))
     }
@@ -458,6 +481,7 @@ impl Value {
             Value::Map(_) => Kind::Map,
             Value::Set(_) => Kind::Set,
             Value::Heap(_) => Kind::Heap,
+            Value::Grid(_) => Kind::Grid,
             Value::Range(_) => Kind::Range,
             Value::Tag(_) | Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) | Value::Rec2(..) | Value::Rec1(..) => {
                 Kind::Data
@@ -960,6 +984,36 @@ impl SetObj {
     }
 }
 
+/// A rectangle of cells kept row by row in one Vec: the cell at row r, column c is cells[r * cols + c].
+#[derive(Clone, Default)]
+pub struct GridObj {
+    pub rows: usize,
+    pub cols: usize,
+    pub cells: Vec<Value>,
+}
+
+impl GridObj {
+    /// The index in cells of position (r, c), or None when it is outside the grid.
+    #[inline(always)]
+    pub fn at(&self, r: i64, c: i64) -> Option<usize> {
+        if (r as u64) < self.rows as u64 && (c as u64) < self.cols as u64 {
+            Some(r as usize * self.cols + c as usize)
+        } else {
+            None
+        }
+    }
+
+    /// Whether every cell is a one-character Text other than a line break, so that grid(text) rebuilds
+    /// the grid from how it prints.
+    fn chars_only(&self) -> bool {
+        self.cols > 0
+            && self.cells.iter().all(|x| {
+                x.as_str()
+                    .is_some_and(|s| s.chars().count() == 1 && s != "\n" && s != "\r")
+            })
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct HeapObj {
     pub prios: Vec<Value>,
@@ -1069,6 +1123,13 @@ pub fn key_hash(v: &Value) -> u64 {
         }
         Value::Range(r) => mix((r.0 as u64).wrapping_mul(31) ^ r.1 as u64),
         Value::Heap(h) => mix(Rc::as_ptr(h) as u64),
+        Value::Grid(g) => {
+            let mut h = (0x6121u64 + g.rows as u64).wrapping_mul(31) ^ g.cols as u64;
+            for x in &g.cells {
+                h = (h.rotate_left(17) ^ key_hash(x)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            h
+        }
         Value::Func(f) => mix(Rc::as_ptr(f) as u64),
         Value::Builtin(b) => mix(*b as u64 + 0xB1),
     }
@@ -1131,6 +1192,10 @@ pub fn equal(a: &Value, b: &Value) -> bool {
         }
         (Value::Range(x), Value::Range(y)) => x == y,
         (Value::Heap(x), Value::Heap(y)) => Rc::ptr_eq(x, y),
+        (Value::Grid(x), Value::Grid(y)) => {
+            Rc::ptr_eq(x, y)
+                || x.rows == y.rows && x.cols == y.cols && x.cells.iter().zip(&y.cells).all(|(p, q)| equal(p, q))
+        }
         (Value::Func(x), Value::Func(y)) => Rc::ptr_eq(x, y),
         (Value::Builtin(x), Value::Builtin(y)) => x == y,
         _ => false,
@@ -1155,6 +1220,20 @@ pub fn compare(a: &Value, b: &Value) -> Result<Ordering, String> {
                 }
             }
             x.len().cmp(&y.len())
+        }
+        // By shape, then cell by cell in reading order.
+        (Value::Grid(x), Value::Grid(y)) => {
+            let c = (x.rows, x.cols).cmp(&(y.rows, y.cols));
+            if c != Ordering::Equal {
+                return Ok(c);
+            }
+            for (p, q) in x.cells.iter().zip(&y.cells) {
+                let c = compare(p, q)?;
+                if c != Ordering::Equal {
+                    return Ok(c);
+                }
+            }
+            Ordering::Equal
         }
         _ if a.tag().is_some() && b.tag().is_some() => {
             let (ta, tb) = (a.tag().unwrap(), b.tag().unwrap());
@@ -1191,10 +1270,31 @@ pub fn show(p: &Program, v: &Value) -> String {
 
 /// Renders v for printing: like show, but top-level text is not quoted.
 pub fn display(p: &Program, v: &Value) -> String {
+    if let Value::Grid(g) = v {
+        return grid_text(p, g);
+    }
     match v.as_str() {
         Some(s) => s.to_string(),
         None => show(p, v),
     }
+}
+
+/// A Grid as printed: one line per row, Text cells side by side and other cells separated by spaces.
+pub fn grid_text(p: &Program, g: &GridObj) -> String {
+    let mut sb = String::new();
+    let sep = g.cells.first().is_some_and(|x| !x.is_text());
+    for r in 0..g.rows {
+        if r > 0 {
+            sb.push('\n');
+        }
+        for (c, x) in g.cells[r * g.cols..(r + 1) * g.cols].iter().enumerate() {
+            if sep && c > 0 {
+                sb.push(' ');
+            }
+            sb.push_str(&display(p, x));
+        }
+    }
+    sb
 }
 
 pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
@@ -1248,6 +1348,30 @@ pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
         }
         Value::Heap(h) => {
             let _ = write!(sb, "<heap of {}>", h.prios.len());
+        }
+        // A call that builds it: grid("#.\n.#"), or grid([[1, 2], [3, 4]]).
+        Value::Grid(g) => {
+            if g.chars_only() {
+                sb.push_str("grid(");
+                go_quote(&grid_text(p, g), sb);
+                sb.push(')');
+                return;
+            }
+            sb.push_str("grid([");
+            for r in 0..g.rows {
+                if r > 0 {
+                    sb.push_str(", ");
+                }
+                sb.push('[');
+                for (c, x) in g.cells[r * g.cols..(r + 1) * g.cols].iter().enumerate() {
+                    if c > 0 {
+                        sb.push_str(", ");
+                    }
+                    show_into(p, sb, x);
+                }
+                sb.push(']');
+            }
+            sb.push_str("])");
         }
         Value::Range(r) => {
             let _ = write!(sb, "{}..{}", r.0, r.1);

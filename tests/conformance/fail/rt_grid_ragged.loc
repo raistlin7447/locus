@@ -1,0 +1,5 @@
+// expect: E-RT-ARG
+// grid(text) needs every row to have the same number of cells.
+test ragged
+  grid("##\n#").rows() == 2
+end ragged

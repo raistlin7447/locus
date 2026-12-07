@@ -59,6 +59,22 @@ var foreignNames = map[string]string{
 	"to_string_radix": "use `to_base(n, b)`",
 	"from_str_radix":  "use `from_base(t, b)`",
 	"parse_int_base":  "use `from_base(t, b)`",
+	"in_bounds":       "use `contains(g, p)` for a Grid, or `get_or(g, p, default)` to read with a default",
+	"neighbours":      "use `neighbors(g, p)` (sides) or `neighbors8(g, p)` (with diagonals)",
+	"adjacent":        "use `neighbors(g, p)` (sides) or `neighbors8(g, p)` (with diagonals)",
+	"find_all":        "use `positions(g, x)` for a Grid, or `filter(xs, f)`",
+	"width":           "use `cols(g)` for a Grid",
+	"height":          "use `rows(g)` for a Grid",
+}
+
+// gridHints are fixes for a builtin called on a Grid that it does not take.
+var gridHints = map[string]string{
+	"length":   "a Grid has `rows(g)` and `cols(g)`",
+	"is_empty": "a Grid has `rows(g)` and `cols(g)`",
+	"map":      "loop with `for p, x in g do ... end for`, or build one with `grid(rows, cols, x)`",
+	"filter":   "use `positions(g, f)`, which gives the Pos of every cell where f is true",
+	"index_of": "use `positions(g, x)`",
+	"find":     "use `positions(g, f)`",
 }
 
 // foreignHint returns the fix for a name another language uses, or "".

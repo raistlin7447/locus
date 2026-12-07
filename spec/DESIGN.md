@@ -202,6 +202,57 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   and an environment variable, so conformance runs and other users log nothing, and it never records
   answers or input.
 
+## Grid and Pos (AoC day 3, both implementations)
+
+AoC is full of 2D character maps. Locus code wrote them as `lines(input).map(chars)` (a List of Lists
+of one-character Texts, indexed `g[r][c]` with hand-written bounds checks) or as a Set of a `Point`
+record of its own (day 3), with `plus`/`minus` helper defs and a loop to collect the `#` cells. Both were
+long, and the Set was slow: day 3 part 2 took 37 ms against 2.6 ms for Claude's Rust, which indexes a
+bool grid. The decisions:
+
+- **One generic type, `Grid[T]`: rows × cols cells in one flat array, row by row.** A Grid of Text is
+  what `grid(input)` reads; a Grid of Int or Bool (`grid(rows, cols, -1)`, `grid([[1, 2], [3, 4]])`)
+  holds distances, heights or a visited mark with no second type. Cells are ordinary 16-byte values in
+  both implementations (Go `GridObj{rows, cols, cells []Value}`, Rust `GridObj{rows, cols, cells:
+  Vec<Value>}`), so there is no per-cell allocation (one-character ASCII Texts are shared in Go and
+  inline in Rust), indexing is a multiply and an add, and the native tier sees one flat array. A byte
+  grid would have been flatter still but needs a second type for numbers; this is the simpler layout.
+  Grids have value semantics like every collection (copy on write).
+- **A built-in record `Pos { r: Int, c: Int }`, with `+` and `-`.** A grid needs a position type that
+  builtins can return (`positions`, `neighbors`), so one is built in, like `Pair`. Row and column, not
+  x and y: they say which index is which, matching `rows`/`cols` and the order of lines, and avoid the
+  x/y swap that is the most common grid bug. `+`/`-` work on Pos only, not on every record of Ints: the
+  checker rule stays one line, and anyone writing grid code has Pos. Pos packs into the value (two
+  small Ints, "Records without objects"), so building one allocates nothing and a Set of Pos hashes a
+  word. A user type named `Pos` is an error whose fix says it is built in.
+- **The API reads like a Map from Pos to cell, with the names LLMs already reach for.** `g[p]`,
+  `get(g, p)`, `get_or(g, p, d)`, `contains(g, p)`, `for p, x in g` and `g[p] = x` are the Map forms
+  with a Pos key, so nothing new is learned for them, and `get_or(g, p, ".")` is the bounds-safe read
+  (out of range is a default, never a wrapped index). New names only where Maps have no word:
+  `grid`, `rows`, `cols`, `positions`, `neighbors`, `neighbors8`. `count` and `positions` take either a
+  value (`g.count("#")`, as Python's `count`) or a predicate (`g.count(_ == "#")`, as Locus's List
+  `count`), so both habits work. Loops and `positions` go in reading order, and `neighbors` lists
+  up, left, right, down (the same rule), so searches are deterministic.
+- **`g[r][c]` is a type error with the fix `g[Pos(r, c)]`**, not a second syntax: a Grid row is not a
+  List. `length(g)` names `rows`/`cols`; `in_bounds`, `width`, `height`, `neighbours`, `adjacent` and
+  `find_all` get their Locus spelling. A ragged `grid(text)` aborts (`E-RT-ARG`) rather than padding.
+- **Grid reads and Pos arithmetic are instructions when the checker proves the types.** Go has
+  `GRID_AT`, `GRID_GET_OR`, `GRID_HAS` and `POS_ARITH`; Rust has one `Op::Grid` whose `GridFn` says
+  which. A position written `Pos(r, c)` passes r and c as two Ints, so `g[Pos(r, c)]` builds no Pos,
+  and Go reads a grid held in a local in place. As builtin calls through the generic `ADD`, the Grid
+  version of day 3 part 2 took 56 ms in Go; with the instructions, 31.
+  In Rust, four instructions with their own cases in `run` moved day 4 part 2 by 3% (layout, as in
+  "Records without objects"); one case calling one out-of-line function left every other day level,
+  at a cost of about 2 ms on the Grid version of day 3 part 2 (29.6 to 31.9 ms). `grid(text)` reads bytes once into a preallocated array: 0.10 ms for
+  day 3's 141 × 141 input against 0.16 for `lines(input).map(chars)`.
+
+Day 3 rewritten with the Grid (AoC2026 `locus/day03`) drops the `Point` type and the `trees` helper:
+part 2 is `for Pair(a, b) in g.positions("#").pairs()` with `g.get_or(a + turn, ".") == "#"`. Release
+times, median of 15 interleaved runs, old solution against Grid version: Go part 1 0.79 to 0.77 ms,
+part 2 36.7 to 30.8 ms; Rust part 1 0.77 to 0.79 ms, part 2 37.4 to 31.9 ms. Claude's Rust is still
+12x ahead on part 2: what is left is the dispatch of about 20 instructions per pair (constant loads and
+repeated field reads among them), which is the native tier's job.
+
 ## Value semantics implementation
 
 Collections carry a `frozen` flag. An unfrozen collection has exactly one owner (a var slot or an

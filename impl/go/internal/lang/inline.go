@@ -32,6 +32,9 @@ func (fs *funcState) inlineLambda(e Expr) (string, *Lambda, bool) {
 	if !fs.callsBuiltin(c, id.Name, 2) {
 		return "", nil, false
 	}
+	if t := fs.tyAt(c.Args[0]); t != nil && t.name == "Grid" { // `count(g, f)` passes cells, not positions
+		return "", nil, false
+	}
 	lam, ok := c.Args[1].(*Lambda)
 	if !ok || len(lam.Params) != 1 || !inlineable(lam.Body) {
 		return "", nil, false

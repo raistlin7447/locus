@@ -220,11 +220,12 @@ func (c *compiler) registerBuiltinTypes() {
 	c.prog.Unions["Option"] = []string{"Some", "None"}
 	c.prog.Unions["Result"] = []string{"Ok", "Err"}
 	c.prog.Types["Pair"] = c.addCtor("Pair", "Pair", []string{"first", "second"}, true, nil)
+	c.prog.Types["Pos"] = c.addCtor("Pos", "Pos", []string{"r", "c"}, true, nil)
 }
 
 var builtinTypeNames = map[string]bool{"Int": true, "Float": true, "Bool": true, "Text": true, "Unit": true,
 	"List": true, "Map": true, "Set": true, "Heap": true, "Option": true, "Result": true, "Pair": true,
-	"Fn": true, "Range": true}
+	"Fn": true, "Range": true, "Grid": true, "Pos": true}
 
 func isSnake(s string) bool {
 	if s == "" || !(s[0] >= 'a' && s[0] <= 'z' || s[0] == '_') {
@@ -268,7 +269,14 @@ func (c *compiler) registerTypes() {
 			c.errAt(td.Pos, "", "E-NAME-CASE", "", "type `%s` must be PascalCase", td.Name)
 		}
 		if builtinTypeNames[td.Name] || c.prog.Types[td.Name] != nil || c.prog.Unions[td.Name] != nil {
-			c.errAt(td.Pos, "", "E-NAME-DUPLICATE", "", "type `%s` is already defined", td.Name)
+			fix := ""
+			switch td.Name {
+			case "Pos":
+				fix = "`Pos` is built in: `Pos(r, c)` with fields `r` and `c`, and `+`/`-`; use it or rename yours"
+			case "Grid":
+				fix = "`Grid[T]` is built in: `grid(text)` reads one; rename yours"
+			}
+			c.errAt(td.Pos, "", "E-NAME-DUPLICATE", fix, "type `%s` is already defined", td.Name)
 			continue
 		}
 		if !td.IsUnion {
@@ -389,6 +397,8 @@ func (c *compiler) typeCheckFor(t *TypeExpr, tparams []string) typeCheck {
 		return typeCheck{kind: KSet}
 	case "Heap":
 		return typeCheck{kind: KHeap}
+	case "Grid":
+		return typeCheck{kind: KGrid}
 	case "Fn":
 		return typeCheck{kind: KFunc}
 	case "Range":
@@ -800,7 +810,7 @@ func (fs *funcState) assign(s *AssignStmt) {
 // value pushes the value an assignment stores; for `x op= v` the old value of x is already on the stack.
 func (fs *funcState) value(s *AssignStmt) {
 	fs.expr(s.X)
-	if s.Op != "=" {
+	if s.Op != "=" && !fs.posArith(s.Pos, s.Op, s.Target) {
 		fs.binOp(s.Pos, s.Op, fs.typeOf(s.Target), fs.typeOf(s.X))
 	}
 }
@@ -955,6 +965,11 @@ func (fs *funcState) expr(e Expr) {
 	case *Index:
 		if t := fs.tyAt(e.X); t != nil && t.name == "List" && !t.rigid && fs.typeOf(e.Idx) == tInt {
 			fs.listIndex(e)
+			return
+		}
+		if t := fs.tyAt(e.X); t != nil && t.name == "Grid" && !t.rigid {
+			g := fs.gridOperand(e.X)
+			fs.emit(e.Pos, OpGridAt, fs.gridPos(e.Idx), g)
 			return
 		}
 		fs.borrowOrExpr(e.X)
@@ -1290,7 +1305,7 @@ func (fs *funcState) call(e *Call) {
 			fs.emit(e.Pos, OpMut, l.slot, len(idxs), bi, len(e.Args)-1)
 			return
 		}
-		if fs.inlineHO(e, name) {
+		if fs.inlineHO(e, name) || fs.gridCall(e, name) {
 			return
 		}
 		if name == "sum" && fs.typeOf(e) == tFloat {
@@ -1365,7 +1380,77 @@ func (fs *funcState) binary(e *Binary) {
 	}
 	fs.expr(e.L)
 	fs.expr(e.R)
+	if fs.posArith(e.Pos, e.Op, e.L) {
+		return
+	}
 	fs.binOp(e.Pos, e.Op, fs.typeOf(e.L), fs.typeOf(e.R))
+}
+
+// posArith emits `+` or `-` of two Pos values already on the stack, when the checker proved l a Pos.
+func (fs *funcState) posArith(pos Pos, op string, l Expr) bool {
+	if t := fs.tyAt(l); t == nil || t.name != "Pos" || t.rigid || op != "+" && op != "-" {
+		return false
+	}
+	fs.emit(pos, OpPosArith, arithKinds[op])
+	return true
+}
+
+// gridCall compiles a call of get_or, contains or get-by-index on a value the checker proved a Grid
+// to a GRID instruction, and reports whether it did.
+func (fs *funcState) gridCall(e *Call, name string) bool {
+	var op Op
+	switch {
+	case name == "get_or" && len(e.Args) == 3:
+		op = OpGridGetOr
+	case name == "contains" && len(e.Args) == 2:
+		op = OpGridHas
+	default:
+		return false
+	}
+	if t := fs.tyAt(e.Args[0]); t == nil || t.name != "Grid" || t.rigid {
+		return false
+	}
+	g := fs.gridOperand(e.Args[0])
+	parts := fs.gridPos(e.Args[1])
+	for _, a := range e.Args[2:] {
+		fs.expr(a)
+	}
+	fs.emit(e.Pos, op, parts, g)
+	return true
+}
+
+// gridOperand returns a GRID instruction's B operand for grid g: 1 + its slot when it is a plain local,
+// read in place, else 0 after pushing it.
+func (fs *funcState) gridOperand(g Expr) int {
+	if s := fs.localSlot(g); s >= 0 {
+		return s + 1
+	}
+	fs.expr(g)
+	return 0
+}
+
+// gridPos compiles the Pos argument of a GRID instruction and returns the instruction's A operand: 1
+// when it is written `Pos(r, c)` or `Pos { r: .., c: .. }`, which pushes r and c without building the
+// Pos, else 0.
+func (fs *funcState) gridPos(e Expr) int {
+	var r, c Expr
+	switch x := e.(type) {
+	case *Call:
+		if id, ok := x.Fn.(*Ident); ok && id.Name == "Pos" && len(x.Args) == 2 {
+			r, c = x.Args[0], x.Args[1]
+		}
+	case *RecordLit:
+		if x.Type == "Pos" && len(x.Fields) == 2 && x.Fields[0].Name == "r" && x.Fields[1].Name == "c" {
+			r, c = x.Fields[0].X, x.Fields[1].X
+		}
+	}
+	if r == nil || fs.typeOf(r) != tInt || fs.typeOf(c) != tInt || fs.lookupLocal("Pos") != nil {
+		fs.expr(e)
+		return 0
+	}
+	fs.expr(r)
+	fs.expr(c)
+	return 1
 }
 
 var cmpKinds = map[string]int{"<": 0, "<=": 1, ">": 2, ">=": 3, "==": 4, "!=": 5}

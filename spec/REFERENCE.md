@@ -54,7 +54,7 @@ end part1_example
 `Int` (64-bit, overflow is a runtime error), `Float`, `Bool`, `Text` (UTF-8), `Unit`,
 `List[T]`, `Map[K, V]`, `Set[T]`, `Heap[P, V]`, `Option[T]` (`Some(x)` / `None`),
 `Result[T, E]` (`Ok(x)` / `Err(e)`), `Pair[A, B]` (record with `first`, `second`), `Range`,
-`Fn(A, B) -> C`. There is no null and there are no tuples. There are no implicit conversions:
+`Grid[T]` (a 2D map, STDLIB.md), `Pos` (record with `r`, `c`: a grid position), `Fn(A, B) -> C`. There is no null and there are no tuples. There are no implicit conversions:
 `1 + 1.0` is an error.
 
 Types are checked statically: `locus check` (and every other command) rejects a program whose types
@@ -77,12 +77,12 @@ Float, Bool and Text ones); the checker makes those failures unreachable from `l
 | List | `[1, 2, 3]` |
 | Record | `Point { x: 1, y: 2 }`, positional `Point(1, 2)`, update `p with { x: 5 }` |
 | Union | `Step(1, 0)`, `Stop`, `Some(3)`, `None` |
-| Field / index | `p.x`, `xs[0]`, `grid[r][c]`, `m[key]` (missing key aborts unless the map is `empty_map(d)`; else use `get`/`get_or`) |
+| Field / index | `p.x`, `xs[0]`, `m[key]` (missing key aborts unless the map is `empty_map(d)`; else use `get`/`get_or`), `g[Pos(r, c)]` (not `g[r][c]`) |
 | Call | `f(a, b)`; method form `a.f(b)` means exactly `f(a, b)` |
 | Lambda | `fn(x) => x * 2`, `fn(acc, x) => acc + x`; captures are by value |
 | Placeholder | `xs.map(_.first)` is `xs.map(fn(x) => x.first)`; see below |
 | Ranges | `0..n` (excludes n), `1..=n` (includes n); bounds must be Int, in `for` too |
-| Arithmetic | `+ - * / %`; Int `/` and `%` floor like Python: `-7 / 2 == -4`, `-7 % 3 == 2` |
+| Arithmetic | `+ - * / %`; Int `/` and `%` floor like Python: `-7 / 2 == -4`, `-7 % 3 == 2`; `+ -` also on `Pos` |
 | Concat | `"a" ++ "b"`, `[1] ++ [2]`; `+` does not join text |
 | Compare | `== != < <= > >=` (structural; lists and records compare lexicographically). No chaining |
 | Logic | `and`, `or`, `not` (Bool only, short-circuit) |
@@ -140,21 +140,22 @@ let Pair(a, b) = split_pair   // destructuring (aborts if the pattern fails)
 var count = 0                 // mutable local
 count = count + 1
 count += 1                    // also -= *= /= %= ++=; `x op= v` is `x = x op v`
-var grid = lines(input).map(chars)
-grid[r][c] = "#"              // element assignment on a var
+var g = grid(input)
+g[Pos(r, c)] = "#"            // element assignment on a var
 tally[key] += 1               // index expressions are evaluated once
 var seen = empty_set()
 seen.add(p)                   // mutating builtins need a var receiver
 for x in xs do ... end for            // lists, sets, maps (keys), ranges
 for i, x in xs do ... end for         // index and element
 for k, v in m do ... end for          // map key and value
+for p, ch in g do ... end for         // grid position and cell, in reading order (`for p in g`: positions)
 for Pair(a, b) in xs.pairs() do ... end for   // each name is a pattern, as in `let`
 while queue_has_work do ... end while
 break / continue                      // innermost loop
 return x                              // leave the def (or lambda) now with x; `ensures` still apply
 ```
 
-Values have **value semantics**: `let copy = grid` takes a snapshot; later changes to `grid`
+Values have **value semantics**: `let copy = g` takes a snapshot; later changes to `g`
 do not affect `copy`, and passing a collection to a function never lets the callee change yours.
 Mutation is in place and O(1) when the var is the only holder. After the value has been shared,
 the first mutation copies it once.

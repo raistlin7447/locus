@@ -24,6 +24,7 @@ var (
 	tyText  = &Ty{name: "Text"}
 	tyUnit  = &Ty{name: "Unit"}
 	tyRange = &Ty{name: "Range"}
+	tyPos   = &Ty{name: "Pos"}
 )
 
 func con(name string, args ...*Ty) *Ty { return &Ty{name: name, args: args} }
@@ -107,9 +108,9 @@ func unify(a, b *Ty) bool {
 // typeArity is the number of arguments a built-in type takes (Fn: any), or -1 for other names.
 func typeArity(name string) int {
 	switch name {
-	case "Int", "Float", "Bool", "Text", "Unit", "Range":
+	case "Int", "Float", "Bool", "Text", "Unit", "Range", "Pos":
 		return 0
-	case "List", "Set", "Option":
+	case "List", "Set", "Option", "Grid":
 		return 1
 	case "Map", "Heap", "Result", "Pair":
 		return 2
@@ -181,6 +182,7 @@ func (c *compiler) registerTypeDecls() {
 			{Name: "Err", Fields: []Param{{Name: "error", Type: tp("E")}}}}},
 		{Name: "Pair", TParams: []string{"A", "B"}, Fields: []Param{{Name: "first", Type: tp("A")},
 			{Name: "second", Type: tp("B")}}},
+		{Name: "Pos", Fields: []Param{{Name: "r", Type: tp("Int")}, {Name: "c", Type: tp("Int")}}},
 	}
 	c.tdecls, c.ctorDecls = map[string]*TypeDecl{}, map[string][]Param{}
 	for i, td := range append(builtin, c.mod.Types...) {

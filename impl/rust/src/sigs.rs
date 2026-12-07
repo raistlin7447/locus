@@ -50,9 +50,26 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
         "is_empty",
         &["(Text) -> Bool", "(Seq[T]) -> Bool", "(Heap[P, V]) -> Bool"],
     ),
-    ("contains", &["(Text, Text) -> Bool", "(Seq[T], T) -> Bool"]),
-    ("get", &["(List[T], Int) -> Option[T]", "(Map[K, V], K) -> Option[V]"]),
-    ("get_or", &["(List[T], Int, T) -> T", "(Map[K, V], K, V) -> V"]),
+    (
+        "contains",
+        &["(Text, Text) -> Bool", "(Seq[T], T) -> Bool", "(Grid[T], Pos) -> Bool"],
+    ),
+    (
+        "get",
+        &[
+            "(List[T], Int) -> Option[T]",
+            "(Map[K, V], K) -> Option[V]",
+            "(Grid[T], Pos) -> Option[T]",
+        ],
+    ),
+    (
+        "get_or",
+        &[
+            "(List[T], Int, T) -> T",
+            "(Map[K, V], K, V) -> V",
+            "(Grid[T], Pos, T) -> T",
+        ],
+    ),
     ("first", &["(Seq[T]) -> T"]),
     ("last", &["(Seq[T]) -> T"]),
     ("slice", &["(Text, Int, Int) -> Text", "(List[T], Int, Int) -> List[T]"]),
@@ -68,7 +85,14 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
     ("fold", &["(Seq[T], A, Fn(A, T) -> A) -> A"]),
     ("any", &["(Seq[T], Fn(T) -> Bool) -> Bool"]),
     ("all", &["(Seq[T], Fn(T) -> Bool) -> Bool"]),
-    ("count", &["(Seq[T], Fn(T) -> Bool) -> Int"]),
+    (
+        "count",
+        &[
+            "(Seq[T], Fn(T) -> Bool) -> Int",
+            "(Grid[T], Fn(T) -> Bool) -> Int",
+            "(Grid[T], T) -> Int",
+        ],
+    ),
     ("find", &["(Seq[T], Fn(T) -> Bool) -> Option[T]"]),
     (
         "index_of",
@@ -98,6 +122,22 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
         ],
     ),
     ("range", &["(Int, Int) -> List[Int]", "(Int, Int, Int) -> List[Int]"]),
+    (
+        "grid",
+        &[
+            "(Text) -> Grid[Text]",
+            "(List[List[T]]) -> Grid[T]",
+            "(Int, Int, T) -> Grid[T]",
+        ],
+    ),
+    ("rows", &["(Grid[T]) -> Int"]),
+    ("cols", &["(Grid[T]) -> Int"]),
+    (
+        "positions",
+        &["(Grid[T], Fn(T) -> Bool) -> List[Pos]", "(Grid[T], T) -> List[Pos]"],
+    ),
+    ("neighbors", &["(Grid[T], Pos) -> List[Pos]"]),
+    ("neighbors8", &["(Grid[T], Pos) -> List[Pos]"]),
     ("push", &["(List[T], T) -> Unit", "(Heap[P, V], P, V) -> Unit"]),
     ("pop", &["(List[T]) -> T", "(Heap[P, V]) -> Pair[P, V]"]),
     ("extend", &["(List[T], Seq[T]) -> Unit"]),

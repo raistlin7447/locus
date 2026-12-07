@@ -65,5 +65,22 @@ func (vm *VM) verifyTyped(in Instr, fr *frame) {
 		ints(slot(in.A), slot(in.B))
 	case op == OpIncr:
 		ints(slot(in.A))
+	case op == OpPosArith:
+		kinds(KData, top(2), top(1))
+	case op == OpGridAt || op == OpGridHas || op == OpGridGetOr:
+		n := 1 // values above the position: the default of get_or
+		if op != OpGridGetOr {
+			n = 0
+		}
+		if in.A == 1 {
+			ints(top(n+2), top(n+1))
+		} else {
+			kinds(KData, top(n+1))
+		}
+		if in.B == 0 {
+			kinds(KGrid, top(n+2+int(in.A)))
+		} else {
+			kinds(KGrid, slot(in.B-1))
+		}
 	}
 }

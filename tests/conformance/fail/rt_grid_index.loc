@@ -1,0 +1,6 @@
+// expect: E-RT-INDEX
+// g[p] aborts outside the grid; get_or(g, p, default) and contains(g, p) do not.
+test off_the_edge
+  let g = grid("..\n..")
+  g.get_or(Pos(2, 0), "#") == "#" and g[Pos(2, 0)] == "."
+end off_the_edge

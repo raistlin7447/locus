@@ -28,6 +28,7 @@ pub const NONE_ID: u32 = 1;
 pub const OK_ID: u32 = 2;
 pub const ERR_ID: u32 = 3;
 pub const PAIR_ID: u32 = 4;
+pub const POS_ID: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum SymKind {
@@ -232,6 +233,8 @@ impl<'m> Compiler<'m> {
         self.unions.insert("Result".into(), res);
         let p = self.add_ctor("Pair", "Pair", vec!["first".into(), "second".into()], true, vec![]);
         self.records.insert("Pair".into(), p);
+        let p = self.add_ctor("Pos", "Pos", vec!["r".into(), "c".into()], true, vec![]);
+        self.records.insert("Pos".into(), p);
     }
 
     fn check_snake(&mut self, pos: Pos, owner: &str, what: &str, name: &str) {
@@ -259,11 +262,18 @@ impl<'m> Compiler<'m> {
                 );
             }
             if is_builtin_type(&td.name) || self.records.contains_key(&td.name) || self.unions.contains_key(&td.name) {
+                let fix = match td.name.as_str() {
+                    "Pos" => {
+                        "`Pos` is built in: `Pos(r, c)` with fields `r` and `c`, and `+`/`-`; use it or rename yours"
+                    }
+                    "Grid" => "`Grid[T]` is built in: `grid(text)` reads one; rename yours",
+                    _ => "",
+                };
                 self.err_at(
                     td.pos,
                     "",
                     "E-NAME-DUPLICATE",
-                    "",
+                    fix,
                     format!("type `{}` is already defined", td.name),
                 );
                 continue;
@@ -355,6 +365,7 @@ impl<'m> Compiler<'m> {
                 vec![prm("first", "A"), prm("second", "B")],
                 vec![],
             ),
+            decl("Pos", &[], false, vec![prm("r", "Int"), prm("c", "Int")], vec![]),
         ];
         let m = self.m;
         let all: Vec<(Rc<TypeDecl>, Option<usize>)> = builtin

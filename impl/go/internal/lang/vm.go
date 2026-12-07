@@ -42,13 +42,15 @@ type Closure struct {
 
 type iterState struct {
 	hdr
-	items []Value // list / set elements, map keys
-	vals  []Value // map values
-	i     int
-	isMap bool
-	lo    int64 // range
-	hi    int64
-	rng   bool
+	items  []Value // list / set elements, map keys, grid cells
+	vals   []Value // map values
+	i      int
+	isMap  bool
+	isGrid bool
+	cols   int   // grid
+	lo     int64 // range
+	hi     int64
+	rng    bool
 }
 
 type frame struct {
@@ -788,6 +790,24 @@ func (vm *VM) run(stopAt int) Value {
 			copy(items, vm.stack[vm.sp-n:vm.sp])
 			vm.sp -= n
 			vm.push(lv)
+		case OpGridGetOr:
+			if in.B > 0 {
+				vm.sp -= 1 + int(in.A)
+				vm.stack[vm.sp-1] = gridGetOr(in.A, vm.stack[base+int(in.B)-1].G(), vm.stack[vm.sp-1:vm.sp+1+int(in.A)])
+			} else {
+				vm.sp -= 2 + int(in.A)
+				vm.stack[vm.sp-1] = gridGetOr(in.A, vm.stack[vm.sp-1].G(), vm.stack[vm.sp:vm.sp+2+int(in.A)])
+			}
+		case OpGridAt:
+			g, r, c, at := vm.gridRead(in, base)
+			k := g.at(r, c)
+			if k < 0 {
+				gridIndex(g, mkPos(r, c)) // reports it
+			}
+			vm.stack[at] = share(g.cells[k])
+		case OpPosArith:
+			vm.sp--
+			vm.stack[vm.sp-1] = posArith(in.A, vm.stack[vm.sp-1], vm.stack[vm.sp])
 		default:
 			if t := vm.cold(in, fr, base); t >= 0 {
 				ip = t
@@ -992,6 +1012,9 @@ func (vm *VM) cold(in Instr, fr *frame, base int) (jump int) {
 	case OpIndexL:
 		vm.sp--
 		vm.stack[vm.sp-1] = share(listAt(vm.stack[vm.sp-1].L(), vm.stack[vm.sp].N))
+	case OpGridHas:
+		g, r, c, at := vm.gridRead(in, base)
+		vm.stack[at] = Bool(g.at(r, c) >= 0)
 	case OpCheckInts:
 		for _, v := range vm.stack[vm.sp-int(in.A) : vm.sp] {
 			if !v.IsInt() {
@@ -1062,6 +1085,9 @@ func setIndex(slot *Value, idx, v Value) {
 		l.items[listIndex(l, idx)] = v
 	case KMap:
 		slot.M().set(idx, v)
+	case KGrid:
+		g := slot.G()
+		g.cells[gridIndex(g, idx)] = v
 	default:
 		panic(rtErr("E-RT-TYPE", "cannot assign into %s by index", Show(*slot)))
 	}
@@ -1131,6 +1157,13 @@ func uniqueChild(c Value, idx Value) Value {
 			m.vals[i] = cloneShallow(m.vals[i])
 		}
 		return m.vals[i]
+	case KGrid:
+		g := c.G()
+		i := gridIndex(g, idx)
+		if isFrozen(g.cells[i]) {
+			g.cells[i] = cloneShallow(g.cells[i])
+		}
+		return g.cells[i]
 	}
 	panic(rtErr("E-RT-TYPE", "cannot index into %s", Show(c)))
 }
@@ -1206,8 +1239,75 @@ func listIndex(l *ListObj, idx Value) int {
 	return int(i)
 }
 
+// gridRead pops the operands of GRID_AT or GRID_HAS (see OpGridAt) and returns the grid, the
+// position, and the stack index that takes the result.
+func (vm *VM) gridRead(in Instr, base int) (g *GridObj, r, c int64, at int) {
+	at = vm.sp - 1 - int(in.A)
+	if in.B > 0 {
+		g = vm.stack[base+int(in.B)-1].G()
+	} else {
+		at--
+		g = vm.stack[at].G()
+	}
+	if in.A == 1 {
+		r, c = vm.stack[vm.sp-2].N, vm.stack[vm.sp-1].N
+	} else {
+		r, c = posOf("grid index", vm.stack[vm.sp-1])
+	}
+	vm.sp = at + 1
+	return g, r, c, at
+}
+
+// gridGetOr is get_or(g, p, d): args holds p and d (form 0), or r, c and d (form 1).
+func gridGetOr(form int32, g *GridObj, args []Value) Value {
+	var r, c int64
+	switch p := args[0]; {
+	case form == 1:
+		r, c = p.N, args[1].N
+	case p.p == unsafe.Pointer(&posCtor.packed[0]): // both fields packed Ints: the common case, inline
+		r, c = p.N>>packBits-packOff, p.N&packMask-packOff
+	default:
+		r, c = posOf("get_or", p)
+	}
+	if i := g.at(r, c); i >= 0 {
+		return share(g.cells[i])
+	}
+	return args[1+form]
+}
+
+// posArith is a + b (op 0) or a - b (op 1) for two Pos values.
+func posArith(op int32, a, b Value) Value {
+	pk := unsafe.Pointer(&posCtor.packed[0])
+	if a.p == pk && b.p == pk {
+		ar, ac := a.N>>packBits-packOff, a.N&packMask-packOff
+		br, bc := b.N>>packBits-packOff, b.N&packMask-packOff
+		if op == 1 {
+			br, bc = -br, -bc
+		}
+		r, c := ar+br, ac+bc // each field is below 2^27 in size, so no overflow
+		if uint64(r+packOff)|uint64(c+packOff) <= packMask {
+			return Value{p: pk, N: (r+packOff)<<packBits | (c + packOff)}
+		}
+		return mkPos(r, c)
+	}
+	return arith(OpAdd+Op(op), a, b)
+}
+
+// gridIndex is the index in g's cells of the Pos idx, which must be inside the grid.
+func gridIndex(g *GridObj, idx Value) int {
+	r, c := posOf("grid index", idx)
+	i := g.at(r, c)
+	if i < 0 {
+		panic(rtErr("E-RT-INDEX", "Pos(%d, %d) is outside the grid of %d rows and %d columns (use get_or(g, p, "+
+			"default) or contains(g, p))", r, c, g.rows, g.cols))
+	}
+	return i
+}
+
 func index(c, idx Value) Value {
 	switch c.K() {
+	case KGrid:
+		return c.G().cells[gridIndex(c.G(), idx)]
 	case KList:
 		return c.L().items[listIndex(c.L(), idx)]
 	case KMap:
@@ -1255,8 +1355,10 @@ func newIter(v Value) *iterState {
 		return &iterState{items: v.M().live(), vals: v.M().liveVals(), isMap: true}
 	case KRange:
 		return &iterState{rng: true, lo: v.R().lo, hi: v.R().hi}
+	case KGrid:
+		return &iterState{items: v.G().cells, cols: v.G().cols, isGrid: true}
 	}
-	panic(rtErr("E-RT-TYPE", "cannot iterate over %s (lists, sets, maps and ranges are iterable)", Show(v)))
+	panic(rtErr("E-RT-TYPE", "cannot iterate over %s (lists, sets, maps, ranges and grids are iterable)", Show(v)))
 }
 
 func (vm *VM) iterNext(it *iterState, nvars int) bool {
@@ -1277,6 +1379,13 @@ func (vm *VM) iterNext(it *iterState, nvars int) bool {
 	}
 	i := it.i
 	it.i++
+	if it.isGrid {
+		vm.push(mkPos(int64(i/it.cols), int64(i%it.cols)))
+		if nvars == 2 {
+			vm.push(share(it.items[i]))
+		}
+		return true
+	}
 	if nvars == 2 {
 		if it.isMap {
 			vm.push(share(it.items[i]))
@@ -1321,6 +1430,14 @@ func arith(op Op, a, b Value) Value {
 		case OpMod:
 			return Float(x - y*math.Floor(x/y))
 		}
+	}
+	if (op == OpAdd || op == OpSub) && a.K() == KData && b.K() == KData && a.tag() == posID && b.tag() == posID {
+		ar, ac := a.field(0).N, a.field(1).N
+		br, bc := b.field(0).N, b.field(1).N
+		if op == OpAdd {
+			return mkPos(addInt(ar, br), addInt(ac, bc))
+		}
+		return mkPos(subInt(ar, br), subInt(ac, bc))
 	}
 	sym := map[Op]string{OpAdd: "+", OpSub: "-", OpMul: "*", OpDiv: "/", OpMod: "%"}[op]
 	hint := ""
