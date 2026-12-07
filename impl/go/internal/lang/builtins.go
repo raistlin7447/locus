@@ -14,6 +14,7 @@ import (
 // Mutates: the first argument must be a var (or an element of one); the VM hands Fn a unique copy.
 // Borrow: the first argument is only read during the call, so a var need not be marked shared.
 type Builtin struct {
+	hdr
 	Name    string
 	Min     int
 	Max     int
@@ -29,7 +30,7 @@ var (
 )
 
 func def(name string, min, max int, fn func(vm *VM, a []Value) Value) *Builtin {
-	b := &Builtin{Name: name, Min: min, Max: max, Fn: fn}
+	b := &Builtin{hdr: hdr{kind: KFunc, builtin: true}, Name: name, Min: min, Max: max, Fn: fn}
 	builtinIndex[name] = len(builtinList)
 	builtinList = append(builtinList, b)
 	return b
@@ -58,35 +59,35 @@ func typeErr(fn string, want string, got Value) *RuntimeError {
 }
 
 func argInt(fn string, v Value) int64 {
-	if v.K != KInt {
+	if !v.IsInt() {
 		panic(typeErr(fn, "an Int", v))
 	}
 	return v.N
 }
 
 func argText(fn string, v Value) string {
-	if v.K != KText {
+	if v.K() != KText {
 		panic(typeErr(fn, "a Text", v))
 	}
 	return v.S()
 }
 
 func argList(fn string, v Value) *ListObj {
-	if v.K != KList {
+	if v.K() != KList {
 		panic(typeErr(fn, "a List", v))
 	}
 	return v.L()
 }
 
 func argFn(fn string, v Value) Value {
-	if v.K != KFunc {
+	if v.K() != KFunc {
 		panic(typeErr(fn, "a function", v))
 	}
 	return v
 }
 
 func argBool(fn string, v Value) bool {
-	if v.K != KBool {
+	if !v.IsBool() {
 		panic(typeErr(fn, "a Bool", v))
 	}
 	return v.B()
@@ -94,7 +95,7 @@ func argBool(fn string, v Value) bool {
 
 // seq returns the elements of any iterable. The slice must not be modified.
 func seq(fn string, v Value) []Value {
-	switch v.K {
+	switch v.K() {
 	case KList:
 		return v.L().items
 	case KSet:
@@ -131,13 +132,13 @@ var stdCtors = map[string]*CtorInfo{}
 func mkData(name string, fields ...Value) Value {
 	d := newData(stdCtors[name], len(fields))
 	copy(d.fields, fields)
-	return Value{K: KData, O: d}
+	return dataVal(d)
 }
 
 func pair(a, b Value) Value { return mkData("Pair", a, b) }
 
 func truthy(fn string, v Value) bool {
-	if v.K != KBool {
+	if !v.IsBool() {
 		panic(rtErr("E-RT-TYPE", "the function passed to %s must return a Bool, got %s", fn, Show(v)))
 	}
 	return v.B()
@@ -190,25 +191,23 @@ func registerCore() {
 	def("fail", 1, 1, func(vm *VM, a []Value) Value { panic(rtErr("E-RT-FAIL", "%s", Display(a[0]))) })
 	def("pair", 2, 2, func(vm *VM, a []Value) Value { return pair(a[0], a[1]) })
 	def("unwrap", 1, 1, func(vm *VM, a []Value) Value {
-		if a[0].K == KData {
-			d := a[0].D()
-			switch d.ctor.Name {
+		if a[0].K() == KData {
+			switch a[0].ctor().Name {
 			case "Some", "Ok":
-				return d.fields[0]
+				return a[0].field(0)
 			case "None":
 				panic(rtErr("E-RT-UNWRAP", "unwrap called on None"))
 			case "Err":
-				panic(rtErr("E-RT-UNWRAP", "unwrap called on Err(%s)", Show(d.fields[0])))
+				panic(rtErr("E-RT-UNWRAP", "unwrap called on Err(%s)", Show(a[0].field(0))))
 			}
 		}
 		panic(typeErr("unwrap", "an Option or Result", a[0]))
 	})
 	def("unwrap_or", 2, 2, func(vm *VM, a []Value) Value {
-		if a[0].K == KData {
-			d := a[0].D()
-			switch d.ctor.Name {
+		if a[0].K() == KData {
+			switch a[0].ctor().Name {
 			case "Some", "Ok":
-				return d.fields[0]
+				return a[0].field(0)
 			case "None", "Err":
 				return a[1]
 			}
@@ -217,7 +216,7 @@ func registerCore() {
 	})
 	isCtor := func(name, ctor string) {
 		def(name, 1, 1, func(vm *VM, a []Value) Value {
-			return Bool(a[0].K == KData && a[0].D().ctor.Name == ctor)
+			return Bool(a[0].K() == KData && a[0].ctor().Name == ctor)
 		}).borrow()
 	}
 	isCtor("is_some", "Some")
@@ -268,7 +267,7 @@ func registerText() {
 		return some(Int(n))
 	})
 	def("to_float", 1, 1, func(vm *VM, a []Value) Value {
-		switch a[0].K {
+		switch a[0].K() {
 		case KInt:
 			return Float(float64(a[0].N))
 		case KText:
@@ -335,7 +334,7 @@ func registerText() {
 		if n < 0 {
 			panic(rtErr("E-RT-ARG", "repeat count %d is negative", n))
 		}
-		if a[0].K == KText {
+		if a[0].K() == KText {
 			return Text(strings.Repeat(a[0].S(), int(n)))
 		}
 		out := make([]Value, n)
@@ -381,7 +380,7 @@ func clampSlice(n, a, b int64) (int, int) {
 
 func registerList() {
 	def("length", 1, 1, func(vm *VM, a []Value) Value {
-		switch a[0].K {
+		switch a[0].K() {
 		case KText:
 			return Int(a[0].N)
 		case KList:
@@ -402,7 +401,7 @@ func registerList() {
 		return Bool(n.N == 0)
 	}).borrow()
 	def("contains", 2, 2, func(vm *VM, a []Value) Value {
-		switch a[0].K {
+		switch a[0].K() {
 		case KText:
 			return Bool(strings.Contains(a[0].S(), argText("contains", a[1])))
 		case KSet:
@@ -412,7 +411,7 @@ func registerList() {
 			return Bool(ok)
 		case KRange:
 			r := a[0].R()
-			return Bool(a[1].K == KInt && a[1].N >= r.lo && a[1].N < r.hi)
+			return Bool(a[1].IsInt() && a[1].N >= r.lo && a[1].N < r.hi)
 		}
 		for _, x := range seq("contains", a[0]) {
 			if equal(x, a[1]) {
@@ -422,7 +421,7 @@ func registerList() {
 		return Bool(false)
 	}).borrow()
 	def("get", 2, 2, func(vm *VM, a []Value) Value {
-		switch a[0].K {
+		switch a[0].K() {
 		case KMap:
 			if v, ok := a[0].M().get(a[1]); ok {
 				return some(share(v))
@@ -439,8 +438,8 @@ func registerList() {
 	}).borrow()
 	def("get_or", 3, 3, func(vm *VM, a []Value) Value {
 		r := builtinList[builtinIndex["get"]].Fn(vm, a[:2])
-		if r.D().ctor.Name == "Some" {
-			return r.D().fields[0]
+		if r.ctor().Name == "Some" {
+			return r.field(0)
 		}
 		return a[2]
 	}).borrow()
@@ -460,7 +459,7 @@ func registerList() {
 	}).borrow()
 	def("slice", 3, 3, func(vm *VM, a []Value) Value {
 		lo, hi := argInt("slice", a[1]), argInt("slice", a[2])
-		if a[0].K == KText {
+		if a[0].K() == KText {
 			s := a[0].S()
 			if a[0].N == int64(len(s)) {
 				i, j := clampSlice(a[0].N, lo, hi)
@@ -485,7 +484,7 @@ func registerList() {
 		return NewList(sharedCopy(xs[i:]))
 	}).borrow()
 	def("reverse", 1, 1, func(vm *VM, a []Value) Value {
-		if a[0].K == KText {
+		if a[0].K() == KText {
 			rs := []rune(a[0].S())
 			for i, j := 0, len(rs)-1; i < j; i, j = i+1, j-1 {
 				rs[i], rs[j] = rs[j], rs[i]
@@ -608,7 +607,7 @@ func registerList() {
 		return none()
 	}).borrow()
 	def("index_of", 2, 2, func(vm *VM, a []Value) Value {
-		if a[0].K == KText {
+		if a[0].K() == KText {
 			i := strings.Index(a[0].S(), argText("index_of", a[1]))
 			if i < 0 {
 				return none()
@@ -624,10 +623,10 @@ func registerList() {
 	}).borrow()
 	def("sum", 1, 1, func(vm *VM, a []Value) Value {
 		xs := seq("sum", a[0])
-		if len(xs) > 0 && xs[0].K == KFloat {
+		if len(xs) > 0 && xs[0].IsFloat() {
 			s := 0.0
 			for _, x := range xs {
-				if x.K != KFloat {
+				if x.K() != KFloat {
 					panic(typeErr("sum", "all Floats", x))
 				}
 				s += x.F()
@@ -792,7 +791,7 @@ func registerList() {
 			}
 			m.set(x, Int(v.N+1))
 		}
-		return Value{K: KMap, O: m}
+		return mapVal(m)
 	}).borrow()
 	def("range", 2, 3, func(vm *VM, a []Value) Value {
 		lo, hi := argInt("range", a[0]), argInt("range", a[1])
@@ -811,7 +810,7 @@ func registerList() {
 	})
 	// Mutating list operations.
 	def("push", 2, 3, func(vm *VM, a []Value) Value {
-		switch a[0].K {
+		switch a[0].K() {
 		case KList:
 			if len(a) != 2 {
 				panic(rtErr("E-RT-ARITY", "push on a List takes one value"))
@@ -829,7 +828,7 @@ func registerList() {
 		return Unit
 	}).mut()
 	def("pop", 1, 1, func(vm *VM, a []Value) Value {
-		switch a[0].K {
+		switch a[0].K() {
 		case KList:
 			l := a[0].L()
 			if len(l.items) == 0 {
@@ -865,7 +864,7 @@ func registerList() {
 		return Unit
 	}).mut()
 	def("__set_index", 3, 3, func(vm *VM, a []Value) Value {
-		switch a[0].K {
+		switch a[0].K() {
 		case KList:
 			l := a[0].L()
 			l.items[listIndex(l, a[1])] = a[2]
@@ -879,12 +878,12 @@ func registerList() {
 }
 
 func registerCollections() {
-	def("empty_map", 0, 0, func(vm *VM, a []Value) Value { return Value{K: KMap, O: NewMap()} })
-	def("empty_set", 0, 0, func(vm *VM, a []Value) Value { return Value{K: KSet, O: NewSet()} })
-	def("empty_heap", 0, 0, func(vm *VM, a []Value) Value { return Value{K: KHeap, O: &HeapObj{}} })
+	def("empty_map", 0, 0, func(vm *VM, a []Value) Value { return mapVal(NewMap()) })
+	def("empty_set", 0, 0, func(vm *VM, a []Value) Value { return setVal(NewSet()) })
+	def("empty_heap", 0, 0, func(vm *VM, a []Value) Value { return heapVal(newHeap()) })
 	def("set_of", 1, 1, func(vm *VM, a []Value) Value {
 		s := NewSet()
-		if a[0].K == KText {
+		if a[0].K() == KText {
 			for _, r := range a[0].S() {
 				s.add(runeText(r))
 			}
@@ -893,32 +892,32 @@ func registerCollections() {
 				s.add(x)
 			}
 		}
-		return Value{K: KSet, O: s}
+		return setVal(s)
 	}).borrow()
 	def("map_of", 1, 1, func(vm *VM, a []Value) Value {
 		m := NewMap()
 		for _, x := range seq("map_of", a[0]) {
-			if x.K != KData || x.D().ctor.Name != "Pair" {
+			if x.K() != KData || x.ctor().Name != "Pair" {
 				panic(typeErr("map_of", "a List of Pair", x))
 			}
-			m.set(x.D().fields[0], share(x.D().fields[1]))
+			m.set(x.field(0), share(x.field(1)))
 		}
-		return Value{K: KMap, O: m}
+		return mapVal(m)
 	}).borrow()
 	def("keys", 1, 1, func(vm *VM, a []Value) Value {
-		if a[0].K != KMap {
+		if a[0].K() != KMap {
 			panic(typeErr("keys", "a Map", a[0]))
 		}
 		return NewList(sharedCopy(a[0].M().keys))
 	}).borrow()
 	def("values", 1, 1, func(vm *VM, a []Value) Value {
-		if a[0].K != KMap {
+		if a[0].K() != KMap {
 			panic(typeErr("values", "a Map", a[0]))
 		}
 		return NewList(sharedCopy(a[0].M().vals))
 	}).borrow()
 	def("entries", 1, 1, func(vm *VM, a []Value) Value {
-		if a[0].K != KMap {
+		if a[0].K() != KMap {
 			panic(typeErr("entries", "a Map", a[0]))
 		}
 		m := a[0].M()
@@ -930,8 +929,8 @@ func registerCollections() {
 	}).borrow()
 	setOp := func(name string, keep func(inA, inB bool) bool) {
 		def(name, 2, 2, func(vm *VM, a []Value) Value {
-			if a[0].K != KSet || a[1].K != KSet {
-				panic(rtErr("E-RT-TYPE", "%s expects two Sets, got %s and %s", name, a[0].K, a[1].K))
+			if a[0].K() != KSet || a[1].K() != KSet {
+				panic(rtErr("E-RT-TYPE", "%s expects two Sets, got %s and %s", name, a[0].K(), a[1].K()))
 			}
 			x, y := a[0].St(), a[1].St()
 			out := NewSet()
@@ -945,20 +944,20 @@ func registerCollections() {
 					out.add(v)
 				}
 			}
-			return Value{K: KSet, O: out}
+			return setVal(out)
 		}).borrow()
 	}
 	setOp("union", func(inA, inB bool) bool { return true })
 	setOp("intersect", func(inA, inB bool) bool { return inA && inB })
 	setOp("difference", func(inA, inB bool) bool { return inA && !inB })
 	def("add", 2, 2, func(vm *VM, a []Value) Value {
-		if a[0].K != KSet {
+		if a[0].K() != KSet {
 			panic(typeErr("add", "a Set (use push for lists, m[k] = v for maps)", a[0]))
 		}
 		return Bool(a[0].St().add(a[1]))
 	}).mut()
 	def("remove", 2, 2, func(vm *VM, a []Value) Value {
-		switch a[0].K {
+		switch a[0].K() {
 		case KSet:
 			return Bool(a[0].St().remove(a[1]))
 		case KMap:
@@ -967,15 +966,15 @@ func registerCollections() {
 		panic(typeErr("remove", "a Set or Map", a[0]))
 	}).mut()
 	def("clear", 1, 1, func(vm *VM, a []Value) Value {
-		switch o := a[0].O.(type) {
-		case *ListObj:
-			o.items = nil
-		case *MapObj:
-			*o = *NewMap()
-		case *SetObj:
-			*o = *NewSet()
-		case *HeapObj:
-			o.prios, o.vals = nil, nil
+		switch a[0].K() {
+		case KList:
+			a[0].L().items = nil
+		case KMap:
+			*a[0].M() = *NewMap()
+		case KSet:
+			*a[0].St() = *NewSet()
+		case KHeap:
+			a[0].H().prios, a[0].H().vals = nil, nil
 		default:
 			panic(typeErr("clear", "a collection", a[0]))
 		}
@@ -985,7 +984,7 @@ func registerCollections() {
 
 func registerMath() {
 	def("abs", 1, 1, func(vm *VM, a []Value) Value {
-		if a[0].K == KFloat {
+		if a[0].IsFloat() {
 			return Float(math.Abs(a[0].F()))
 		}
 		n := argInt("abs", a[0])
@@ -1008,7 +1007,7 @@ func registerMath() {
 		return Int(0)
 	})
 	def("pow", 2, 2, func(vm *VM, a []Value) Value {
-		if a[0].K == KFloat {
+		if a[0].IsFloat() {
 			return Float(math.Pow(a[0].F(), a[1].F()))
 		}
 		b, e := argInt("pow", a[0]), argInt("pow", a[1])
@@ -1046,10 +1045,10 @@ func registerMath() {
 		return Int(r)
 	})
 	def("sqrt", 1, 1, func(vm *VM, a []Value) Value {
-		if a[0].K == KInt {
+		if a[0].IsInt() {
 			return Float(math.Sqrt(float64(a[0].N)))
 		}
-		if a[0].K != KFloat {
+		if a[0].K() != KFloat {
 			panic(typeErr("sqrt", "a Float", a[0]))
 		}
 		return Float(math.Sqrt(a[0].F()))
@@ -1070,10 +1069,10 @@ func registerMath() {
 	})
 	toInt := func(name string, f func(float64) float64) {
 		def(name, 1, 1, func(vm *VM, a []Value) Value {
-			if a[0].K == KInt {
+			if a[0].IsInt() {
 				return a[0]
 			}
-			if a[0].K != KFloat {
+			if a[0].K() != KFloat {
 				panic(typeErr(name, "a Float", a[0]))
 			}
 			r := f(a[0].F())

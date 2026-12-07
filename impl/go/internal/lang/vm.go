@@ -33,11 +33,13 @@ func rtErr(code, format string, args ...any) *RuntimeError {
 }
 
 type Closure struct {
+	hdr
 	proto *Proto
 	caps  []Value
 }
 
 type iterState struct {
+	hdr
 	items []Value // list / set elements, map keys
 	vals  []Value // map values
 	i     int
@@ -114,7 +116,7 @@ func (vm *VM) RunTest(t TestInfo) (bool, string, error) {
 	if err != nil {
 		return false, "", err
 	}
-	if v.K != KBool {
+	if !v.IsBool() {
 		return false, "", fmt.Errorf("test %s must end in a Bool, got %s", t.Name, Show(v))
 	}
 	return v.B(), vm.lastTestEq, nil
@@ -147,11 +149,11 @@ func (vm *VM) Protect(f func() Value) (res Value, err error) {
 
 // callValue invokes a function value from Go (used by higher-order builtins).
 func (vm *VM) callValue(fn Value, args ...Value) Value {
-	switch f := fn.O.(type) {
-	case *Closure:
-		return vm.callProto(f.proto, f.caps, args)
-	case *Builtin:
-		return f.Fn(vm, args)
+	if fn.K() == KFunc {
+		if fn.isBuiltin() {
+			return fn.bi().Fn(vm, args)
+		}
+		return vm.callProto(fn.clo().proto, fn.clo().caps, args)
 	}
 	panic(rtErr("E-RT-TYPE", "%s is not a function", Show(fn)))
 }
@@ -196,11 +198,11 @@ func (vm *VM) enter(p *Proto, base int, caps []Value, dropCallee bool) {
 }
 
 func matchesCheck(v Value, tc typeCheck) bool {
-	if v.K != tc.kind {
+	if v.K() != tc.kind {
 		return false
 	}
 	if tc.kind == KData && tc.typeName != "" {
-		return v.D().ctor.Type == tc.typeName
+		return v.ctor().Type == tc.typeName
 	}
 	return true
 }
@@ -252,9 +254,9 @@ func (vm *VM) run(stopAt int) Value {
 			vm.push(vm.global(int(in.A)))
 			fr = &vm.frames[len(vm.frames)-1]
 		case OpFunc:
-			vm.push(Value{K: KFunc, O: &Closure{proto: vm.prog.Protos[in.A]}})
+			vm.push(closureVal(&Closure{proto: vm.prog.Protos[in.A]}))
 		case OpBuiltin:
-			vm.push(Value{K: KFunc, O: builtinList[in.A]})
+			vm.push(builtinVal(builtinList[in.A]))
 		case OpPop:
 			vm.sp--
 		case OpAdd, OpSub, OpMul, OpDiv, OpMod:
@@ -263,7 +265,7 @@ func (vm *VM) run(stopAt int) Value {
 			vm.stack[vm.sp-1] = arith(in.Op, a, b)
 		case OpNeg:
 			a := vm.stack[vm.sp-1]
-			switch a.K {
+			switch a.K() {
 			case KInt:
 				if a.N == math.MinInt64 {
 					panic(rtErr("E-RT-OVERFLOW", "integer overflow negating %d", a.N))
@@ -280,7 +282,7 @@ func (vm *VM) run(stopAt int) Value {
 			vm.stack[vm.sp-1] = concat(a, b)
 		case OpNot:
 			a := vm.stack[vm.sp-1]
-			if a.K != KBool {
+			if !a.IsBool() {
 				panic(rtErr("E-RT-TYPE", "`not` needs a Bool, got %s", Show(a)))
 			}
 			vm.stack[vm.sp-1] = Bool(!a.B())
@@ -302,7 +304,7 @@ func (vm *VM) run(stopAt int) Value {
 		case OpJmpF:
 			vm.sp--
 			c := vm.stack[vm.sp]
-			if c.K != KBool {
+			if !c.IsBool() {
 				panic(rtErr("E-RT-TYPE", "condition must be a Bool, got %s", Show(c)))
 			}
 			if !c.B() {
@@ -310,7 +312,7 @@ func (vm *VM) run(stopAt int) Value {
 			}
 		case OpJmpFKeep, OpJmpTKeep:
 			c := vm.stack[vm.sp-1]
-			if c.K != KBool {
+			if !c.IsBool() {
 				panic(rtErr("E-RT-TYPE", "`and`/`or` need Bool operands, got %s", Show(c)))
 			}
 			if c.B() == (in.Op == OpJmpTKeep) {
@@ -321,15 +323,17 @@ func (vm *VM) run(stopAt int) Value {
 		case OpCall:
 			argc := int(in.A)
 			fn := vm.stack[vm.sp-argc-1]
-			switch f := fn.O.(type) {
-			case *Closure:
+			switch {
+			case fn.K() == KFunc && !fn.isBuiltin():
+				f := fn.clo()
 				if argc != f.proto.NParams {
 					panic(rtErr("E-RT-ARITY", "%s takes %d arguments, got %d", f.proto.Name, f.proto.NParams, argc))
 				}
 				vm.enter(f.proto, vm.sp-argc, f.caps, true)
 				fr = &vm.frames[len(vm.frames)-1]
 				code = fr.proto.Code
-			case *Builtin:
+			case fn.K() == KFunc:
+				f := fn.bi()
 				if argc < f.Min || argc > f.Max {
 					panic(rtErr("E-RT-ARITY", "%s takes %d to %d arguments, got %d", f.Name, f.Min, f.Max, argc))
 				}
@@ -382,18 +386,18 @@ func (vm *VM) run(stopAt int) Value {
 			d := newData(vm.prog.CtorList[in.A], n)
 			copy(d.fields, vm.stack[vm.sp-n:vm.sp])
 			vm.sp -= n
-			vm.push(Value{K: KData, O: d})
+			vm.push(dataVal(d))
 		case OpRange:
 			hi := vm.popv()
 			lo := vm.stack[vm.sp-1]
-			if lo.K != KInt || hi.K != KInt {
+			if !lo.IsInt() || !hi.IsInt() {
 				panic(rtErr("E-RT-TYPE", "range bounds must be Int"))
 			}
 			h := hi.N
 			if in.A == 1 {
 				h++
 			}
-			vm.stack[vm.sp-1] = Value{K: KRange, O: &RangeObj{lo: lo.N, hi: h}}
+			vm.stack[vm.sp-1] = rangeVal(lo.N, h)
 		case OpGetField:
 			x := vm.stack[vm.sp-1]
 			vm.stack[vm.sp-1] = share(getField(x, fr.proto.Consts[in.A].S()))
@@ -401,35 +405,34 @@ func (vm *VM) run(stopAt int) Value {
 			n := int(in.B)
 			names := fr.proto.NameLists[in.A]
 			rec := vm.stack[vm.sp-n-1]
-			if rec.K != KData || !rec.D().ctor.IsRecord {
+			if rec.K() != KData || !rec.ctor().IsRecord {
 				panic(rtErr("E-RT-TYPE", "`with` needs a record, got %s", Show(rec)))
 			}
-			d := rec.D()
-			nd := newData(d.ctor, len(d.fields))
+			ci := rec.ctor()
+			nd := newData(ci, rec.nfields())
 			nf := nd.fields
-			for i, f := range d.fields {
-				nf[i] = share(f)
+			for i := range nf {
+				nf[i] = share(rec.field(i))
 			}
 			for k, name := range names {
-				fi := fieldIndex(d.ctor, name)
+				fi := fieldIndex(ci, name)
 				if fi < 0 {
-					panic(rtErr("E-RT-FIELD", "%s has no field %s", d.ctor.Name, name))
+					panic(rtErr("E-RT-FIELD", "%s has no field %s", ci.Name, name))
 				}
 				nf[fi] = vm.stack[vm.sp-n+k]
 			}
 			vm.sp -= n
-			vm.stack[vm.sp-1] = Value{K: KData, O: nd}
+			vm.stack[vm.sp-1] = dataVal(nd)
 		case OpIndex:
 			idx := vm.popv()
 			vm.stack[vm.sp-1] = share(index(vm.stack[vm.sp-1], idx))
 		case OpTry:
 			x := vm.stack[vm.sp-1]
-			if x.K != KData || (x.D().ctor.Type != "Option" && x.D().ctor.Type != "Result") {
+			if x.K() != KData || (x.ctor().Type != "Option" && x.ctor().Type != "Result") {
 				panic(rtErr("E-RT-TYPE", "`?` needs an Option or Result, got %s", Show(x)))
 			}
-			d := x.D()
-			if d.ctor.Name == "Some" || d.ctor.Name == "Ok" {
-				vm.stack[vm.sp-1] = d.fields[0]
+			if t := x.tag(); t == someID || t == okID {
+				vm.stack[vm.sp-1] = x.field(0)
 			} else {
 				vm.sp = fr.base + fr.proto.NLocals
 				vm.push(x)
@@ -438,7 +441,7 @@ func (vm *VM) run(stopAt int) Value {
 		case OpJmpT:
 			vm.sp--
 			c := vm.stack[vm.sp]
-			if c.K != KBool {
+			if !c.IsBool() {
 				panic(rtErr("E-RT-TYPE", "condition must be a Bool, got %s", Show(c)))
 			}
 			if c.B() {
@@ -448,7 +451,7 @@ func (vm *VM) run(stopAt int) Value {
 			a, b := vm.stack[vm.sp-2], vm.stack[vm.sp-1]
 			vm.sp -= 2
 			var eq bool
-			if a.K == KInt && b.K == KInt {
+			if a.IsInt() && b.IsInt() {
 				eq = a.N == b.N
 			} else {
 				eq = equal(a, b)
@@ -464,16 +467,16 @@ func (vm *VM) run(stopAt int) Value {
 			}
 		case OpJmpNotTag:
 			x := vm.stack[fr.base+int(in.B)]
-			if x.K != KData || x.D().ctor.ID != int(in.C) {
+			if !x.hasTag(int(in.C)) {
 				fr.ip = int(in.A)
 			}
 		case OpCheckTag:
 			x := vm.stack[fr.base+int(in.A)]
-			if x.K != KData || x.D().ctor.ID != int(in.B) {
+			if !x.hasTag(int(in.B)) {
 				panic(rtErr(fr.proto.Consts[in.D].S(), "%s", fr.proto.Consts[in.C].S()))
 			}
 		case OpFieldStore:
-			vm.stack[fr.base+int(in.C)] = share(vm.stack[fr.base+int(in.A)].D().fields[in.B])
+			vm.stack[fr.base+int(in.C)] = share(vm.stack[fr.base+int(in.A)].field(int(in.B)))
 		case OpSetIndex:
 			slot := &vm.stack[fr.base+int(in.A)]
 			if isFrozen(*slot) {
@@ -481,7 +484,7 @@ func (vm *VM) run(stopAt int) Value {
 			}
 			idx, v := vm.stack[vm.sp-2], vm.stack[vm.sp-1]
 			vm.sp -= 2
-			switch slot.K {
+			switch slot.K() {
 			case KList:
 				l := slot.L()
 				l.items[listIndex(l, idx)] = v
@@ -500,12 +503,12 @@ func (vm *VM) run(stopAt int) Value {
 			caps := make([]Value, n)
 			copy(caps, vm.stack[vm.sp-n:vm.sp])
 			vm.sp -= n
-			vm.push(Value{K: KFunc, O: &Closure{proto: vm.prog.Protos[in.A], caps: caps}})
+			vm.push(closureVal(&Closure{proto: vm.prog.Protos[in.A], caps: caps}))
 		case OpIterInit:
 			vm.sp--
-			vm.stack[fr.base+int(in.A)] = Value{O: newIter(share(vm.stack[vm.sp]))}
+			vm.stack[fr.base+int(in.A)] = iterVal(newIter(share(vm.stack[vm.sp])))
 		case OpIterNext:
-			it := vm.stack[fr.base+int(in.A)].O.(*iterState)
+			it := vm.stack[fr.base+int(in.A)].it()
 			if !vm.iterNext(it, int(in.B)) {
 				fr.ip = int(in.C)
 			}
@@ -517,10 +520,10 @@ func (vm *VM) run(stopAt int) Value {
 			vm.stack[fr.base+int(in.A)].N++
 		case OpTestTag:
 			x := vm.stack[vm.sp-1]
-			vm.stack[vm.sp-1] = Bool(x.K == KData && x.D().ctor.ID == int(in.A))
+			vm.stack[vm.sp-1] = Bool(x.hasTag(int(in.A)))
 		case OpFieldAt:
 			x := vm.stack[vm.sp-1]
-			vm.stack[vm.sp-1] = share(x.D().fields[in.A])
+			vm.stack[vm.sp-1] = share(x.field(int(in.A)))
 		case OpFail:
 			panic(rtErr(fr.proto.Consts[in.B].S(), "%s", fr.proto.Consts[in.A].S()))
 		case OpRequire, OpEnsure:
@@ -528,7 +531,7 @@ func (vm *VM) run(stopAt int) Value {
 			if vm.Release {
 				break
 			}
-			if c.K != KBool || !c.B() {
+			if !c.IsBool() || !c.B() {
 				kind, code, clauses := "requires", "E-RT-REQUIRES", fr.proto.Def.Requires
 				if in.Op == OpEnsure {
 					kind, code, clauses = "ensures", "E-RT-ENSURES", fr.proto.Def.Ensures
@@ -609,7 +612,7 @@ func (vm *VM) mutate(fr *frame, in Instr) {
 
 // uniqueChild returns the element at idx, copying it into place first if it is shared.
 func uniqueChild(c Value, idx Value) Value {
-	switch c.K {
+	switch c.K() {
 	case KList:
 		l := c.L()
 		i := listIndex(l, idx)
@@ -632,7 +635,7 @@ func uniqueChild(c Value, idx Value) Value {
 }
 
 func listIndex(l *ListObj, idx Value) int {
-	if idx.K != KInt {
+	if !idx.IsInt() {
 		panic(rtErr("E-RT-TYPE", "list index must be Int, got %s", Show(idx)))
 	}
 	i := idx.N
@@ -643,7 +646,7 @@ func listIndex(l *ListObj, idx Value) int {
 }
 
 func index(c, idx Value) Value {
-	switch c.K {
+	switch c.K() {
 	case KList:
 		return c.L().items[listIndex(c.L(), idx)]
 	case KMap:
@@ -668,19 +671,18 @@ func fieldIndex(ci *CtorInfo, name string) int {
 }
 
 func getField(x Value, name string) Value {
-	if x.K != KData {
+	if x.K() != KData {
 		panic(rtErr("E-RT-FIELD", "%s has no field %s", Show(x), name))
 	}
-	d := x.D()
-	i := fieldIndex(d.ctor, name)
+	i := fieldIndex(x.ctor(), name)
 	if i < 0 {
-		panic(rtErr("E-RT-FIELD", "%s has no field %s", d.ctor.Name, name))
+		panic(rtErr("E-RT-FIELD", "%s has no field %s", x.ctor().Name, name))
 	}
-	return d.fields[i]
+	return x.field(i)
 }
 
 func newIter(v Value) *iterState {
-	switch v.K {
+	switch v.K() {
 	case KList:
 		return &iterState{items: v.L().items}
 	case KSet:
@@ -726,7 +728,7 @@ func (vm *VM) iterNext(it *iterState, nvars int) bool {
 }
 
 func arith(op Op, a, b Value) Value {
-	if a.K == KInt && b.K == KInt {
+	if a.IsInt() && b.IsInt() {
 		x, y := a.N, b.N
 		switch op {
 		case OpAdd:
@@ -769,7 +771,7 @@ func arith(op Op, a, b Value) Value {
 			return Int(m)
 		}
 	}
-	if a.K == KFloat && b.K == KFloat {
+	if a.IsFloat() && b.IsFloat() {
 		x, y := a.F(), b.F()
 		switch op {
 		case OpAdd:
@@ -786,9 +788,9 @@ func arith(op Op, a, b Value) Value {
 	}
 	sym := map[Op]string{OpAdd: "+", OpSub: "-", OpMul: "*", OpDiv: "/", OpMod: "%"}[op]
 	hint := ""
-	if a.K == KText || b.K == KText {
+	if a.K() == KText || b.K() == KText {
 		hint = " (join text with ++)"
-	} else if (a.K == KInt && b.K == KFloat) || (a.K == KFloat && b.K == KInt) {
+	} else if (a.IsInt() && b.IsFloat()) || (a.IsFloat() && b.IsInt()) {
 		hint = " (no implicit conversion: use to_float or floor)"
 	}
 	panic(rtErr("E-RT-TYPE", "cannot apply %s to %s and %s%s", sym, Show(a), Show(b), hint))
@@ -806,10 +808,10 @@ func mulChecked(x, y int64) int64 {
 }
 
 func concat(a, b Value) Value {
-	if a.K == KText && b.K == KText {
+	if a.K() == KText && b.K() == KText {
 		return Text(a.S() + b.S())
 	}
-	if a.K == KList && b.K == KList {
+	if a.K() == KList && b.K() == KList {
 		items := make([]Value, 0, len(a.L().items)+len(b.L().items))
 		for _, x := range a.L().items {
 			items = append(items, share(x))
@@ -820,7 +822,7 @@ func concat(a, b Value) Value {
 		return NewList(items)
 	}
 	hint := ""
-	if a.K == KText || b.K == KText {
+	if a.K() == KText || b.K() == KText {
 		hint = " (convert with str(x))"
 	}
 	panic(rtErr("E-RT-TYPE", "++ joins two Texts or two Lists, got %s and %s%s", Show(a), Show(b), hint))
@@ -829,7 +831,7 @@ func concat(a, b Value) Value {
 // ordered evaluates the comparison op (OpLt, OpLe, OpGt or OpGe) on a and b.
 func ordered(op Op, a, b Value) bool {
 	var c int
-	if a.K == KInt && b.K == KInt {
+	if a.IsInt() && b.IsInt() {
 		if a.N < b.N {
 			c = -1
 		} else if a.N > b.N {

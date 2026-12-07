@@ -1,0 +1,59 @@
+// Every kind of value keeps its identity through storage, comparison, hashing and display.
+
+type Shape = union
+  Circle(Int)
+  Rect(w: Int, h: Int)
+  Poly(List[Int], Text, Float)
+  Empty
+end Shape
+
+type Tag = record
+  name: Text
+  at: Point
+end Tag
+
+type Point = record
+  x: Int
+  y: Int
+end Point
+
+def double(x: Int) -> Int
+body
+  x * 2
+end double
+
+test kinds_survive_a_list_round_trip
+  let xs = [assert(true), true, false, 0, -1, 9_000_000_000_000, 1.5, -0.25, "", "text", [1], empty_set(),
+    empty_map(), 0..3, Circle(1), Empty, Some(2), None, Ok("x"), Err(1)]
+  xs.map(show) == ["unit", "true", "false", "0", "-1", "9000000000000", "1.5", "-0.25", "\"\"",
+    "\"text\"", "[1]", "set_of([])", "map_of([])", "0..3", "Circle(1)", "Empty", "Some(2)", "None",
+    "Ok(\"x\")", "Err(1)"]
+end kinds_survive_a_list_round_trip
+
+test kinds_differ
+  1 != 1.0 and 0 != false and "1" != 1 and assert(true) != false and [] != empty_set() and None != Empty
+    and Some(1) != Ok(1) and 0..2 != [0, 1] and 0..2 == 0..2
+end kinds_differ
+
+test records_and_unions_compare_and_hash
+  let shapes = [Rect(2, 3), Poly([1, 2], "p", 0.5), Circle(4), Empty, Rect(2, 3), Poly([1, 2], "p", 0.5)]
+  let t = Tag { name: "a", at: Point(1, -2) }
+  shapes.unique() == [Rect(2, 3), Poly([1, 2], "p", 0.5), Circle(4), Empty] and set_of(shapes).length() == 4
+    and sort([Point(2, 1), Point(1, 5), Point(1, -3)]) == [Point(1, -3), Point(1, 5), Point(2, 1)]
+    and map_of([pair(t, 1)])[Tag { name: "a", at: Point(1, -2) }] == 1
+    and (t with { at: Point(0, 0) }).at == Point(0, 0) and t.at.y == -2
+    and show(t) == "Tag { name: \"a\", at: Point { x: 1, y: -2 } }"
+    and set_of([Point(3_000_000_000, 1), Point(3_000_000_000, 1), Point(1, 3_000_000_000)]).length() == 2
+end records_and_unions_compare_and_hash
+
+test functions_are_values
+  let fs = [double, fn(x) => x + 1, length]
+  fs[0](4) == 8 and fs[1](4) == 5 and [1, 2].map(fs[0]) == [2, 4] and fs[2]([1, 2, 3]) == 3
+    and str(length) == "<builtin length>" and show(double) == "<fn double>"
+end functions_are_values
+
+test floats_and_ints_keep_their_bits
+  let f = 0.1 + 0.2
+  f != 0.3 and f > 0.3 and str(f) == "0.30000000000000004" and to_float(3) == 3.0 and floor(-2.5) == -3
+    and -9_223_372_036_854_775_807 - 1 < 0 and set_of([1.0, 1.0, 2.0]).length() == 2
+end floats_and_ints_keep_their_bits

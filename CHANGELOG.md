@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Go VM: a value is 16 bytes instead of 32, a pointer and a payload word, with its kind in a header the
+  pointer leads to (day 4 part 2: 50 ms to 45 ms; part 1: 8.0 ms to 6.5 ms). Behaviour is unchanged;
+  `pass/value_kinds.loc` pins down every kind's display, equality, ordering and hashing.
 - Go VM: one-character ASCII texts are shared values made once, so `chars`, `set_of(text)`, one-character
   slices and the like no longer allocate per character (day 3 part 1: 2.7 ms to 2.2 ms; day 4 part 2:
   52 ms to 50 ms). Behaviour is unchanged; `pass/single_char_text.loc` pins it down.

@@ -36,7 +36,8 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   rules, and emits bytecode. Diagnostics are collected rather than stopping at the first.
 - The VM is a stack machine with per-call frames (`vm.go`). Recursion does not use the Go stack, so deep
   recursion is limited only by `MaxDepth`.
-- Values are a tagged struct (`value.go`). Ints and floats do not allocate.
+- Values are 16 bytes (`value.go`): a pointer that says what the value is, and a payload word. Ints,
+  floats and bools do not allocate. See "Go VM performance notes".
 
 ## Kept from the spec
 
@@ -145,4 +146,20 @@ loop, so the compiler now emits fewer, larger instructions where the shape is co
 - The CLI sets Go's GC target to 200% unless `GOGC` is set: AoC runs are short and allocation-heavy.
 
 Day 4 part 2 went from 103 ms to 54 ms, day 3 part 2 from 135 ms to 118 ms. What remains is mostly
-dispatch and GC scanning. A 16-byte `Value` (from 32) is the next lever.
+dispatch and GC scanning.
+
+**16-byte values.** A `Value` was `{K Kind, N int64, O any}`: 32 bytes, three of its four words for
+the kind and an interface. It is now `{p unsafe.Pointer, N int64}`. Every object a value points at
+starts with a small header (`hdr`) holding its kind, the copy-on-write `frozen` flag and whether a
+function is a builtin, so the old `any` type switches became one byte load. Bool, Int and Float point
+at one shared header each and keep their bits in `N`, so `v.IsInt()` is a pointer comparison with no
+load at all. Unit is the zero value (`p == nil`), so fresh slots and `Value{}` are Unit. Text keeps its
+code-point count in `N` and its string in a small object (boxing a string in an `any` allocated the
+same amount). Considered and rejected:
+- Kind bits in the pointer's low bits or in `N`: Ints use all 64 bits of `N`, and tagged pointers need
+  arithmetic the Go GC and `unsafe` rules only tolerate inside one allocation.
+- A 24-byte `{p, N, K}`: no header load, but half again the memory traffic and GC scanning.
+The `unsafe` use is limited to converting `p` to the object type its header names (`unsafe.Pointer`
+rule 1); no pointer arithmetic, so the GC sees every reference. Code outside `value.go` reads data
+values only through `tag()`, `field(i)`, `nfields()` and `ctor()`, which leaves room to store some of
+them without an object (see Option below).

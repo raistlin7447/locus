@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 )
 
 type Kind uint8
@@ -16,7 +17,7 @@ const (
 	KBool
 	KInt
 	KFloat
-	KText
+	KText // Text and every kind after it are objects with a header
 	KList
 	KMap
 	KSet
@@ -24,30 +25,64 @@ const (
 	KRange
 	KData // record or union variant
 	KFunc // user function, closure or builtin
+	kIter // a for loop's iterator, held in a hidden local
 )
 
 var kindNames = [...]string{"Unit", "Bool", "Int", "Float", "Text", "List", "Map", "Set", "Heap", "Range",
-	"Data", "Fn"}
+	"Data", "Fn", "Iter"}
 
 func (k Kind) String() string { return kindNames[k] }
 
-// Value is a tagged union. Scalars live in N; everything else in O.
+// Value is 16 bytes: a pointer that says what the value is, and a word of payload. Unit is the zero
+// Value (p == nil). Bool, Int and Float point at a shared header and keep their bits in N. Every other
+// kind points at its own object, which starts with a header; Text keeps its code-point count in N.
 type Value struct {
-	K Kind
+	p unsafe.Pointer
 	N int64
-	O any
 }
 
-var Unit = Value{K: KUnit}
+// hdr starts every object a Value points at, and is the whole of the shared scalar headers.
+type hdr struct {
+	kind    Kind
+	frozen  bool // collections: reachable from more than one place, so copy before mutating
+	builtin bool // functions: a *Builtin rather than a *Closure
+}
 
-func Int(n int64) Value { return Value{K: KInt, N: n} }
+var (
+	boolHdr  = hdr{kind: KBool}
+	intHdr   = hdr{kind: KInt}
+	floatHdr = hdr{kind: KFloat}
+)
+
+var Unit = Value{}
+
+// K is the value's kind.
+func (v Value) K() Kind {
+	if v.p == nil {
+		return KUnit
+	}
+	return (*hdr)(v.p).kind
+}
+
+func (v Value) IsInt() bool   { return v.p == unsafe.Pointer(&intHdr) }
+func (v Value) IsFloat() bool { return v.p == unsafe.Pointer(&floatHdr) }
+func (v Value) IsBool() bool  { return v.p == unsafe.Pointer(&boolHdr) }
+
+func Int(n int64) Value { return Value{p: unsafe.Pointer(&intHdr), N: n} }
 func Bool(b bool) Value {
 	if b {
-		return Value{K: KBool, N: 1}
+		return Value{p: unsafe.Pointer(&boolHdr), N: 1}
 	}
-	return Value{K: KBool}
+	return Value{p: unsafe.Pointer(&boolHdr)}
 }
-func Float(f float64) Value { return Value{K: KFloat, N: int64(math.Float64bits(f))} }
+func Float(f float64) Value {
+	return Value{p: unsafe.Pointer(&floatHdr), N: int64(math.Float64bits(f))}
+}
+
+type textObj struct {
+	hdr
+	s string
+}
 
 // Text values carry their length in code points in N, so `length` is O(1) and ASCII text
 // (N == len(s)) can be sliced by byte. One-character ASCII texts are shared values, made once.
@@ -55,7 +90,7 @@ func Text(s string) Value {
 	if len(s) == 1 && s[0] < utf8.RuneSelf {
 		return asciiText[s[0]]
 	}
-	return Value{K: KText, N: int64(utf8.RuneCountInString(s)), O: s}
+	return Value{p: unsafe.Pointer(&textObj{hdr{kind: KText}, s}), N: int64(utf8.RuneCountInString(s))}
 }
 
 // runeText is the one-character text r.
@@ -63,67 +98,72 @@ func runeText(r rune) Value {
 	if r < utf8.RuneSelf {
 		return asciiText[r]
 	}
-	return Value{K: KText, N: 1, O: string(r)}
+	return Value{p: unsafe.Pointer(&textObj{hdr{kind: KText}, string(r)}), N: 1}
 }
 
 var asciiText = func() (t [utf8.RuneSelf]Value) {
 	for i := range t {
-		t[i] = Value{K: KText, N: 1, O: string(rune(i))}
+		t[i] = Value{p: unsafe.Pointer(&textObj{hdr{kind: KText}, string(rune(i))}), N: 1}
 	}
 	return
 }()
 
-func (v Value) F() float64   { return math.Float64frombits(uint64(v.N)) }
-func (v Value) S() string    { return v.O.(string) }
-func (v Value) B() bool      { return v.N != 0 }
-func (v Value) L() *ListObj  { return v.O.(*ListObj) }
-func (v Value) M() *MapObj   { return v.O.(*MapObj) }
-func (v Value) St() *SetObj  { return v.O.(*SetObj) }
-func (v Value) D() *DataObj  { return v.O.(*DataObj) }
-func (v Value) H() *HeapObj  { return v.O.(*HeapObj) }
-func (v Value) R() *RangeObj { return v.O.(*RangeObj) }
+func (v Value) F() float64      { return math.Float64frombits(uint64(v.N)) }
+func (v Value) S() string       { return (*textObj)(v.p).s }
+func (v Value) B() bool         { return v.N != 0 }
+func (v Value) L() *ListObj     { return (*ListObj)(v.p) }
+func (v Value) M() *MapObj      { return (*MapObj)(v.p) }
+func (v Value) St() *SetObj     { return (*SetObj)(v.p) }
+func (v Value) H() *HeapObj     { return (*HeapObj)(v.p) }
+func (v Value) R() *RangeObj    { return (*RangeObj)(v.p) }
+func (v Value) it() *iterState  { return (*iterState)(v.p) }
+func (v Value) clo() *Closure   { return (*Closure)(v.p) }
+func (v Value) bi() *Builtin    { return (*Builtin)(v.p) }
+func (v Value) isBuiltin() bool { return (*hdr)(v.p).builtin }
 
 // Collections have value semantics. An unfrozen collection has exactly one owner (a var slot or an
 // unfrozen parent), so it may be mutated in place. Any read that lets a collection escape freezes it;
 // a later mutation through a var then copies it first (copy on write).
 
 type ListObj struct {
-	frozen bool
-	items  []Value
+	hdr
+	items []Value
 }
 
 type MapObj struct {
-	frozen bool
-	keys   []Value
-	vals   []Value
-	idx    map[hkey]int
+	hdr
+	keys []Value
+	vals []Value
+	idx  map[hkey]int
 }
 
 type SetObj struct {
-	frozen bool
-	items  []Value
-	idx    map[hkey]int
+	hdr
+	items []Value
+	idx   map[hkey]int
 }
 
 type HeapObj struct {
-	frozen bool
-	prios  []Value
-	vals   []Value
+	hdr
+	prios []Value
+	vals  []Value
 }
 
 type RangeObj struct {
+	hdr
 	lo, hi int64 // half-open
 }
 
 type DataObj struct {
+	hdr
 	ctor   *CtorInfo
 	fields []Value
 	small  [2]Value // backs fields for up to two, so Some(x) or a Point is one allocation
 }
 
-// newData makes a constructor value with n zero fields for the caller to fill.
+// newData makes a constructor object with n zero fields for the caller to fill.
 func newData(ctor *CtorInfo, n int) *DataObj {
-	d := &DataObj{ctor: ctor}
+	d := &DataObj{hdr: hdr{kind: KData}, ctor: ctor}
 	if n <= len(d.small) {
 		d.fields = d.small[:n]
 	} else {
@@ -141,51 +181,62 @@ type CtorInfo struct {
 	Siblings []string // all constructors of the union, for exhaustiveness
 }
 
-func NewList(items []Value) Value { return Value{K: KList, O: &ListObj{items: items}} }
-func NewMap() *MapObj             { return &MapObj{idx: map[hkey]int{}} }
-func NewSet() *SetObj             { return &SetObj{idx: map[hkey]int{}} }
+func dataVal(d *DataObj) Value    { return Value{p: unsafe.Pointer(d)} }
+func NewList(items []Value) Value { return listVal(&ListObj{items: items}) }
+func listVal(o *ListObj) Value    { o.kind = KList; return Value{p: unsafe.Pointer(o)} }
+func mapVal(o *MapObj) Value      { return Value{p: unsafe.Pointer(o)} }
+func setVal(o *SetObj) Value      { return Value{p: unsafe.Pointer(o)} }
+func heapVal(o *HeapObj) Value    { return Value{p: unsafe.Pointer(o)} }
+func NewMap() *MapObj             { return &MapObj{hdr: hdr{kind: KMap}, idx: map[hkey]int{}} }
+func NewSet() *SetObj             { return &SetObj{hdr: hdr{kind: KSet}, idx: map[hkey]int{}} }
+func newHeap() *HeapObj           { return &HeapObj{hdr: hdr{kind: KHeap}} }
+func rangeVal(lo, hi int64) Value {
+	return Value{p: unsafe.Pointer(&RangeObj{hdr{kind: KRange}, lo, hi})}
+}
+func iterVal(it *iterState) Value { it.kind = kIter; return Value{p: unsafe.Pointer(it)} }
+func closureVal(c *Closure) Value { c.kind = KFunc; return Value{p: unsafe.Pointer(c)} }
+func builtinVal(b *Builtin) Value { return Value{p: unsafe.Pointer(b)} }
+
+// Data values: tag is the constructor id, field(i) the i-th field.
+func (v Value) data() *DataObj     { return (*DataObj)(v.p) }
+func (v Value) ctor() *CtorInfo    { return v.data().ctor }
+func (v Value) tag() int           { return v.data().ctor.ID }
+func (v Value) nfields() int       { return len(v.data().fields) }
+func (v Value) field(i int) Value  { return v.data().fields[i] }
+func (v Value) hasTag(id int) bool { return v.K() == KData && v.data().ctor.ID == id }
 
 // share marks v as reachable from more than one place. Call it on every value copied out of a
 // container or a var.
 func share(v Value) Value {
-	switch o := v.O.(type) {
-	case *ListObj:
-		o.frozen = true
-	case *MapObj:
-		o.frozen = true
-	case *SetObj:
-		o.frozen = true
-	case *HeapObj:
-		o.frozen = true
+	if v.p != nil {
+		if h := (*hdr)(v.p); h.kind >= KList && h.kind <= KHeap {
+			h.frozen = true
+		}
 	}
 	return v
 }
 
 func isFrozen(v Value) bool {
-	switch o := v.O.(type) {
-	case *ListObj:
-		return o.frozen
-	case *MapObj:
-		return o.frozen
-	case *SetObj:
-		return o.frozen
-	case *HeapObj:
-		return o.frozen
+	if v.p == nil {
+		return false
 	}
-	return false
+	h := (*hdr)(v.p)
+	return h.kind >= KList && h.kind <= KHeap && h.frozen
 }
 
 // cloneShallow copies a frozen collection so the copy can be mutated. Children become shared.
 func cloneShallow(v Value) Value {
-	switch o := v.O.(type) {
-	case *ListObj:
+	switch v.K() {
+	case KList:
+		o := v.L()
 		items := make([]Value, len(o.items), len(o.items)+1)
 		for i, x := range o.items {
 			items[i] = share(x)
 		}
-		return Value{K: KList, O: &ListObj{items: items}}
-	case *MapObj:
-		m := &MapObj{keys: append([]Value(nil), o.keys...), vals: make([]Value, len(o.vals)),
+		return NewList(items)
+	case KMap:
+		o := v.M()
+		m := &MapObj{hdr: hdr{kind: KMap}, keys: append([]Value(nil), o.keys...), vals: make([]Value, len(o.vals)),
 			idx: make(map[hkey]int, len(o.idx))}
 		for i, x := range o.vals {
 			m.vals[i] = share(x)
@@ -193,19 +244,21 @@ func cloneShallow(v Value) Value {
 		for k, i := range o.idx {
 			m.idx[k] = i
 		}
-		return Value{K: KMap, O: m}
-	case *SetObj:
-		s := &SetObj{items: append([]Value(nil), o.items...), idx: make(map[hkey]int, len(o.idx))}
+		return mapVal(m)
+	case KSet:
+		o := v.St()
+		s := &SetObj{hdr: hdr{kind: KSet}, items: append([]Value(nil), o.items...), idx: make(map[hkey]int, len(o.idx))}
 		for k, i := range o.idx {
 			s.idx[k] = i
 		}
-		return Value{K: KSet, O: s}
-	case *HeapObj:
-		h := &HeapObj{prios: append([]Value(nil), o.prios...), vals: make([]Value, len(o.vals))}
+		return setVal(s)
+	case KHeap:
+		o := v.H()
+		h := &HeapObj{hdr: hdr{kind: KHeap}, prios: append([]Value(nil), o.prios...), vals: make([]Value, len(o.vals))}
 		for i, x := range o.vals {
 			h.vals[i] = share(x)
 		}
-		return Value{K: KHeap, O: h}
+		return heapVal(h)
 	}
 	return v
 }
@@ -231,7 +284,7 @@ const (
 )
 
 func keyOf(v Value) hkey {
-	switch v.K {
+	switch v.K() {
 	case KInt:
 		return hkey{k: hkInt, n: v.N}
 	case KBool:
@@ -243,14 +296,13 @@ func keyOf(v Value) hkey {
 	case KUnit:
 		return hkey{k: hkUnit}
 	case KData:
-		d := v.D()
-		if len(d.fields) == 1 && d.fields[0].K == KInt {
-			return hkey{k: hkData1, c: int32(d.ctor.ID), n: d.fields[0].N}
-		}
-		if len(d.fields) == 2 && d.fields[0].K == KInt && d.fields[1].K == KInt {
-			a, b := d.fields[0].N, d.fields[1].N
+		switch n := v.nfields(); {
+		case n == 1 && v.field(0).IsInt():
+			return hkey{k: hkData1, c: int32(v.tag()), n: v.field(0).N}
+		case n == 2 && v.field(0).IsInt() && v.field(1).IsInt():
+			a, b := v.field(0).N, v.field(1).N
 			if a == int64(int32(a)) && b == int64(int32(b)) {
-				return hkey{k: hkData2, c: int32(d.ctor.ID), n: a<<32 | int64(uint32(b))}
+				return hkey{k: hkData2, c: int32(v.tag()), n: a<<32 | int64(uint32(b))}
 			}
 		}
 	}
@@ -260,16 +312,15 @@ func keyOf(v Value) hkey {
 }
 
 func encode(sb *strings.Builder, v Value) {
-	switch v.K {
+	switch v.K() {
 	case KText:
 		sb.WriteString(strconv.Quote(v.S()))
 	case KData:
-		d := v.D()
 		sb.WriteString("#")
-		sb.WriteString(strconv.Itoa(d.ctor.ID))
+		sb.WriteString(strconv.Itoa(v.tag()))
 		sb.WriteString("(")
-		for _, f := range d.fields {
-			encode(sb, f)
+		for i := 0; i < v.nfields(); i++ {
+			encode(sb, v.field(i))
 			sb.WriteString(",")
 		}
 		sb.WriteString(")")
@@ -304,7 +355,7 @@ func encode(sb *strings.Builder, v Value) {
 	case KRange:
 		fmt.Fprintf(sb, "%d..%d", v.R().lo, v.R().hi)
 	default:
-		fmt.Fprintf(sb, "%d:%d", v.K, v.N)
+		fmt.Fprintf(sb, "%d:%d", v.K(), v.N)
 	}
 }
 
@@ -419,10 +470,10 @@ func (h *HeapObj) pop() (Value, Value) {
 // ---- equality and ordering ----
 
 func equal(a, b Value) bool {
-	if a.K != b.K {
+	if a.K() != b.K() {
 		return false
 	}
-	switch a.K {
+	switch a.K() {
 	case KUnit:
 		return true
 	case KBool, KInt:
@@ -443,12 +494,11 @@ func equal(a, b Value) bool {
 		}
 		return true
 	case KData:
-		x, y := a.D(), b.D()
-		if x.ctor.ID != y.ctor.ID {
+		if a.tag() != b.tag() {
 			return false
 		}
-		for i := range x.fields {
-			if !equal(x.fields[i], y.fields[i]) {
+		for i := 0; i < a.nfields(); i++ {
+			if !equal(a.field(i), b.field(i)) {
 				return false
 			}
 		}
@@ -479,15 +529,15 @@ func equal(a, b Value) bool {
 	case KRange:
 		return *a.R() == *b.R()
 	}
-	return a.O == b.O
+	return a.p == b.p
 }
 
 // compare orders values of the same kind; lists and records compare lexicographically.
 func compare(a, b Value) int {
-	if a.K != b.K {
-		panic(rtErr("E-RT-TYPE", "cannot compare %s with %s", a.K, b.K))
+	if a.K() != b.K() {
+		panic(rtErr("E-RT-TYPE", "cannot compare %s with %s", a.K(), b.K()))
 	}
-	switch a.K {
+	switch a.K() {
 	case KInt, KBool:
 		switch {
 		case a.N < b.N:
@@ -517,18 +567,17 @@ func compare(a, b Value) int {
 		}
 		return len(x) - len(y)
 	case KData:
-		x, y := a.D(), b.D()
-		if x.ctor.ID != y.ctor.ID {
-			return x.ctor.ID - y.ctor.ID
+		if a.tag() != b.tag() {
+			return a.tag() - b.tag()
 		}
-		for i := range x.fields {
-			if c := compare(x.fields[i], y.fields[i]); c != 0 {
+		for i := 0; i < a.nfields(); i++ {
+			if c := compare(a.field(i), b.field(i)); c != 0 {
 				return c
 			}
 		}
 		return 0
 	}
-	panic(rtErr("E-RT-TYPE", "values of kind %s cannot be ordered", a.K))
+	panic(rtErr("E-RT-TYPE", "values of kind %s cannot be ordered", a.K()))
 }
 
 // ---- display ----
@@ -538,14 +587,14 @@ func Show(v Value) string { var sb strings.Builder; show(&sb, v, true); return s
 
 // Display renders v for printing: like Show, but top-level text is not quoted.
 func Display(v Value) string {
-	if v.K == KText {
+	if v.K() == KText {
 		return v.S()
 	}
 	return Show(v)
 }
 
 func show(sb *strings.Builder, v Value, quote bool) {
-	switch v.K {
+	switch v.K() {
 	case KUnit:
 		sb.WriteString("unit")
 	case KBool:
@@ -601,37 +650,45 @@ func show(sb *strings.Builder, v Value, quote bool) {
 	case KRange:
 		fmt.Fprintf(sb, "%d..%d", v.R().lo, v.R().hi)
 	case KData:
-		d := v.D()
-		sb.WriteString(d.ctor.Name)
-		if len(d.fields) == 0 {
+		ci := v.ctor()
+		sb.WriteString(ci.Name)
+		if v.nfields() == 0 {
 			return
 		}
-		if d.ctor.IsRecord {
+		if ci.IsRecord {
 			sb.WriteString(" { ")
-			for i, f := range d.fields {
+			for i := 0; i < v.nfields(); i++ {
 				if i > 0 {
 					sb.WriteString(", ")
 				}
-				sb.WriteString(d.ctor.Fields[i] + ": ")
-				show(sb, f, quote)
+				sb.WriteString(ci.Fields[i] + ": ")
+				show(sb, v.field(i), quote)
 			}
 			sb.WriteString(" }")
 			return
 		}
 		sb.WriteString("(")
-		for i, f := range d.fields {
+		for i := 0; i < v.nfields(); i++ {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
-			show(sb, f, quote)
+			show(sb, v.field(i), quote)
 		}
 		sb.WriteString(")")
 	case KFunc:
-		switch f := v.O.(type) {
-		case *Closure:
-			sb.WriteString("<fn " + f.proto.Name + ">")
-		case *Builtin:
-			sb.WriteString("<builtin " + f.Name + ">")
+		if v.isBuiltin() {
+			sb.WriteString("<builtin " + v.bi().Name + ">")
+		} else {
+			sb.WriteString("<fn " + v.clo().proto.Name + ">")
 		}
 	}
 }
+
+// Constructor ids of the built-in types, fixed by Compile's registerBuiltinTypes.
+const (
+	someID = iota
+	noneID
+	okID
+	errID
+	pairID
+)

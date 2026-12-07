@@ -368,7 +368,7 @@ func (fs *funcState) patch(at int) {
 
 func (fs *funcState) constIdx(v Value) int {
 	for i, k := range fs.proto.Consts {
-		if k.K == v.K && k.N == v.N && (v.K != KText || k.S() == v.S()) && (v.K != KData || k.O == v.O) {
+		if k.K() == v.K() && k.N == v.N && (v.K() != KText || k.S() == v.S()) && (v.K() != KData || k.p == v.p) {
 			return i
 		}
 	}
@@ -1195,7 +1195,7 @@ func (fs *funcState) nullaryCtor(e Expr) *CtorInfo {
 func (c *compiler) nullaryValue(ci *CtorInfo) Value {
 	v, ok := c.nullary[ci.ID]
 	if !ok {
-		v = Value{K: KData, O: &DataObj{ctor: ci}}
+		v = dataVal(newData(ci, 0))
 		c.nullary[ci.ID] = v
 	}
 	return v
