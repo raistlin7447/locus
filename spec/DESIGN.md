@@ -224,6 +224,38 @@ order (scalar sentinels, then packing) was chosen after the 16-byte layout becau
 needed. `share` may freeze a collection inside a packed `Some`; that only costs a copy if it is later
 mutated through a var, which it cannot be without first being read out (and shared) anyway.
 
+**Beating CPython on day 5.** A friend's Python solved day 5 part 2 (a breadth-first search over
+every number a microwave's buttons reach, 79k button presses) in 11.7 ms; Locus took 26 ms. AoC
+solutions should not be slower in the language built for them, so other people's solutions are now
+timed beside ours (AoC2026 `TIMINGS.md`, "Other implementations"). A micro-benchmark showed plain
+loops already beat CPython (3M iterations: 38 ms vs 64 ms) but a call cost 35 ns against Python's 28, and
+a profile put a quarter of the time in allocation. The changes, each measured:
+- **Higher-order builtins with a lambda written in place compile to loops** (`inline.go`): `map`,
+  `filter`, `any`, `all`, `count` and `find` run the body in the caller's frame, so there is no
+  closure, no re-entry into the VM and no frame per element. Bodies that could mean something
+  different in the caller (assignment, a mutating builtin, `return`, `?`, `break`, a statement block)
+  are not inlined. Chains of `map`/`filter` share one loop, but only when the bodies are pure (no
+  effectful call, no `trace`, no nested lambda) and the chain ends in a sink that visits every
+  element, so fusing cannot be observed: `xs.map(f).any(p)` still runs `f` on every element first.
+- **Cheaper calls**: builtins call lambdas without a heap-allocated argument slice (`call1`/`call2`),
+  a def without `ensures` returns in one `RET_CHECK` instead of store/check/load/return, a jump to a
+  return is the return, and a passing `requires` clause is one compare-and-jump to an out-of-line stub.
+  1M calls: 35 ms to 21 ms (CPython: 28 ms).
+- **Loops step at the bottom in one instruction** (`LIST_NEXT`, `RANGE_NEXT`): a List is walked by index
+  with no iterator object, whatever the `for` pattern.
+- **`match` dispatch**: a match on a `let` or parameter reads it in place, and one over three or more
+  distinct constructors with plain fields is one `SWITCH_TAG` table jump instead of a test per arm.
+- **Fewer and smaller allocations**: constructor values keep up to four fields inline (a Pair or
+  `Some` of a record is one object of 32 to 48 bytes; it was 80), short Lists keep up to eight elements
+  inline, short Texts from `str`, `to_base` and `++` are one allocation, and a record field whose type is
+  known is read by index. The inline storage is reached with `unsafe.Add` inside the object's own
+  allocation, which `-race`/checkptr builds accept.
+- **Int keys** of Maps and Sets live in an open-addressing table (`inttable.go`) instead of a Go map
+  keyed by a struct with a string; adding is one probe sequence.
+Day 5 part 2: 26 ms to 9.1 ms (CPython 11.5 ms). Day 3 part 2: 84 ms to 74 ms. Day 4 part 1 is still
+behind CPython (4.1 ms vs 3.25 ms): its time is spread over small allocations (`chars`, `enumerate`,
+a fresh list per trial period) and dispatch. GC tuning (GOGC 100 to off) changed nothing measurable.
+
 ## Static type checker
 
 `check.go` infers a type for every expression, one definition at a time, before codegen; `types.go`

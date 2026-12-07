@@ -30,6 +30,10 @@
     they cost one pointer comparison and still guard `locus run` and checker bugs.
 - Text interpolation, if puzzles make `++ str(x)` painful.
 - Review `DRAFTS.md` after each day: a code that recurs means a missing hint or a language trap.
+- Speed, where TIMINGS.md shows another implementation ahead (day 4): sources that need no list
+  (`chars(t)`, `enumerate(xs)`, ranges) feeding fused loops; keeping `ip` and `base` in locals in the
+  dispatch loop (the frame must still hold `ip` whenever an error can be raised, for stack traces);
+  register-style instructions that read operands from slots instead of the stack.
 - Structural queries and edits, later steps: more checked edits (`replace_def`, moving a def,
   changing a signature with its callers), the persistent store (STORE) once programs span files or
   re-checking gets slow, and queries across files once `use` exists.
@@ -75,6 +79,20 @@
   Also found: whitespace is not significant, so a negative literal pattern at the start of a `match`
   arm (`-1 -> ...`) was read as subtraction from the scrutinee or the previous arm's body. Fixed: a
   `-` that starts a line begins a new expression, like a call's `(` (see DESIGN.md).
+
+- Day 5 (sum every number a microwave's buttons reach; part 2 caps the screen at four digits): parsing
+  `[*9]`, `[1->9]`, `[oct]` took an `if` chain of `starts_with` and `slice(label, 1, length(label))`;
+  every friend called the parsing tedious, two used regexes. Added text patterns
+  (`"[*" ++ a ++ "]" -> ...`). Python's `oct()` saved Bill a helper; added `to_base`/`from_base`. All
+  four people wrote the same breadth-first search loop; added `bfs(start, next[, max_steps])`.
+  The first draft compiled and passed first time (`DRAFTS.md`: 0 mistakes).
+  Comparing with friends: Bill's Python (same search, arithmetic append) ran part 2 in 11.7 ms against
+  Locus's 26 ms. Profiling led to inlined higher-order calls, cheaper calls and returns, bottom-tested
+  loops, tag switches, inline object storage and an Int hash table (DESIGN.md "Beating CPython on day
+  5"): now 9.1 ms. Other people's timings are now tracked per day (AoC2026 `references.csv`,
+  `scriptseferences.ps1`, `TIMINGS.md`), and `timings.ps1` warns where one beats Locus.
+  Still behind: day 4 part 1 (Bill's Python 3.25 ms vs 4.1 ms) and day 4 part 2 (nforrester's Rust,
+  reported under 10 ms, vs 25 ms).
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
