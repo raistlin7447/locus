@@ -31,6 +31,9 @@
   later one needed `for i, a in cols do for b in cols.drop(i + 1) do`. Added `pairs(xs)` and patterns
   in `for`. Also noticed, not changed yet: "columns where the row has a `#`" was
   `(0..row.length()).filter(fn(c) => row[c] == "#")`; fine for now, but grids will keep coming.
+  Part 2 (squares at any rotation) wanted point arithmetic: two four-line `plus`/`minus` defs on a
+  `Point` record, and a nested loop to collect the `#` cells into a set. If the next grid day repeats
+  both, consider a stdlib grid-to-positions helper and `+`/`-` on records whose fields are all Int.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
