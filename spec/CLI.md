@@ -41,4 +41,5 @@ One JSON object per line on stdout. Every object has a `kind`.
 - A `test` with status `error` carries the runtime error's `code`, `message` and `stack`, innermost
   first. `fail` means the test's value was `false`. When the test ended in `a == b`, `detail` shows
   both sides.
+- `ms` is the wall-clock time of that part or test, with at least microsecond resolution.
 - `diagnostic` spans are 1-based. `fix` is optional.

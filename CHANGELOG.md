@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- `ms` timings in `run` and `test` output use a microsecond-resolution clock. On Windows, Go's clock
+  only advanced in steps of about 0.5 ms.
 - Compound assignment `+=`, `-=`, `*=`, `/=`, `%=`, `++=` on a var or an element of one
   (`counts[k] += 1`). Index expressions are evaluated once.
 - `sort_desc(xs)` and `sort_by_desc(xs, key_fn)`: stable descending sorts, for any comparable key.

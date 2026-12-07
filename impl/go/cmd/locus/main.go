@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"locus/internal/lang"
 )
@@ -221,9 +220,9 @@ func runFile(file, input string, o opts) int {
 			continue
 		}
 		ran = true
-		start := time.Now()
+		start := nowTicks()
 		v, err := vm.CallName(name, lang.Text(string(data)))
-		ms := float64(time.Since(start).Microseconds()) / 1000
+		ms := elapsedMs(start)
 		if err != nil {
 			if o.json {
 				emit(runtimeJSON(map[string]any{"kind": "error", "file": file, "def": name}, err))
@@ -255,9 +254,9 @@ func testFile(file string, o opts) int {
 	vm := newVM(prog, o)
 	failed := 0
 	for _, t := range prog.Tests {
-		start := time.Now()
+		start := nowTicks()
 		pass, note, err := vm.RunTest(t)
-		ms := float64(time.Since(start).Microseconds()) / 1000
+		ms := elapsedMs(start)
 		if !pass || err != nil {
 			failed++
 		}
