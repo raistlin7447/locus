@@ -1,0 +1,73 @@
+// Sets and Maps keyed by Int: many keys, negative keys, removal, re-adding and copies.
+
+def squares(n: Int) -> Set[Int]
+body
+  var s = empty_set()
+  for i in -n..n do
+    s.add(i * i * 7919)
+  end for
+  s
+end squares
+
+test many_keys
+  let s = squares(5000)
+  length(s) == 5001 and s.contains(0) and s.contains(25_000_000 * 7919) and not s.contains(7)
+end many_keys
+
+test remove_and_readd
+  var s = set_of(0..1000)
+  for i in 0..1000 do
+    if i % 3 != 0 then s.remove(i) end if
+  end for
+  let kept = length(s)
+  var again = 0
+  for i in 0..1000 do
+    if s.add(i) then again += 1 end if
+  end for
+  kept == 334 and again == 666 and length(s) == 1000 and s.contains(999) and not s.contains(1000)
+end remove_and_readd
+
+test maps_and_negative_keys
+  var m = empty_map()
+  for i in -500..500 do
+    m[i] = i * 2
+  end for
+  m.remove(-500)
+  m[7] += 1
+  let copy = m
+  m[-1] = 0
+  m.get(-500) == None and m[7] == 15 and copy[-1] == -2 and m[-1] == 0 and length(m) == 999
+    and m.get_or(499, 0) == 998
+end maps_and_negative_keys
+
+test extremes
+  let s = set_of([-9_223_372_036_854_775_807, 9_223_372_036_854_775_807, 0, 1, -1])
+  length(s) == 5 and s.contains(9_223_372_036_854_775_807) and s.contains(-1)
+end extremes
+
+test bfs_on_ints
+  length(bfs(0, fn(n) => [n + 7, n - 3].filter(fn(x) => x > -1000 and x < 1000))) == 1999
+end bfs_on_ints
+
+// A pseudo-random mix of adds and removes agrees with a list of flags.
+test random_mix
+  var s = empty_set()
+  var flags = repeat(false, 2000)
+  var x = 12345
+  var agree = true
+  for step in 0..20_000 do
+    x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+    let k = x % 2000
+    if x % 3 == 0 then
+      s.remove(k * 1_000_003 - 999)
+      flags[k] = false
+    else
+      s.add(k * 1_000_003 - 999)
+      flags[k] = true
+    end if
+    if step % 997 == 0 then
+      agree = agree and length(s) == flags.count(_ == true)
+    end if
+  end for
+  agree and (0..2000).all(fn(k) => s.contains(k * 1_000_003 - 999) == flags[k]) and length(s) == flags.count(_ == true)
+end random_mix

@@ -14,6 +14,8 @@
   clause is one compare-and-jump; `to_int` parses plain digits directly; `replace` on ASCII text skips
   counting code points. Day 5 part 2: about 12 ms. `pass/inline_higher_order.loc`,
   `fail/rt_map_before_any.loc`.
+- Int keys of Maps and Sets live in an open-addressing table, and adding a key is one probe sequence
+  (`pass/int_keys.loc`).
 - `locus run --repeat N` (median of N calls per part) and `--cpuprofile FILE` (Go implementation).
 - `bfs(start, next)` and `bfs(start, next, max_steps)`: the distance of every state reachable from
   `start`, as a `Map[T, Int]` in breadth-first order. A negative limit is `E-RT-ARG`.

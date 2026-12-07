@@ -210,28 +210,40 @@ type SetObj struct {
 	idx   keyIndex
 }
 
-// keyIndex maps a key to its position in a Map's or Set's slice. Int keys, the common case, live in a
-// map[int64]int, which hashes a word instead of hkey's string-bearing struct.
+// keyIndex maps a key to its position in a Map's or Set's slice. Int keys, the common case, live in
+// an intTable, which hashes a word instead of hkey's string-bearing struct.
 type keyIndex struct {
-	ints  map[int64]int
+	ints  intTable
 	other map[hkey]int
 }
 
 func (x *keyIndex) get(v Value) (int, bool) {
 	if v.IsInt() {
-		i, ok := x.ints[v.N]
-		return i, ok
+		return x.ints.get(v.N)
 	}
 	i, ok := x.other[keyOf(v)]
 	return i, ok
 }
 
+// getOrPut returns v's position if present; otherwise it records v at position at and reports false.
+func (x *keyIndex) getOrPut(v Value, at int) (int, bool) {
+	if v.IsInt() {
+		return x.ints.getOrPut(v.N, at)
+	}
+	if x.other == nil {
+		x.other = map[hkey]int{}
+	}
+	k := keyOf(v)
+	if i, ok := x.other[k]; ok {
+		return i, true
+	}
+	x.other[k] = at
+	return 0, false
+}
+
 func (x *keyIndex) put(v Value, i int) {
 	if v.IsInt() {
-		if x.ints == nil {
-			x.ints = map[int64]int{}
-		}
-		x.ints[v.N] = i
+		x.ints.put(v.N, i)
 		return
 	}
 	if x.other == nil {
@@ -242,14 +254,14 @@ func (x *keyIndex) put(v Value, i int) {
 
 func (x *keyIndex) del(v Value) {
 	if v.IsInt() {
-		delete(x.ints, v.N)
+		x.ints.del(v.N)
 		return
 	}
 	delete(x.other, keyOf(v))
 }
 
 func (x *keyIndex) clone() keyIndex {
-	return keyIndex{ints: maps.Clone(x.ints), other: maps.Clone(x.other)}
+	return keyIndex{ints: x.ints.clone(), other: maps.Clone(x.other)}
 }
 
 type HeapObj struct {
@@ -540,11 +552,10 @@ func (m *MapObj) get(k Value) (Value, bool) {
 }
 
 func (m *MapObj) set(k, v Value) {
-	if i, ok := m.idx.get(k); ok {
+	if i, ok := m.idx.getOrPut(k, len(m.keys)); ok {
 		m.vals[i] = v
 		return
 	}
-	m.idx.put(k, len(m.keys))
 	m.keys = append(m.keys, share(k))
 	m.vals = append(m.vals, v)
 }
@@ -567,10 +578,9 @@ func (m *MapObj) remove(k Value) bool {
 func (s *SetObj) has(v Value) bool { _, ok := s.idx.get(v); return ok }
 
 func (s *SetObj) add(v Value) bool {
-	if _, ok := s.idx.get(v); ok {
+	if _, ok := s.idx.getOrPut(v, len(s.items)); ok {
 		return false
 	}
-	s.idx.put(v, len(s.items))
 	s.items = append(s.items, share(v))
 	return true
 }
