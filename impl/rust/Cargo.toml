@@ -9,7 +9,17 @@ description = "Locus language: front end and bytecode VM (Rust implementation)"
 name = "locus"
 path = "src/main.rs"
 
+[features]
+# The native tier (src/native.rs). The in-crate tests build without it: the test harness needs unwinding,
+# which would compile Cranelift a second time; conformance runs test it instead (LOCUS_NATIVE=all).
+default = ["native"]
+native = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native"]
+
 [dependencies]
+# Pinned: Cranelift's API changes between releases.
+cranelift-codegen = { version = "=0.138.1", optional = true, default-features = false, features = ["std", "host-arch"] }
+cranelift-frontend = { version = "=0.138.1", optional = true, default-features = false, features = ["std"] }
+cranelift-native = { version = "=0.138.1", optional = true, default-features = false, features = ["std"] }
 
 [profile.release]
 debug = false

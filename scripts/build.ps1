@@ -33,7 +33,9 @@ try {
             Copy-Item 'target\release\locus.exe' (Join-Path $out 'locus.exe') -Force
             cargo clippy --release -q -- -D warnings
             if (-not $?) { exit 1 }
-            cargo test --release -q
+            # Without the native tier, whose Cranelift would compile again for the test harness's unwinding;
+            # conformance.ps1 with LOCUS_NATIVE=all tests it.
+            cargo test --release -q --no-default-features
             if (-not $?) { exit 1 }
         }
     }

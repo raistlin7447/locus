@@ -47,6 +47,15 @@
   in both implementations. Day 3 rewritten with it: shorter, part 2 36.7 to 30.8 ms (Go) and 37.4 to
   31.9 ms (Rust), part 1 level. See DESIGN.md "Grid and Pos".
 
+- Native tier, first step (2026-12-07): Cranelift compiles hot functions of `run --release` in the
+  Rust implementation on a background thread, with on-stack replacement into running loops; every
+  instruction has a lowering (inline for the common kinds, the VM's handler otherwise). Whole runs, VM to
+  native: day 3 40.4 to 20.2 ms, day 4 19.4 to 15.6, day 5 13.6 to 12.8; days 1, 2 and 6 level. See
+  DESIGN.md "Native tier". Build cost of the Cranelift crates (this machine): clean release build 3.9 s
+  to 80 s (once per machine or `cargo clean`); an edit to the VM or the tier still rebuilds in about
+  1 s, and the in-crate tests, built without the tier, still take 2 to 3 s after an edit (6 s from
+  clean). `build.ps1 -Impl rust` from clean also runs clippy over the dependencies (about 2 minutes once).
+
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
 - Typing, possible later steps (none is needed by a puzzle yet):
@@ -74,8 +83,10 @@
     Go's 9.6 (it was 12.5 against 10.6).
   - Next speed sessions, chosen by the user: a grid type in the stdlib (done, 2026-12-07), then the
     Cranelift tier, which should compile `Op::Grid` to inline index arithmetic.
-  - A native tier in the Rust implementation: Cranelift for `locus run` on real input, while `check`
-    and `test` keep the instant-start VM. LLVM for `--release` only if Cranelift leaves a gap.
+  - The native tier (first step done, 2026-12-07): next, inline the instructions that still take the
+    VM's handler in hot loops (`LOCUS_NATIVE_STATS=1` lists them), keep `Any` registers that hold one
+    packed record kind in machine registers, and call small defs directly. LLVM only if Cranelift leaves
+    a gap.
   - Speed that only Locus can have: automatic parallelism for pure `map`/`filter`/`fold` over large
     collections, dropping checks that types and contracts prove, fast hashing by default.
 

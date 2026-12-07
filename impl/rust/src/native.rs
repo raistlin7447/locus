@@ -1,0 +1,2609 @@
+//! The native tier: compiles a proto's register bytecode to machine code with Cranelift, for
+//! `locus run --release` (DESIGN.md "Native tier").
+//!
+//! Each register becomes two 64-bit Cranelift variables, the two words of its 16-byte `Value`, so a
+//! value lives in machine registers and moves without touching memory. Instructions whose operands are
+//! the common case (Ints, Bools, Floats, short Texts, packed records, Lists, Grids) run inline; anything
+//! else, and every error, goes to a slow path that stores the instruction's registers to a spill area
+//! on the stack and runs the VM's own handler for that one instruction (`Vm::step`), so semantics,
+//! messages and codes are the VM's by construction. A forward analysis of each register's kind (Int,
+//! Bool, Float, no reference count, or anything) drops type checks and reference-count traffic it
+//! proves unneeded.
+//!
+//! Native code owns the values in its variables as the VM's registers own theirs: a copy increments a
+//! reference count, an overwrite releases the old value, and `Ret` releases every register. Frames
+//! are native ones: a compiled function calls another directly, calls the VM through `Vm::step`, and
+//! on an error adds its line to the trace and returns, as the VM's unwinding would.
+
+use std::mem::{ManuallyDrop, MaybeUninit};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use cranelift_codegen::control::ControlPlane;
+use cranelift_codegen::cursor::{Cursor, FuncCursor};
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::types::{F64, I8, I32, I64};
+use cranelift_codegen::ir::{
+    AbiParam, AliasRegionData, Block, BlockArg, Function, InstBuilder, MemFlagsData, SigRef, Signature, StackSlotData,
+    StackSlotKind, TrapCode, UserFuncName,
+};
+use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_codegen::{Context, ir};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
+
+use crate::ast::BinOp;
+use crate::bytecode::*;
+use crate::compiler::{POS_ID, SOME_ID};
+use crate::value::*;
+use crate::vm::Vm;
+
+type V = ir::Value;
+
+// Tags of the repr(u8) Value layout, in declaration order (checked by `probe`).
+const T_BOOL: i64 = 1;
+const T_INT: i64 = 2;
+const T_FLOAT: i64 = 3;
+const T_STEXT: i64 = 4;
+const T_SOMEI: i64 = 7;
+const T_SOMES: i64 = 8;
+const T_REC2: i64 = 9;
+const T_REC1: i64 = 10;
+/// The first tag whose value holds an `Rc`.
+const T_RC: i64 = 11;
+const T_LIST: i64 = 12;
+const T_GRID: i64 = 16;
+const T_DATA: i64 = 18;
+/// The low byte of a native function's first result word when it failed (the error is in Vm::nerr).
+const ERR: u64 = 0xFF;
+/// The tag byte and constructor word of a Rec2, without the padding between them.
+const REC_MASK: i64 = 0xFFFF_FFFF_0000_00FF_u64 as i64;
+const POS_LO: i64 = T_REC2 | (POS_ID as i64) << 32;
+
+/// A Value's two words, as native code holds them; returned in two registers by the SysV convention.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct W {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+fn tag_byte(v: &Value) -> u8 {
+    // SAFETY: byte 0 of a repr(u8) enum is its initialized tag.
+    unsafe { *(v as *const Value as *const u8) }
+}
+
+/// The words of v, with padding bytes zero (so a word is a plain function of the value).
+fn bits_ref(v: &Value) -> W {
+    let w = |lo: i64, hi: i64| W {
+        lo: lo as u64,
+        hi: hi as u64,
+    };
+    match *v {
+        Value::Unit => w(0, 0),
+        Value::Bool(b) => w(T_BOOL | (b as i64) << 8, 0),
+        Value::Int(n) => w(T_INT, n),
+        Value::Float(f) => w(T_FLOAT, f.to_bits() as i64),
+        Value::SText(_) | Value::SomeS(_) => {
+            // SAFETY: a short Text has no padding: tag, length and 14 bytes fill its 16 bytes.
+            let [lo, hi] = unsafe { std::ptr::read(v as *const Value as *const [u64; 2]) };
+            W { lo, hi }
+        }
+        Value::Tag(t) | Value::Builtin(t) => w(tag_byte(v) as i64 | (t as i64) << 32, 0),
+        Value::SomeI(n) => w(T_SOMEI, n),
+        Value::Rec2(c, a, b) => w(T_REC2 | (c as i64) << 32, (a as u32 as i64) | (b as i64) << 32),
+        Value::Rec1(c, n) => w(T_REC1 | (c as i64) << 32, n),
+        _ => {
+            // SAFETY: an Rc variant keeps its pointer in the second word.
+            let hi = unsafe { *(v as *const Value as *const u64).add(1) };
+            W {
+                lo: tag_byte(v) as u64,
+                hi,
+            }
+        }
+    }
+}
+
+/// The value with words w, owning what they own.
+///
+/// # Safety
+/// w must be a value's words (from bits, or written by native code).
+unsafe fn val(w: W) -> Value {
+    let mut v = MaybeUninit::<Value>::uninit();
+    // SAFETY: the caller's contract; the two words fill the 16 bytes.
+    unsafe {
+        std::ptr::write(v.as_mut_ptr() as *mut [u64; 2], [w.lo, w.hi]);
+        v.assume_init()
+    }
+}
+
+/// Offsets that inline code reads, found by looking at real values (Rust does not fix Vec's layout).
+struct Layout {
+    /// From an Rc's pointer to its value, for Vec<Value>, GridObj and DataObj.
+    list_val: i32,
+    grid_val: i32,
+    data_val: i32,
+    vec_ptr: i32,
+    vec_len: i32,
+    vec_cap: i32,
+}
+
+fn probe() -> Option<Layout> {
+    let tags = [
+        (Value::Bool(true), T_BOOL),
+        (Value::Int(1), T_INT),
+        (Value::Float(1.0), T_FLOAT),
+        (Value::ascii(b'a'), T_STEXT),
+        (Value::SomeI(1), T_SOMEI),
+        (Value::some(Value::ascii(b'a')), T_SOMES),
+        (Value::Rec2(3, 1, 2), T_REC2),
+        (Value::Rec1(3, 1), T_REC1),
+        (Value::text("a text longer than fourteen bytes"), T_RC),
+        (Value::list(vec![]), T_LIST),
+        (Value::Grid(Rc::new(GridObj::default())), T_GRID),
+        (Value::data(77, vec![Value::list(vec![]); 3]), T_DATA),
+    ];
+    for (v, t) in &tags {
+        if tag_byte(v) as i64 != *t || v.holds_rc() != (*t >= T_RC) {
+            return None;
+        }
+        // Round trip through the words.
+        // SAFETY: bits_ref gives a value's words; the copy is forgotten, not dropped.
+        let back = ManuallyDrop::new(unsafe { val(bits_ref(v)) });
+        if !equal(&back, v) {
+            return None;
+        }
+    }
+    let mut items = Vec::with_capacity(7);
+    items.extend([Value::Int(1), Value::Int(2), Value::Int(3)]);
+    let rc = Rc::new(items);
+    let v = Value::List(rc.clone());
+    let raw = bits_ref(&v).hi as usize;
+    // SAFETY: raw is a live RcInner: strong and weak counts, then the Vec, three words.
+    let words = unsafe { std::slice::from_raw_parts(raw as *const usize, 5) };
+    if words[0] != 2 || words[1] != 1 {
+        return None;
+    }
+    let list_val = (Rc::as_ptr(&rc) as usize - raw) as i32;
+    let vw = &words[list_val as usize / 8..];
+    let vec_len = vw.iter().position(|&w| w == 3)? as i32 * 8;
+    let vec_ptr = vw.iter().position(|&w| w == rc.as_ptr() as usize)? as i32 * 8;
+    let vec_cap = vw[..3].iter().position(|&w| w == rc.capacity())? as i32 * 8;
+    if rc.capacity() == 3 || [vec_len, vec_ptr, vec_cap].iter().any(|&o| o >= 24) {
+        return None;
+    }
+    let c = Rc::new(Closure {
+        proto: 9,
+        caps: vec![Value::Int(5)],
+    });
+    // SAFETY: Closure is repr(C): proto, then caps at 8.
+    let caps = unsafe { &*((Rc::as_ptr(&c) as *const u8).add(8) as *const Vec<Value>) };
+    if caps.len() != 1 {
+        return None;
+    }
+    let g = Rc::new(GridObj::default());
+    let gv = Value::Grid(g.clone());
+    let grid_val = (Rc::as_ptr(&g) as usize - bits_ref(&gv).hi as usize) as i32;
+    let d = Value::data(77, vec![Value::list(vec![]); 3]);
+    let Value::Data(dr) = &d else { return None };
+    let data_val = (Rc::as_ptr(dr) as usize - bits_ref(&d).hi as usize) as i32;
+    // SAFETY: data_val is the DataObj's offset in its RcInner, and DataObj is repr(C) with ctor first.
+    if unsafe { *((bits_ref(&d).hi as usize + data_val as usize) as *const u32) } != 77 {
+        return None;
+    }
+    Some(Layout {
+        list_val,
+        grid_val,
+        data_val,
+        vec_ptr,
+        vec_len,
+        vec_cap,
+    })
+}
+
+// Runtime functions that native code calls.
+
+/// Slow paths taken, by proto and instruction, when LOCUS_NATIVE_STATS is set (see `slow_paths`).
+static SLOW: std::sync::Mutex<Option<std::collections::HashMap<(u64, u64), u64>>> = std::sync::Mutex::new(None);
+
+/// The instructions whose slow paths ran most, for LOCUS_NATIVE_STATS.
+pub fn slow_paths(prog: &Program) -> Vec<String> {
+    let g = SLOW.lock().unwrap();
+    let Some(m) = g.as_ref() else { return vec![] };
+    let mut v: Vec<_> = m.iter().collect();
+    v.sort_by(|a, b| b.1.cmp(a.1));
+    v.iter()
+        .take(8)
+        .map(|((p, i), n)| {
+            let pr = &prog.protos[*p as usize];
+            format!("{n} x {} {i} {:?}", pr.name, pr.code[*i as usize])
+        })
+        .collect()
+}
+
+static COUNT_SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn count_slow_paths() {
+    *SLOW.lock().unwrap() = Some(Default::default());
+    COUNT_SLOW.store(true, Ordering::Relaxed);
+}
+
+extern "sysv64" fn h_step(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> u64 {
+    if COUNT_SLOW.load(Ordering::Relaxed)
+        && let Some(m) = SLOW.lock().unwrap().as_mut()
+    {
+        *m.entry((pid, ip)).or_default() += 1;
+    }
+    // SAFETY: native code passes the running Vm and its spill area, which holds the instruction's registers.
+    let vm = unsafe { &mut *vm };
+    match unsafe { vm.step(pid as u32, ip as usize, regs, caps) } {
+        Ok(j) => j as u64,
+        Err(e) => {
+            vm.nerr = Some(e);
+            h_unwind(vm, pid, ip);
+            2
+        }
+    }
+}
+
+/// Calls builtin b on the n values at args, which it moves out (`Op::CallB`).
+extern "sysv64" fn h_callb(vm: *mut Vm<'static>, b: u64, n: u64, args: *mut Value) -> W {
+    // SAFETY: native code passes the running Vm and n values it gave up.
+    let vm = unsafe { &mut *vm };
+    let mut a = [Value::Unit, Value::Unit, Value::Unit];
+    for (i, x) in a.iter_mut().enumerate().take(n as usize) {
+        *x = unsafe { std::ptr::read(args.add(i)) };
+    }
+    let n = n as usize;
+    let r = match crate::builtins::BUILTINS[b as usize].f {
+        crate::builtins::BFn::Pure(f) => f(vm, &mut a[..n]),
+        crate::builtins::BFn::Mut(f) => {
+            let (t, rest) = a[..n].split_first_mut().unwrap();
+            f(vm.prog, t, rest)
+        }
+    };
+    match r {
+        Ok(v) => {
+            let w = bits_ref(&v);
+            std::mem::forget(v);
+            w
+        }
+        Err(e) => {
+            vm.nerr = Some(e);
+            W { lo: ERR, hi: 0 }
+        }
+    }
+}
+
+/// Adds the frame of proto pid at instruction ip to the pending error's trace.
+extern "sysv64" fn h_unwind(vm: *mut Vm<'static>, pid: u64, ip: u64) {
+    // SAFETY: native code passes the running Vm.
+    let vm = unsafe { &mut *vm };
+    let p = &vm.prog.protos[pid as usize];
+    let line = p.lines.get(ip as usize).copied().unwrap_or(0);
+    let s = format!("{} ({}:{})", p.name, vm.prog.file, line);
+    if let Some(e) = vm.nerr.as_mut() {
+        e.stack.push(s);
+    }
+}
+
+/// Releases a value that holds an Rc.
+extern "sysv64" fn h_drop(lo: u64, hi: u64) {
+    // SAFETY: native code passes words it owns.
+    drop(unsafe { val(W { lo, hi }) });
+}
+
+/// Enters native code f, which `Jit::compile` made, with the frame's registers at regs (moved out).
+/// None when it failed: the error is in vm.nerr.
+///
+/// # Safety
+/// f must be compiled for a proto of vm.prog, regs must hold its parameters (or, for entry > 0, all of
+/// its registers), and caps must be the running closure or null.
+pub unsafe fn enter(f: usize, vm: &mut Vm, regs: *mut Value, caps: *const Closure, entry: i64) -> Option<Value> {
+    type F = extern "sysv64" fn(*mut Vm<'static>, *mut Value, *const Closure, i64) -> W;
+    // SAFETY: the caller's contract.
+    let f: F = unsafe { std::mem::transmute::<usize, F>(f) };
+    let w = f((vm as *mut Vm).cast(), regs, caps, entry);
+    if w.lo & 0xFF == ERR {
+        None
+    } else {
+        // SAFETY: native code returns a value's words.
+        Some(unsafe { val(w) })
+    }
+}
+
+/// What a register is known to hold at a point of a proto.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum K {
+    Int,
+    Bool,
+    Float,
+    /// Some value without an Rc.
+    Scal,
+    Any,
+}
+
+impl K {
+    fn join(self, o: K) -> K {
+        if self == o {
+            self
+        } else if self != K::Any && o != K::Any {
+            K::Scal
+        } else {
+            K::Any
+        }
+    }
+    fn of(v: &Value) -> K {
+        match v {
+            Value::Int(_) => K::Int,
+            Value::Bool(_) => K::Bool,
+            Value::Float(_) => K::Float,
+            v if v.holds_rc() => K::Any,
+            _ => K::Scal,
+        }
+    }
+}
+
+/// Whether instruction i, op, is a loop's back edge, where the VM moves a hot frame into native code.
+pub fn is_back_edge(op: &Op, i: usize) -> bool {
+    match *op {
+        Op::Jmp { t } => t as usize <= i,
+        Op::RangeNext { .. }
+        | Op::IterStep { .. }
+        | Op::ListStep { .. }
+        | Op::CharsStep { .. }
+        | Op::ListPairStep { .. } => true,
+        _ => false,
+    }
+}
+
+/// The instructions control may go to after op at i; None when it only falls through to i + 1.
+fn succs(op: &Op, i: usize, release: bool) -> Option<Vec<usize>> {
+    let n = i + 1;
+    Some(match *op {
+        Op::Jmp { t } => vec![t as usize],
+        Op::JmpF { t, .. }
+        | Op::JmpT { t, .. }
+        | Op::JmpCmp { t, .. }
+        | Op::JmpCmpI { t, .. }
+        | Op::JmpCmpIK { t, .. }
+        | Op::JmpCmpF { t, .. }
+        | Op::JmpEqT { t, .. }
+        | Op::JmpNotTag { t, .. }
+        | Op::TextPat { t, .. }
+        | Op::Try { t, .. }
+        | Op::ForRange { t, .. } => vec![t as usize, n],
+        Op::JmpRelease { t } => vec![if release { t as usize } else { n }],
+        Op::RangeNext { top, exit, .. }
+        | Op::IterStep { top, exit, .. }
+        | Op::ListStep { top, exit, .. }
+        | Op::CharsStep { top, exit, .. }
+        | Op::ListPairStep { top, exit, .. } => vec![top as usize, exit as usize],
+        Op::Ret { .. } | Op::Fail { .. } => vec![],
+        Op::SwitchTag { .. } => return Some(vec![]), // filled in by the caller, which has the table
+        _ => return None,
+    })
+}
+
+fn switch_targets(p: &Proto, table: u32) -> Vec<usize> {
+    let sw = &p.switches[table as usize];
+    let mut v: Vec<usize> = sw
+        .pcs
+        .iter()
+        .filter(|&&pc| pc != u32::MAX)
+        .map(|&pc| pc as usize)
+        .collect();
+    v.push(sw.def as usize);
+    v
+}
+
+/// The registers a slow path of op touches, without the TAKE bit: those the VM's handler reads (spilled
+/// first), those it may write (reloaded after) and those it leaves empty (Unit after).
+#[derive(Default)]
+struct Rw {
+    reads: Vec<Reg>,
+    outs: Vec<Reg>,
+    moved: Vec<Reg>,
+}
+
+fn rw(op: &Op, p: &Proto, prog: &Program) -> Rw {
+    let mut w = Rw::default();
+    let r = |w: &mut Rw, rs: &[Reg]| w.reads.extend(rs.iter().copied());
+    let o = |w: &mut Rw, rs: &[Reg]| w.outs.extend(rs.iter().copied());
+    // A range of registers the handler moves out.
+    let mv = |w: &mut Rw, s: Reg, n: u32| {
+        w.reads.extend(s..s + n);
+        w.moved.extend(s..s + n);
+    };
+    // A get! operand: moved when it has TAKE.
+    let get = |w: &mut Rw, x: Reg| {
+        w.reads.push(x);
+        if x & TAKE != 0 && x != NO_REG {
+            w.moved.push(x);
+        }
+    };
+    match *op {
+        Op::Const { dst, .. }
+        | Op::IntK { dst, .. }
+        | Op::Unit { dst }
+        | Op::Bool { dst, .. }
+        | Op::Global { dst, .. }
+        | Op::Cap { dst, .. }
+        | Op::Func { dst, .. }
+        | Op::BuiltinV { dst, .. }
+        | Op::Clear { r: dst } => o(&mut w, &[dst]),
+        Op::Move { dst, src } => {
+            get(&mut w, src);
+            o(&mut w, &[dst]);
+        }
+        Op::ListNew { dst, like } => {
+            r(&mut w, &[like]);
+            o(&mut w, &[dst]);
+        }
+        Op::Append { list, x } => {
+            get(&mut w, x);
+            r(&mut w, &[list]);
+            o(&mut w, &[list]);
+        }
+        Op::Some { dst, x } => {
+            // A short Text is not taken, so x is an output rather than moved.
+            r(&mut w, &[x]);
+            o(&mut w, &[dst, x]);
+        }
+        Op::Closure { dst, start, n, .. } | Op::List { dst, start, n } | Op::Data { dst, start, n, .. } => {
+            mv(&mut w, start, n);
+            o(&mut w, &[dst]);
+        }
+        Op::Bin { dst, a, b, .. }
+        | Op::AddI { dst, a, b }
+        | Op::SubI { dst, a, b }
+        | Op::MulI { dst, a, b }
+        | Op::DivI { dst, a, b }
+        | Op::ModI { dst, a, b }
+        | Op::ArithF { dst, a, b, .. }
+        | Op::CmpI { dst, a, b, .. }
+        | Op::CmpF { dst, a, b, .. }
+        | Op::EqT { dst, a, b, .. }
+        | Op::ConcatT { dst, a, b }
+        | Op::TestEq { dst, a, b }
+        | Op::Index { dst, x: a, i: b }
+        | Op::IndexL { dst, x: a, i: b } => {
+            r(&mut w, &[a, b]);
+            o(&mut w, &[dst]);
+        }
+        Op::Neg { dst, a }
+        | Op::Not { dst, a }
+        | Op::AddIK { dst, a, .. }
+        | Op::SubIK { dst, a, .. }
+        | Op::MulIK { dst, a, .. }
+        | Op::DivIK { dst, a, .. }
+        | Op::ModIK { dst, a, .. }
+        | Op::TestTag { dst, r: a, .. }
+        | Op::Field { dst, x: a, .. }
+        | Op::FieldAt { dst, x: a, .. } => {
+            r(&mut w, &[a]);
+            o(&mut w, &[dst]);
+        }
+        Op::Jmp { .. } | Op::JmpRelease { .. } | Op::Fail { .. } | Op::Ret { .. } => {}
+        Op::JmpF { c: a, .. }
+        | Op::JmpT { c: a, .. }
+        | Op::JmpCmpIK { a, .. }
+        | Op::JmpNotTag { r: a, .. }
+        | Op::CheckTag { r: a, .. }
+        | Op::SwitchTag { r: a, .. } => r(&mut w, &[a]),
+        Op::JmpCmp { a, b, .. }
+        | Op::JmpCmpI { a, b, .. }
+        | Op::JmpCmpF { a, b, .. }
+        | Op::JmpEqT { a, b, .. }
+        | Op::CheckInts { a, b }
+        | Op::ForRange { c: a, end: b, .. } => r(&mut w, &[a, b]),
+        Op::TextPat { r: x, pat, .. } => {
+            r(&mut w, &[x]);
+            o(&mut w, &p.text_pats[pat as usize].slots);
+        }
+        Op::Range { dst, lo, hi, .. } => {
+            r(&mut w, &[lo, hi]);
+            o(&mut w, &[dst]);
+        }
+        Op::Grid { dst, a, b, c, d, .. } => {
+            r(&mut w, &[a, b, c, d]);
+            o(&mut w, &[dst]);
+        }
+        Op::With { dst, x, spec } => {
+            r(&mut w, &[x]);
+            let ws = &p.withs[spec as usize];
+            mv(&mut w, ws.start, ws.fields.len() as u32);
+            o(&mut w, &[dst]);
+        }
+        Op::Try { dst, x, ret, .. } => {
+            r(&mut w, &[x]);
+            o(&mut w, &[dst, ret]);
+        }
+        Op::Call { dst, f, start, n } => {
+            r(&mut w, &[f]);
+            mv(&mut w, start, n);
+            o(&mut w, &[dst]);
+        }
+        Op::CallDef { dst, proto, start } => {
+            mv(&mut w, start, prog.protos[proto as usize].nparams);
+            o(&mut w, &[dst]);
+        }
+        Op::CallB { dst, n, a, .. } => {
+            for &x in &a[..n as usize] {
+                get(&mut w, x);
+            }
+            o(&mut w, &[dst]);
+        }
+        Op::Mut { dst, spec } => {
+            let s = &p.muts[spec as usize];
+            for &x in &s.args {
+                get(&mut w, x);
+            }
+            r(&mut w, &[s.root]);
+            r(&mut w, &s.path);
+            o(&mut w, &[s.root, dst]);
+        }
+        Op::SetIndex { root, i, v } => {
+            get(&mut w, v);
+            r(&mut w, &[root, i]);
+            o(&mut w, &[root]);
+        }
+        Op::Require { c, .. } => {
+            r(&mut w, &[c]);
+            w.reads.extend(0..p.nparams);
+        }
+        Op::Ensure { c, result, .. } => {
+            r(&mut w, &[c, result]);
+            w.reads.extend(0..p.nparams);
+        }
+        Op::RangeNext { c, end, .. } => {
+            r(&mut w, &[c, end]);
+            o(&mut w, &[c]);
+        }
+        Op::ListStep { src, idx, x, .. } => {
+            r(&mut w, &[src, idx]);
+            o(&mut w, &[x, idx]);
+        }
+        Op::CharsStep { src, idx, x, .. } => {
+            r(&mut w, &[src, idx, idx + 1]);
+            o(&mut w, &[x, idx, idx + 1]);
+        }
+        Op::ListPairStep { src, idx, a, .. } => {
+            r(&mut w, &[src, idx]);
+            o(&mut w, &[a, a + 1, idx]);
+        }
+        Op::IterStep { src, idx, a, b, .. } => {
+            r(&mut w, &[src, idx]);
+            o(&mut w, &[src, idx, a, b]);
+        }
+    }
+    for v in [&mut w.reads, &mut w.outs, &mut w.moved] {
+        v.retain(|&r| r != NO_REG);
+        for r in v.iter_mut() {
+            *r &= !TAKE;
+        }
+        v.sort_unstable();
+        v.dedup();
+    }
+    // An output is reloaded, not assumed empty.
+    let outs = w.outs.clone();
+    w.moved.retain(|r| !outs.contains(r));
+    w
+}
+
+/// The kinds of registers after op, from the kinds before it (k). Models the VM's semantics, so it holds
+/// on the inline paths and on the slow ones alike: a typed instruction's operands are of its type
+/// afterwards, because otherwise it would have failed.
+fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
+    use K::*;
+    fn set(k: &mut [K], r: Reg, v: K) {
+        if r != NO_REG {
+            k[(r & !TAKE) as usize] = v;
+        }
+    }
+    fn took(k: &mut [K], r: Reg) {
+        if r != NO_REG && r & TAKE != 0 {
+            k[(r & !TAKE) as usize] = Scal;
+        }
+    }
+    fn range(k: &mut [K], s: Reg, n: u32) {
+        for r in s..s + n {
+            k[r as usize] = Scal;
+        }
+    }
+    match *op {
+        Op::Const { dst, k: c } => set(k, dst, K::of(&p.consts[c as usize])),
+        Op::IntK { dst, .. } => set(k, dst, Int),
+        Op::Unit { dst } | Op::BuiltinV { dst, .. } => set(k, dst, Scal),
+        Op::Bool { dst, .. } => set(k, dst, Bool),
+        Op::Move { dst, src } => {
+            let v = k[(src & !TAKE) as usize];
+            took(k, src);
+            set(k, dst, v);
+        }
+        Op::Clear { r } => set(k, r, Scal),
+        Op::Global { dst, .. } | Op::Cap { dst, .. } | Op::Func { dst, .. } | Op::ListNew { dst, .. } => {
+            set(k, dst, Any)
+        }
+        Op::Closure { dst, start, n, .. } | Op::List { dst, start, n } => {
+            range(k, start, n);
+            set(k, dst, Any);
+        }
+        Op::Data { dst, start, n, .. } => {
+            range(k, start, n);
+            set(k, dst, if n == 0 { Scal } else { Any });
+        }
+        Op::Append { list, x } => {
+            took(k, x);
+            set(k, list, Any);
+        }
+        Op::Some { dst, x } => {
+            let int = k[(x & !TAKE) as usize] == Int;
+            took(k, x);
+            set(k, dst, if int { Scal } else { Any });
+        }
+        Op::Bin { dst, .. } | Op::ConcatT { dst, .. } | Op::Range { dst, .. } => set(k, dst, Any),
+        Op::Neg { dst, a } => {
+            let v = match k[(a & !TAKE) as usize] {
+                Int => Int,
+                Float => Float,
+                _ => Any,
+            };
+            set(k, dst, v);
+        }
+        Op::Not { dst, a } => {
+            set(k, a, Bool);
+            set(k, dst, Bool);
+        }
+        Op::AddI { dst, a, b }
+        | Op::SubI { dst, a, b }
+        | Op::MulI { dst, a, b }
+        | Op::DivI { dst, a, b }
+        | Op::ModI { dst, a, b } => {
+            set(k, a, Int);
+            set(k, b, Int);
+            set(k, dst, Int);
+        }
+        Op::AddIK { dst, a, .. }
+        | Op::SubIK { dst, a, .. }
+        | Op::MulIK { dst, a, .. }
+        | Op::DivIK { dst, a, .. }
+        | Op::ModIK { dst, a, .. } => {
+            set(k, a, Int);
+            set(k, dst, Int);
+        }
+        Op::ArithF { dst, a, b, .. } => {
+            set(k, a, Float);
+            set(k, b, Float);
+            set(k, dst, Float);
+        }
+        Op::CmpI { dst, a, b, .. } => {
+            set(k, a, Int);
+            set(k, b, Int);
+            set(k, dst, Bool);
+        }
+        Op::CmpF { dst, a, b, .. } => {
+            set(k, a, Float);
+            set(k, b, Float);
+            set(k, dst, Bool);
+        }
+        Op::EqT { dst, .. } | Op::TestTag { dst, .. } | Op::TestEq { dst, .. } => set(k, dst, Bool),
+        Op::JmpF { c, .. } | Op::JmpT { c, .. } => set(k, c, Bool),
+        Op::JmpCmpI { a, b, .. } | Op::CheckInts { a, b } => {
+            set(k, a, Int);
+            set(k, b, Int);
+        }
+        Op::JmpCmpF { a, b, .. } => {
+            set(k, a, Float);
+            set(k, b, Float);
+        }
+        Op::TextPat { pat, .. } => {
+            for &s in &p.text_pats[pat as usize].slots {
+                set(k, s, Any);
+            }
+        }
+        Op::Field { dst, .. } | Op::FieldAt { dst, .. } | Op::Index { dst, .. } | Op::IndexL { dst, .. } => {
+            set(k, dst, Any)
+        }
+        Op::Grid { f, dst, .. } => set(k, dst, if f == GridFn::Has { Bool } else { Any }),
+        Op::With { dst, spec, .. } => {
+            let w = &p.withs[spec as usize];
+            range(k, w.start, w.fields.len() as u32);
+            set(k, dst, Any);
+        }
+        Op::Try { dst, ret, .. } => {
+            set(k, dst, Any);
+            set(k, ret, Any);
+        }
+        Op::Call { dst, start, n, .. } => {
+            range(k, start, n);
+            set(k, dst, Any);
+        }
+        Op::CallDef { dst, proto, start } => {
+            range(k, start, prog.protos[proto as usize].nparams);
+            set(k, dst, Any);
+        }
+        Op::CallB { dst, n, a, .. } => {
+            for &r in &a[..n as usize] {
+                took(k, r);
+            }
+            set(k, dst, Any);
+        }
+        Op::Mut { dst, spec } => {
+            let s = &p.muts[spec as usize];
+            for &r in &s.args {
+                took(k, r);
+            }
+            set(k, s.root, Any);
+            set(k, dst, Any);
+        }
+        Op::SetIndex { root, v, .. } => {
+            took(k, v);
+            set(k, root, Any);
+        }
+        Op::ForRange { c, end, .. } | Op::RangeNext { c, end, .. } => {
+            set(k, c, Int);
+            set(k, end, Int);
+        }
+        Op::ListStep { idx, x, .. } => {
+            set(k, idx, Int);
+            set(k, x, Any);
+        }
+        Op::CharsStep { idx, x, .. } => {
+            set(k, idx, Int);
+            set(k, idx + 1, Int);
+            set(k, x, Any);
+        }
+        Op::ListPairStep { idx, a, .. } => {
+            set(k, idx, Int);
+            set(k, a, Any);
+            set(k, a + 1, Any);
+        }
+        Op::IterStep { src, idx, a, b, .. } => {
+            set(k, src, Any);
+            set(k, idx, Int);
+            set(k, a, Any);
+            set(k, b, Any);
+        }
+        Op::Jmp { .. }
+        | Op::JmpRelease { .. }
+        | Op::JmpCmp { .. }
+        | Op::JmpCmpIK { .. }
+        | Op::JmpEqT { .. }
+        | Op::JmpNotTag { .. }
+        | Op::CheckTag { .. }
+        | Op::SwitchTag { .. }
+        | Op::Ret { .. }
+        | Op::Require { .. }
+        | Op::Ensure { .. }
+        | Op::Fail { .. } => {}
+    }
+}
+
+/// The proto's blocks: which instructions start one, and the register kinds on entry to each.
+struct Flow {
+    leader: Vec<bool>,
+    kinds: Vec<Option<Vec<K>>>,
+    osr: Vec<usize>,
+}
+
+fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
+    let n = p.code.len();
+    let mut leader = vec![false; n + 1];
+    leader[0] = true;
+    let mut osr = vec![];
+    let succ = |i: usize| -> Option<Vec<usize>> {
+        match p.code[i] {
+            Op::SwitchTag { table, .. } => Some(switch_targets(p, table)),
+            ref op => succs(op, i, release),
+        }
+    };
+    for i in 0..n {
+        if let Some(ss) = succ(i) {
+            for s in ss {
+                leader[s] = true;
+            }
+            leader[i + 1] = true;
+        }
+        if is_back_edge(&p.code[i], i) {
+            leader[i] = true;
+            osr.push(i);
+        }
+    }
+    let nregs = p.nregs as usize;
+    let mut kinds: Vec<Option<Vec<K>>> = vec![None; n + 1];
+    let mut init = vec![K::Scal; nregs];
+    for k in init.iter_mut().take(p.nparams as usize) {
+        *k = K::Any;
+    }
+    kinds[0] = Some(init);
+    let mut work = vec![0usize];
+    while let Some(l) = work.pop() {
+        let mut k = kinds[l].clone().unwrap();
+        let mut i = l;
+        loop {
+            effect(&p.code[i], p, prog, &mut k);
+            let ss = succ(i);
+            let ss = match ss {
+                None if i + 1 < n && !leader[i + 1] => {
+                    i += 1;
+                    continue;
+                }
+                None => vec![i + 1],
+                Some(ss) => ss,
+            };
+            for s in ss {
+                if s >= n {
+                    continue;
+                }
+                let changed = match &mut kinds[s] {
+                    None => {
+                        kinds[s] = Some(k.clone());
+                        true
+                    }
+                    Some(old) => {
+                        let mut ch = false;
+                        for (o, &x) in old.iter_mut().zip(&k) {
+                            let j = o.join(x);
+                            if j != *o {
+                                *o = j;
+                                ch = true;
+                            }
+                        }
+                        ch
+                    }
+                };
+                if changed && !work.contains(&s) {
+                    work.push(s);
+                }
+            }
+            break;
+        }
+    }
+    Flow { leader, kinds, osr }
+}
+
+/// The registers native code keeps in machine registers: those that hold one kind (an Int, Bool or
+/// Float) wherever they are live and at every write, which need no tag and own nothing. The rest live
+/// in the frame's spill area, where the VM's handlers can reach them.
+fn homes(p: &Proto, prog: &Program, fl: &Flow, release: bool) -> Vec<Option<K>> {
+    let n = p.code.len();
+    let nregs = p.nregs as usize;
+    let rws: Vec<Rw> = p.code.iter().map(|op| rw(op, p, prog)).collect();
+    let succ = |i: usize| -> Vec<usize> {
+        let ss = match p.code[i] {
+            Op::SwitchTag { table, .. } => Some(switch_targets(p, table)),
+            ref op => succs(op, i, release),
+        };
+        match ss {
+            Some(v) => v.into_iter().filter(|&s| s < n).collect(),
+            None if i + 1 < n => vec![i + 1],
+            None => vec![],
+        }
+    };
+    let succ_of: Vec<Vec<usize>> = (0..n).map(succ).collect();
+    // Liveness, backward to a fixed point; only a straight-line instruction's writes are certain.
+    let mut live = vec![vec![false; nregs]; n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in (0..n).rev() {
+            let mut l = vec![false; nregs];
+            for &s in &succ_of[i] {
+                for (a, &b) in l.iter_mut().zip(&live[s]) {
+                    *a |= b;
+                }
+            }
+            if succs(&p.code[i], i, release).is_none() && !matches!(p.code[i], Op::SwitchTag { .. }) {
+                for &r in &rws[i].outs {
+                    l[r as usize] = false;
+                }
+            }
+            for &r in &rws[i].reads {
+                l[r as usize] = true;
+            }
+            if l != live[i] {
+                live[i] = l;
+                changed = true;
+            }
+        }
+    }
+    let mut home: Vec<Option<Option<K>>> = vec![None; nregs];
+    let meet = |home: &mut Vec<Option<Option<K>>>, r: usize, k: K| {
+        let ok = matches!(k, K::Int | K::Bool | K::Float);
+        home[r] = match home[r] {
+            None if ok => Some(Some(k)),
+            Some(Some(h)) if ok && h == k => Some(Some(k)),
+            _ => Some(None),
+        };
+    };
+    let mut k: Vec<K> = vec![];
+    for i in 0..n {
+        if fl.leader[i] {
+            match &fl.kinds[i] {
+                Some(kk) => k = kk.clone(),
+                None => k.clear(),
+            }
+        }
+        if k.is_empty() {
+            continue; // unreachable
+        }
+        for r in 0..nregs {
+            if live[i][r] {
+                meet(&mut home, r, k[r]);
+            }
+        }
+        effect(&p.code[i], p, prog, &mut k);
+        for &r in &rws[i].outs {
+            meet(&mut home, r as usize, k[r as usize]);
+        }
+    }
+    (0..nregs)
+        .map(|r| {
+            if r < p.nparams as usize {
+                None
+            } else {
+                home[r].flatten()
+            }
+        })
+        .collect()
+}
+
+/// Executable memory, a whole number of pages per function, never freed (a run compiles few).
+fn exec_copy(code: &[u8]) -> Option<usize> {
+    let size = code.len().div_ceil(4096) * 4096;
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn VirtualAlloc(addr: *mut c_void, size: usize, ty: u32, protect: u32) -> *mut c_void;
+            fn VirtualProtect(addr: *mut c_void, size: usize, new: u32, old: *mut u32) -> i32;
+            fn FlushInstructionCache(process: *mut c_void, addr: *const c_void, size: usize) -> i32;
+            fn GetCurrentProcess() -> *mut c_void;
+        }
+        const MEM_COMMIT_RESERVE: u32 = 0x1000 | 0x2000;
+        const PAGE_READWRITE: u32 = 0x04;
+        const PAGE_EXECUTE_READ: u32 = 0x20;
+        // SAFETY: a fresh allocation of size bytes, written before it is made executable.
+        unsafe {
+            let p = VirtualAlloc(std::ptr::null_mut(), size, MEM_COMMIT_RESERVE, PAGE_READWRITE);
+            if p.is_null() {
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(code.as_ptr(), p as *mut u8, code.len());
+            let mut old = 0;
+            if VirtualProtect(p, size, PAGE_EXECUTE_READ, &mut old) == 0 {
+                return None;
+            }
+            FlushInstructionCache(GetCurrentProcess(), p, size);
+            Some(p as usize)
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::c_void;
+        unsafe extern "C" {
+            fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+            fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+        }
+        #[cfg(target_os = "macos")]
+        const MAP_ANON: i32 = 0x1000;
+        #[cfg(not(target_os = "macos"))]
+        const MAP_ANON: i32 = 0x20;
+        // SAFETY: a fresh private mapping of size bytes, written before it is made executable.
+        unsafe {
+            let p = mmap(std::ptr::null_mut(), size, 3, 0x02 | MAP_ANON, -1, 0);
+            if p as isize == -1 {
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(code.as_ptr(), p as *mut u8, code.len());
+            if mprotect(p, size, 5) != 0 {
+                return None;
+            }
+            Some(p as usize)
+        }
+    }
+}
+
+/// Cranelift's state for compiling functions, on the thread that compiles.
+struct Compiler {
+    isa: OwnedTargetIsa,
+    layout: Layout,
+    ctx: Context,
+    fctx: FunctionBuilderContext,
+}
+
+/// What was compiled, for `LOCUS_NATIVE_STATS`.
+#[derive(Default)]
+pub struct Stats {
+    pub compiled: Vec<String>,
+    pub refused: Vec<String>,
+    /// Time spent compiling, in seconds.
+    pub secs: f64,
+}
+
+/// The program, for the compiling thread, which only reads its code and constants (never a reference
+/// count). It must outlive the thread (`Jit::new` takes it as 'static).
+struct ProgRef(*const Program);
+// SAFETY: see ProgRef; the main thread never changes a Program while it runs.
+unsafe impl Send for ProgRef {}
+
+const NONE: u8 = 0;
+const ASKED: u8 = 1;
+const DONE: u8 = 2;
+const REFUSED: u8 = 3;
+
+/// The native tier of one run: a table of each proto's code, filled by a compiling thread (or, with
+/// LOCUS_NATIVE=all, by the caller) as functions get hot.
+pub struct Jit {
+    /// Per proto: the address of its native code, or 0. Native code reads it to call other functions.
+    pub table: Arc<[AtomicUsize]>,
+    state: Arc<[AtomicU8]>,
+    pub stats: Arc<Mutex<Stats>>,
+    prog: *const Program,
+    release: bool,
+    /// Compiling on the caller's thread (LOCUS_NATIVE=all), made at the first request.
+    sync: Option<Option<Compiler>>,
+    /// Requests to the compiling thread, started at the first request.
+    tx: Option<Sender<u32>>,
+}
+
+impl Compiler {
+    /// The compiler for this machine, or None where Cranelift has no back end or values are laid out
+    /// differently than the inline code assumes.
+    fn new() -> Option<Compiler> {
+        let layout = probe()?;
+        let mut fb = settings::builder();
+        for (k, v) in [
+            ("opt_level", "speed"),
+            ("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }),
+            ("enable_probestack", "true"),
+            ("probestack_strategy", "inline"),
+            ("unwind_info", "false"),
+            ("regalloc_algorithm", "backtracking"),
+        ] {
+            fb.set(k, v).ok()?;
+        }
+        let isa = cranelift_native::builder()
+            .ok()?
+            .finish(settings::Flags::new(fb))
+            .ok()?;
+        Some(Compiler {
+            isa,
+            layout,
+            ctx: Context::new(),
+            fctx: FunctionBuilderContext::new(),
+        })
+    }
+
+    /// Compiles proto p, publishing its address in table (or REFUSED in state).
+    fn compile(
+        &mut self,
+        prog: &Program,
+        p: u32,
+        release: bool,
+        table: &[AtomicUsize],
+        state: &[AtomicU8],
+        stats: &Mutex<Stats>,
+    ) {
+        let t0 = std::time::Instant::now();
+        let r = self.build(prog, p, release, table.as_ptr() as i64);
+        let secs = t0.elapsed().as_secs_f64();
+        let name = prog.protos[p as usize].name.clone();
+        if std::env::var_os("LOCUS_NATIVE_DEBUG").is_some() {
+            let pr = &prog.protos[p as usize];
+            eprintln!(
+                "native: {} ({} instructions, {} registers): {:.3} ms, {} bytes",
+                pr.name,
+                pr.code.len(),
+                pr.nregs,
+                secs * 1000.0,
+                self.ctx.compiled_code().map_or(0, |c| c.code_buffer().len())
+            );
+        }
+        let mut st = stats.lock().unwrap();
+        st.secs += secs;
+        match r {
+            Ok(f) => {
+                table[p as usize].store(f, Ordering::Release);
+                state[p as usize].store(DONE, Ordering::Release);
+                st.compiled.push(name);
+            }
+            Err(e) => {
+                if std::env::var_os("LOCUS_NATIVE_DEBUG").is_some() {
+                    eprintln!("native: {name} not compiled: {e}");
+                }
+                state[p as usize].store(REFUSED, Ordering::Release);
+                st.refused.push(name);
+            }
+        }
+    }
+
+    fn build(&mut self, prog: &Program, pid: u32, release: bool, table: i64) -> Result<usize, String> {
+        let p = &prog.protos[pid as usize];
+        if p.code.is_empty() {
+            return Err("no code".into());
+        }
+        let cc = CallConv::SystemV;
+        let sig = |params: &[ir::Type], rets: &[ir::Type]| {
+            let mut s = Signature::new(cc);
+            s.params.extend(params.iter().map(|&t| AbiParam::new(t)));
+            s.returns.extend(rets.iter().map(|&t| AbiParam::new(t)));
+            s
+        };
+        let native_sig = sig(&[I64; 4], &[I64, I64]);
+        self.ctx.clear();
+        self.ctx.func = Function::with_name_signature(UserFuncName::default(), native_sig.clone());
+        let fl = flow(p, prog, release);
+        let fcfg = self.isa.frontend_config();
+        {
+            let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.fctx);
+            let sigs = Sigs {
+                native: b.import_signature(native_sig),
+                step: b.import_signature(sig(&[I64; 5], &[I64])),
+                unwind: b.import_signature(sig(&[I64; 3], &[])),
+                drop: b.import_signature(sig(&[I64; 2], &[])),
+                callb: b.import_signature(sig(&[I64; 4], &[I64, I64])),
+            };
+            let nregs = p.nregs as usize;
+            let hm = homes(p, prog, &fl, release);
+            let var: Vec<Option<(Variable, K)>> = hm.iter().map(|h| h.map(|k| (b.declare_var(I64), k))).collect();
+            let region = |b: &mut FunctionBuilder, id: u32, d: &'static str| {
+                let r = b.func.dfg.alias_regions.insert(AliasRegionData {
+                    user_id: id,
+                    description: d.into(),
+                });
+                MemFlagsData::trusted().with_alias_region(Some(r))
+            };
+            let m_slot = region(&mut b, 1, "registers");
+            let m_heap = region(&mut b, 2, "values");
+            let m_vm = region(&mut b, 3, "vm");
+            let m_args = region(&mut b, 4, "arguments");
+            let slot = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                ((nregs + 3) * 16) as u32,
+                4,
+            ));
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let ps = b.block_params(entry).to_vec();
+            let (vm, regs, caps, ent) = (ps[0], ps[1], ps[2], ps[3]);
+            let sp = b.ins().stack_addr(I64, slot, 0);
+            let n = p.code.len();
+            let blk: Vec<Option<Block>> = (0..n).map(|i| fl.leader[i].then(|| b.create_block())).collect();
+            let err = b.create_block();
+            b.append_block_param(err, I64);
+            let fail = b.create_block();
+            let ret = b.create_block();
+            b.append_block_param(ret, I64);
+            b.append_block_param(ret, I64);
+            let mut l = Lower {
+                b,
+                lay: &self.layout,
+                prog,
+                p,
+                pid,
+                release,
+                table,
+                var,
+                sp,
+                m_slot,
+                m_heap,
+                m_vm,
+                m_args,
+                k: vec![K::Any; nregs],
+                vm,
+                caps,
+                blk,
+                err,
+                fail,
+                ret,
+                rel: vec![false; nregs],
+                sigs,
+                entry,
+                consts: Default::default(),
+            };
+            l.entry(regs, ent, &fl.osr);
+            l.body(&fl);
+            l.err_exit();
+            l.b.seal_all_blocks();
+            l.b.finalize(fcfg);
+        }
+        if let Some(d) = std::env::var_os("LOCUS_NATIVE_IR") {
+            let _ = std::fs::write(
+                std::path::Path::new(&d).join(format!("{}.clif", p.name.replace(['/', ':', '@', ' '], "_"))),
+                self.ctx.func.display().to_string(),
+            );
+        }
+        let asm = std::env::var_os("LOCUS_NATIVE_ASM");
+        self.ctx.set_disasm(asm.is_some());
+        let code = self
+            .ctx
+            .compile(&*self.isa, &mut ControlPlane::default())
+            .map_err(|e| format!("{:?}", e.inner))?;
+        if let (Some(d), Some(v)) = (asm, code.vcode.as_ref()) {
+            let _ = std::fs::write(
+                std::path::Path::new(&d).join(format!("{}.s", p.name.replace(['/', ':', '@', ' '], "_"))),
+                v,
+            );
+        }
+        if !code.buffer.relocs().is_empty() {
+            return Err("code needs relocations".into());
+        }
+        exec_copy(code.code_buffer()).ok_or_else(|| "no executable memory".into())
+    }
+}
+
+impl Jit {
+    /// The native tier for prog; with sync, functions compile on the caller's thread when asked.
+    pub fn new(prog: &'static Program, release: bool, sync: bool) -> Jit {
+        let n = prog.protos.len();
+        Jit {
+            table: (0..n).map(|_| AtomicUsize::new(0)).collect(),
+            state: (0..n).map(|_| AtomicU8::new(NONE)).collect(),
+            stats: Default::default(),
+            prog,
+            release,
+            sync: sync.then_some(None),
+            tx: None,
+        }
+    }
+
+    /// Proto p's code, or 0 if it has none yet.
+    #[inline(always)]
+    pub fn code(&self, p: u32) -> usize {
+        self.table[p as usize].load(Ordering::Acquire)
+    }
+
+    /// Whether p will never have code.
+    pub fn refused(&self, p: u32) -> bool {
+        self.state[p as usize].load(Ordering::Acquire) == REFUSED
+    }
+
+    /// Asks for proto p to be compiled; returns its code if it is ready now (always, when sync).
+    pub fn request(&mut self, p: u32) -> usize {
+        if self.state[p as usize].load(Ordering::Acquire) != NONE {
+            return self.code(p);
+        }
+        self.state[p as usize].store(ASKED, Ordering::Release);
+        // SAFETY: Jit::new's program outlives the run.
+        let prog = unsafe { &*self.prog };
+        if let Some(c) = &mut self.sync {
+            if c.is_none() {
+                *c = Compiler::new();
+            }
+            match c {
+                Some(c) => c.compile(prog, p, self.release, &self.table, &self.state, &self.stats),
+                None => self.state[p as usize].store(REFUSED, Ordering::Release),
+            }
+            return self.code(p);
+        }
+        if self.tx.is_none() {
+            let (tx, rx) = channel::<u32>();
+            let (table, state, stats) = (self.table.clone(), self.state.clone(), self.stats.clone());
+            let (pr, release) = (ProgRef(self.prog), self.release);
+            let spawned = std::thread::Builder::new().name("locus-jit".into()).spawn(move || {
+                let pr = pr;
+                // SAFETY: ProgRef's contract.
+                let prog = unsafe { &*pr.0 };
+                let mut c = Compiler::new();
+                for p in rx {
+                    match &mut c {
+                        Some(c) => c.compile(prog, p, release, &table, &state, &stats),
+                        None => state[p as usize].store(REFUSED, Ordering::Release),
+                    }
+                }
+            });
+            if spawned.is_err() {
+                self.state[p as usize].store(REFUSED, Ordering::Release);
+                return 0;
+            }
+            self.tx = Some(tx);
+        }
+        let _ = self.tx.as_ref().unwrap().send(p);
+        0
+    }
+}
+
+struct Sigs {
+    native: SigRef,
+    step: SigRef,
+    unwind: SigRef,
+    drop: SigRef,
+    callb: SigRef,
+}
+
+struct Lower<'a> {
+    b: FunctionBuilder<'a>,
+    lay: &'a Layout,
+    prog: &'a Program,
+    p: &'a Proto,
+    pid: u32,
+    release: bool,
+    table: i64,
+    /// A register kept in a machine register: its variable (the payload: the Int, the Float's bits, or
+    /// 0 or 1) and kind. The others live in the spill area at sp.
+    var: Vec<Option<(Variable, K)>>,
+    sp: V,
+    m_slot: MemFlagsData,
+    m_heap: MemFlagsData,
+    m_vm: MemFlagsData,
+    m_args: MemFlagsData,
+    /// The register kinds at the instruction being lowered.
+    k: Vec<K>,
+    vm: V,
+    caps: V,
+    blk: Vec<Option<Block>>,
+    /// The error exit; its parameter is the failing instruction.
+    err: Block,
+    /// The exit for an error whose trace already has this frame.
+    fail: Block,
+    /// The shared return: its parameters are the result's words; it releases the registers in `rel`.
+    ret: Block,
+    rel: Vec<bool>,
+    sigs: Sigs,
+    entry: Block,
+    consts: std::collections::HashMap<i64, V>,
+}
+
+impl Lower<'_> {
+    /// The constant v, made once in the entry block (which dominates every use).
+    fn ic(&mut self, v: i64) -> V {
+        if let Some(&c) = self.consts.get(&v) {
+            return c;
+        }
+        let mut cur = FuncCursor::new(self.b.func).at_first_insertion_point(self.entry);
+        let c = cur.ins().iconst(I64, v);
+        self.consts.insert(v, c);
+        c
+    }
+
+    fn blk(&self, i: usize) -> Block {
+        self.blk[i].expect("a jump target starts a block")
+    }
+
+    /// Continues in block b, whose predecessors are all emitted (an inline path's own block).
+    fn goto(&mut self, b: Block) {
+        self.b.switch_to_block(b);
+        self.b.seal_block(b);
+    }
+
+    fn jump(&mut self, to: Block) {
+        self.b.ins().jump(to, &[]);
+    }
+
+    fn brif(&mut self, c: V, t: Block, f: Block) {
+        self.b.ins().brif(c, t, &[], f, &[]);
+    }
+
+    /// Continues in a new block when c holds; otherwise goes to slow.
+    fn guard(&mut self, c: V, slow: Block) {
+        let ok = self.b.create_block();
+        self.brif(c, ok, slow);
+        self.goto(ok);
+    }
+
+    fn kind(&self, r: Reg) -> K {
+        self.k[(r & !TAKE) as usize]
+    }
+
+    fn var(&self, r: Reg) -> Option<(Variable, K)> {
+        self.var[(r & !TAKE) as usize]
+    }
+
+    fn off(r: Reg) -> i32 {
+        (r & !TAKE) as i32 * 16
+    }
+
+    /// Register r's first word (tag and small fields).
+    fn lo(&mut self, r: Reg) -> V {
+        match self.var(r) {
+            Some((_, K::Int)) => self.ic(T_INT),
+            Some((_, K::Float)) => self.ic(T_FLOAT),
+            Some((v, _)) => {
+                let x = self.b.use_var(v);
+                let x = self.b.ins().ishl_imm_s(x, 8);
+                self.b.ins().bor_imm_s(x, T_BOOL)
+            }
+            None => self.b.ins().load(I64, self.m_slot, self.sp, Self::off(r)),
+        }
+    }
+
+    /// Register r's second word (an Int, a Float's bits, a pointer).
+    fn hi(&mut self, r: Reg) -> V {
+        match self.var(r) {
+            Some((v, K::Int | K::Float)) => self.b.use_var(v),
+            Some(_) => self.ic(0),
+            None => self.b.ins().load(I64, self.m_slot, self.sp, Self::off(r) + 8),
+        }
+    }
+
+    fn rd(&mut self, r: Reg) -> (V, V) {
+        (self.lo(r), self.hi(r))
+    }
+
+    fn def(&mut self, r: Reg, lo: V, hi: V) {
+        match self.var(r) {
+            Some((v, K::Int | K::Float)) => self.b.def_var(v, hi),
+            Some((v, _)) => {
+                let x = self.b.ins().ushr_imm_s(lo, 8);
+                let x = self.b.ins().band_imm_s(x, 1);
+                self.b.def_var(v, x);
+            }
+            None => {
+                self.b.ins().store(self.m_slot, lo, self.sp, Self::off(r));
+                self.b.ins().store(self.m_slot, hi, self.sp, Self::off(r) + 8);
+            }
+        }
+    }
+
+    /// Empties register r (its value was moved out).
+    fn def_unit(&mut self, r: Reg) {
+        if self.var(r).is_none() {
+            let z = self.ic(0);
+            self.def(r, z, z);
+        }
+    }
+
+    fn tag(&mut self, lo: V) -> V {
+        self.b.ins().band_imm_s(lo, 0xFF)
+    }
+
+    fn is_tag(&mut self, lo: V, t: i64) -> V {
+        let x = self.tag(lo);
+        self.b.ins().icmp_imm_s(IntCC::Equal, x, t)
+    }
+
+    /// A word of a value's object (reference counts, Lists, Grids).
+    fn load(&mut self, addr: V, off: i32) -> V {
+        self.b.ins().load(I64, self.m_heap, addr, off)
+    }
+
+    fn store(&mut self, x: V, addr: V, off: i32) {
+        self.b.ins().store(self.m_heap, x, addr, off);
+    }
+
+    /// Increments the reference count of the value (lo, hi) if it has one.
+    fn incref(&mut self, lo: V, hi: V) {
+        let t = self.tag(lo);
+        let rc = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, t, T_RC);
+        let inc = self.b.create_block();
+        let done = self.b.create_block();
+        self.brif(rc, inc, done);
+        self.goto(inc);
+        let n = self.load(hi, 0);
+        let n1 = self.b.ins().iadd_imm_s(n, 1);
+        self.store(n1, hi, 0);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// Releases the value (lo, hi) if it holds an Rc.
+    fn release_bits(&mut self, lo: V, hi: V) {
+        let t = self.tag(lo);
+        let rc = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, t, T_RC);
+        let rel = self.b.create_block();
+        let done = self.b.create_block();
+        self.brif(rc, rel, done);
+        self.goto(rel);
+        let f = self.ic(h_drop as *const () as i64);
+        self.b.ins().call_indirect(self.sigs.drop, f, &[lo, hi]);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// Writes register r, releasing what it held (`Value::set`).
+    fn set(&mut self, r: Reg, lo: V, hi: V) {
+        if self.kind(r) == K::Any {
+            let (olo, ohi) = self.rd(r);
+            self.release_bits(olo, ohi);
+        }
+        self.def(r, lo, hi);
+    }
+
+    fn set_int(&mut self, r: Reg, n: V) {
+        if let Some((v, _)) = self.var(r) {
+            self.b.def_var(v, n);
+            return;
+        }
+        let t = self.ic(T_INT);
+        self.set(r, t, n);
+    }
+
+    fn set_bool(&mut self, r: Reg, c: V) {
+        if let Some((v, _)) = self.var(r) {
+            let x = self.b.ins().uextend(I64, c);
+            self.b.def_var(v, x);
+            return;
+        }
+        let lo = self.bool_lo(c);
+        let z = self.ic(0);
+        self.set(r, lo, z);
+    }
+
+    /// The first word of a Bool from an i8 condition.
+    fn bool_lo(&mut self, c: V) -> V {
+        let x = self.b.ins().uextend(I64, c);
+        let x = self.b.ins().ishl_imm_s(x, 8);
+        self.b.ins().bor_imm_s(x, T_BOOL)
+    }
+
+    /// The value of register r, cloned, or moved out with TAKE (`get!`).
+    fn get(&mut self, r: Reg) -> (V, V) {
+        let (lo, hi) = self.rd(r);
+        if r & TAKE != 0 {
+            self.def_unit(r);
+        } else if self.kind(r) == K::Any {
+            self.incref(lo, hi);
+        }
+        (lo, hi)
+    }
+
+    /// The Int in register r; goes to slow if it holds something else.
+    fn int(&mut self, r: Reg, slow: Block) -> V {
+        if self.kind(r) != K::Int {
+            let lo = self.lo(r);
+            let c = self.is_tag(lo, T_INT);
+            self.guard(c, slow);
+        }
+        self.hi(r)
+    }
+
+    fn float(&mut self, r: Reg, slow: Block) -> V {
+        if self.kind(r) != K::Float {
+            let lo = self.lo(r);
+            let c = self.is_tag(lo, T_FLOAT);
+            self.guard(c, slow);
+        }
+        let hi = self.hi(r);
+        self.b.ins().bitcast(F64, MemFlagsData::new(), hi)
+    }
+
+    /// The Bool in register r as an i8 (0 or 1).
+    fn boolean(&mut self, r: Reg, slow: Block) -> V {
+        if let Some((v, _)) = self.var(r) {
+            let x = self.b.use_var(v);
+            return self.b.ins().ireduce(I8, x);
+        }
+        let lo = self.lo(r);
+        if self.kind(r) != K::Bool {
+            let c = self.is_tag(lo, T_BOOL);
+            self.guard(c, slow);
+        }
+        let x = self.b.ins().ushr_imm_s(lo, 8);
+        let x = self.b.ins().band_imm_s(x, 1);
+        self.b.ins().ireduce(I8, x)
+    }
+
+    /// The address of register r in the spill area.
+    fn slot_addr(&mut self, r: Reg) -> V {
+        self.b.ins().iadd_imm_s(self.sp, Self::off(r) as i64)
+    }
+
+    /// Stores the machine-register registers among regs to the spill area.
+    fn spill(&mut self, regs: &[Reg]) {
+        for &r in regs {
+            if self.var(r).is_some() {
+                let (lo, hi) = self.rd(r);
+                self.b.ins().store(self.m_slot, lo, self.sp, Self::off(r));
+                self.b.ins().store(self.m_slot, hi, self.sp, Self::off(r) + 8);
+            }
+        }
+    }
+
+    /// Loads the machine-register registers among regs from the spill area.
+    fn reload(&mut self, regs: &[Reg]) {
+        for &r in regs {
+            if self.var(r).is_some() {
+                let lo = self.b.ins().load(I64, self.m_slot, self.sp, Self::off(r));
+                let hi = self.b.ins().load(I64, self.m_slot, self.sp, Self::off(r) + 8);
+                self.def(r, lo, hi);
+            }
+        }
+    }
+
+    fn goto_err(&mut self, i: usize) {
+        let ip = self.ic(i as i64);
+        self.b.ins().jump(self.err, &[BlockArg::Value(ip)]);
+    }
+
+    /// Runs instruction i through the VM (`Vm::step`) on the spill area; the result is 0, or 1 when it
+    /// jumps. An error goes to the error exit.
+    fn step(&mut self, i: usize) -> V {
+        let w = rw(&self.p.code[i], self.p, self.prog);
+        // The handler's writes release old values, so outputs need a valid value there too.
+        self.spill(&w.reads);
+        self.spill(&w.outs);
+        let f = self.ic(h_step as *const () as i64);
+        let pid = self.ic(self.pid as i64);
+        let ip = self.ic(i as i64);
+        let a = self.slot_addr(0);
+        let call = self
+            .b
+            .ins()
+            .call_indirect(self.sigs.step, f, &[self.vm, pid, ip, a, self.caps]);
+        let st = self.b.inst_results(call)[0];
+        let bad = self.b.ins().icmp_imm_s(IntCC::Equal, st, 2);
+        let ok = self.b.create_block();
+        self.brif(bad, self.fail, ok);
+        self.goto(ok);
+        // What the handler moved out it left empty in the spill area, which is where those live.
+        self.reload(&w.outs);
+        st
+    }
+
+    /// Ends an inline path that falls through: slow, if used, runs the instruction through the VM.
+    fn join(&mut self, i: usize, slow: Block) {
+        let done = self.b.create_block();
+        self.jump(done);
+        self.goto(slow);
+        self.step(i);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// The slow path of a branch: jumps to t when the VM's step jumps, else to f.
+    fn slow_branch(&mut self, i: usize, slow: Block, t: Block, f: Block) {
+        self.goto(slow);
+        let st = self.step(i);
+        self.brif(st, t, f);
+    }
+
+    fn entry(&mut self, regs: V, ent: V, osr: &[usize]) {
+        let call = self.b.create_block();
+        let mid = self.b.create_block();
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, ent, 0);
+        self.brif(c, call, mid);
+        let np = self.p.nparams;
+        self.goto(call);
+        for r in 0..self.p.nregs {
+            if r < np {
+                let lo = self.b.ins().load(I64, self.m_args, regs, Self::off(r));
+                let hi = self.b.ins().load(I64, self.m_args, regs, Self::off(r) + 8);
+                self.def(r, lo, hi);
+            } else if let Some((v, _)) = self.var(r) {
+                let z = self.ic(0);
+                self.b.def_var(v, z);
+            } else {
+                self.def_unit(r);
+            }
+        }
+        let b0 = self.blk(0);
+        self.jump(b0);
+        self.goto(mid);
+        let trap = self.b.create_block();
+        if !osr.is_empty() {
+            for r in 0..self.p.nregs {
+                let lo = self.b.ins().load(I64, self.m_args, regs, Self::off(r));
+                let hi = self.b.ins().load(I64, self.m_args, regs, Self::off(r) + 8);
+                if self.var(r).is_some() {
+                    // Dead here, it may hold anything in the VM's frame: release that.
+                    self.release_bits(lo, hi);
+                    let t = self.tag(lo);
+                    let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, t, T_RC);
+                    let z = self.ic(0);
+                    let lo2 = self.b.ins().select(ok, lo, z);
+                    let hi2 = self.b.ins().select(ok, hi, z);
+                    self.def(r, lo2, hi2);
+                } else {
+                    self.def(r, lo, hi);
+                }
+            }
+            let mut sw = Switch::new();
+            for &k in osr {
+                sw.set_entry(k as u128 + 1, self.blk(k));
+            }
+            sw.emit(&mut self.b, ent, trap);
+        } else {
+            self.jump(trap);
+        }
+        self.goto(trap);
+        self.b.ins().trap(TrapCode::unwrap_user(1));
+    }
+
+    fn err_exit(&mut self) {
+        self.b.switch_to_block(self.err);
+        let ip = self.b.block_params(self.err)[0];
+        let f = self.ic(h_unwind as *const () as i64);
+        let pid = self.ic(self.pid as i64);
+        self.b.ins().call_indirect(self.sigs.unwind, f, &[self.vm, pid, ip]);
+        self.jump(self.fail);
+        self.b.switch_to_block(self.fail);
+        let e = self.ic(ERR as i64);
+        let z = self.ic(0);
+        self.b.ins().return_(&[e, z]);
+        // The shared return releases what any return could have held (`Ret` empties its result).
+        self.b.switch_to_block(self.ret);
+        let (lo, hi) = (self.b.block_params(self.ret)[0], self.b.block_params(self.ret)[1]);
+        for q in 0..self.p.nregs {
+            if self.rel[q as usize] {
+                let (a, b) = self.rd(q);
+                self.release_bits(a, b);
+            }
+        }
+        self.b.ins().return_(&[lo, hi]);
+    }
+
+    fn body(&mut self, fl: &Flow) {
+        let n = self.p.code.len();
+        let mut open = false;
+        for i in 0..n {
+            if fl.leader[i] {
+                let bk = self.blk(i);
+                if open {
+                    self.jump(bk);
+                }
+                self.b.switch_to_block(bk);
+                self.k = fl.kinds[i]
+                    .clone()
+                    .unwrap_or_else(|| vec![K::Any; self.p.nregs as usize]);
+                open = true;
+            }
+            if !open {
+                continue;
+            }
+            let op = self.p.code[i];
+            let ends = self.op(i, &op);
+            effect(&op, self.p, self.prog, &mut self.k);
+            if ends {
+                open = false;
+            }
+        }
+        if open {
+            self.b.ins().trap(TrapCode::unwrap_user(2));
+        }
+    }
+
+    /// The jump target of falling through instruction i.
+    fn next(&self, i: usize) -> Block {
+        self.blk(i + 1)
+    }
+
+    /// Lowers instruction i; true when it ended its block (a jump, branch or return).
+    fn op(&mut self, i: usize, op: &Op) -> bool {
+        match *op {
+            Op::Const { dst, k } => {
+                let v = &self.p.consts[k as usize];
+                let w = bits_ref(v);
+                let lo = self.ic(w.lo as i64);
+                let hi = self.ic(w.hi as i64);
+                if v.holds_rc() {
+                    let n = self.load(hi, 0);
+                    let n1 = self.b.ins().iadd_imm_s(n, 1);
+                    self.store(n1, hi, 0);
+                }
+                self.set(dst, lo, hi);
+            }
+            Op::IntK { dst, v } => {
+                let n = self.ic(v as i64);
+                self.set_int(dst, n);
+            }
+            Op::Unit { dst } | Op::Clear { r: dst } => {
+                let z = self.ic(0);
+                self.set(dst, z, z);
+            }
+            Op::Bool { dst, v } => {
+                let lo = self.ic(T_BOOL | (v as i64) << 8);
+                let z = self.ic(0);
+                self.set(dst, lo, z);
+            }
+            Op::BuiltinV { dst, b } => {
+                let w = bits_ref(&Value::Builtin(b));
+                let lo = self.ic(w.lo as i64);
+                let z = self.ic(0);
+                self.set(dst, lo, z);
+            }
+            Op::Move { dst, src } => {
+                let (lo, hi) = self.get(src);
+                self.set(dst, lo, hi);
+            }
+            Op::Some { dst, x } => self.some(i, dst, x, false),
+            Op::AddI { dst, a, b } | Op::SubI { dst, a, b } | Op::MulI { dst, a, b } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let y = self.int(b, slow);
+                self.arith_ov(op, dst, x, y, slow);
+                self.join(i, slow);
+            }
+            Op::AddIK { dst, a, k } | Op::SubIK { dst, a, k } | Op::MulIK { dst, a, k } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let y = self.ic(k as i64);
+                self.arith_ov(op, dst, x, y, slow);
+                self.join(i, slow);
+            }
+            Op::DivI { dst, a, b } | Op::ModI { dst, a, b } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let y = self.int(b, slow);
+                self.divmod(matches!(op, Op::ModI { .. }), dst, x, y, slow);
+                self.join(i, slow);
+            }
+            Op::DivIK { dst, a, k } | Op::ModIK { dst, a, k } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let y = self.ic(k as i64);
+                self.divmod(matches!(op, Op::ModIK { .. }), dst, x, y, slow);
+                self.join(i, slow);
+            }
+            Op::ArithF { op: bop, dst, a, b } if bop != BinOp::Mod => {
+                let slow = self.b.create_block();
+                let x = self.float(a, slow);
+                let y = self.float(b, slow);
+                let r = match bop {
+                    BinOp::Add => self.b.ins().fadd(x, y),
+                    BinOp::Sub => self.b.ins().fsub(x, y),
+                    BinOp::Mul => self.b.ins().fmul(x, y),
+                    _ => self.b.ins().fdiv(x, y),
+                };
+                let r = self.b.ins().bitcast(I64, MemFlagsData::new(), r);
+                let t = self.ic(T_FLOAT);
+                self.set(dst, t, r);
+                self.join(i, slow);
+            }
+            Op::CmpI { op: bop, dst, a, b } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let y = self.int(b, slow);
+                let c = self.b.ins().icmp(int_cc(bop), x, y);
+                self.set_bool(dst, c);
+                self.join(i, slow);
+            }
+            Op::CmpF { op: bop, dst, a, b } => {
+                let slow = self.b.create_block();
+                let x = self.float(a, slow);
+                let y = self.float(b, slow);
+                let c = self.b.ins().fcmp(float_cc(bop), x, y);
+                self.set_bool(dst, c);
+                self.join(i, slow);
+            }
+            Op::EqT { neg, dst, a, b } => {
+                let slow = self.b.create_block();
+                let c = self.text_eq(a, b, slow);
+                let c = if neg { self.b.ins().bxor_imm_s(c, 1) } else { c };
+                self.set_bool(dst, c);
+                self.join(i, slow);
+            }
+            Op::Neg { dst, a } if matches!(self.kind(a), K::Int | K::Float) => {
+                let slow = self.b.create_block();
+                let (_, x) = self.rd(a);
+                if self.kind(a) == K::Int {
+                    let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, x, i64::MIN);
+                    self.guard(ok, slow);
+                    let r = self.b.ins().ineg(x);
+                    self.set_int(dst, r);
+                } else {
+                    let r = self.b.ins().bxor_imm_s(x, i64::MIN);
+                    let t = self.ic(T_FLOAT);
+                    self.set(dst, t, r);
+                }
+                self.join(i, slow);
+            }
+            Op::Not { dst, a } => {
+                let slow = self.b.create_block();
+                let c = self.boolean(a, slow);
+                let c = self.b.ins().bxor_imm_s(c, 1);
+                self.set_bool(dst, c);
+                self.join(i, slow);
+            }
+            Op::Jmp { t } => {
+                let bt = self.blk(t as usize);
+                self.jump(bt);
+                return true;
+            }
+            Op::JmpRelease { t } => {
+                let bt = if self.release {
+                    self.blk(t as usize)
+                } else {
+                    self.next(i)
+                };
+                self.jump(bt);
+                return true;
+            }
+            Op::JmpF { c, t } | Op::JmpT { c, t } => {
+                let slow = self.b.create_block();
+                let x = self.boolean(c, slow);
+                let (bt, bn) = (self.blk(t as usize), self.next(i));
+                if matches!(op, Op::JmpT { .. }) {
+                    self.brif(x, bt, bn);
+                } else {
+                    self.brif(x, bn, bt);
+                }
+                self.slow_branch(i, slow, bt, bn);
+                return true;
+            }
+            Op::JmpCmpI { op: bop, a, b, t } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let y = self.int(b, slow);
+                let c = self.b.ins().icmp(int_cc(bop), x, y);
+                self.branch_unless(i, c, t, slow);
+                return true;
+            }
+            Op::JmpCmpIK { op: bop, a, k, t } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let c = self.b.ins().icmp_imm_s(int_cc(bop), x, k as i64);
+                self.branch_unless(i, c, t, slow);
+                return true;
+            }
+            Op::JmpCmpF { op: bop, a, b, t } => {
+                let slow = self.b.create_block();
+                let x = self.float(a, slow);
+                let y = self.float(b, slow);
+                let c = self.b.ins().fcmp(float_cc(bop), x, y);
+                self.branch_unless(i, c, t, slow);
+                return true;
+            }
+            Op::JmpEqT { neg, a, b, t } => {
+                // Jumps when text_eq == neg: falls through when the texts are equal != neg.
+                let slow = self.b.create_block();
+                let c = self.text_eq(a, b, slow);
+                let c = if neg { self.b.ins().bxor_imm_s(c, 1) } else { c };
+                self.branch_unless(i, c, t, slow);
+                return true;
+            }
+            Op::JmpNotTag { r, tag, t } => {
+                let (lo, hi) = self.rd(r);
+                let tg = self.tag_of(lo, hi);
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, tg, tag as i64);
+                let (bt, bn) = (self.blk(t as usize), self.next(i));
+                self.brif(c, bn, bt);
+                return true;
+            }
+            Op::CheckTag { r, tag, .. } => {
+                let slow = self.b.create_block();
+                let (lo, hi) = self.rd(r);
+                let tg = self.tag_of(lo, hi);
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, tg, tag as i64);
+                self.guard(c, slow);
+                self.join(i, slow);
+            }
+            Op::TestTag { dst, r, tag } => {
+                let (lo, hi) = self.rd(r);
+                let tg = self.tag_of(lo, hi);
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, tg, tag as i64);
+                self.set_bool(dst, c);
+            }
+            Op::SwitchTag { r, table } => {
+                let (lo, hi) = self.rd(r);
+                let tg = self.tag_of(lo, hi);
+                let sw = &self.p.switches[table as usize];
+                let mut s = Switch::new();
+                for (j, &pc) in sw.pcs.iter().enumerate() {
+                    if pc != u32::MAX {
+                        s.set_entry((sw.lo as usize + j) as u128, self.blk(pc as usize));
+                    }
+                }
+                let def = self.blk(sw.def as usize);
+                // Switch compares unsigned: no tag (-1) is past every entry.
+                s.emit(&mut self.b, tg, def);
+                return true;
+            }
+            Op::Data { dst, ctor, start, n } if n <= 2 => self.data(i, dst, ctor, start, n),
+            Op::FieldAt { dst, x, i: f } => self.field_at(i, dst, x, f as i64),
+            Op::IndexL { dst, x, i: ix } => {
+                let slow = self.b.create_block();
+                let (lo, hi) = self.rd(x);
+                let c = self.is_tag(lo, T_LIST);
+                self.guard(c, slow);
+                let n = self.int(ix, slow);
+                let (elo, ehi) = self.list_elem(hi, n, slow);
+                self.incref(elo, ehi);
+                self.set(dst, elo, ehi);
+                self.join(i, slow);
+            }
+            Op::Grid { f, dst, a, b, c, d } => self.grid(i, f, dst, a, b, c, d),
+            Op::SetIndex { root, i: ix, v } => {
+                let slow = self.b.create_block();
+                let (lo, hi) = self.rd(root);
+                let c = self.is_tag(lo, T_LIST);
+                self.guard(c, slow);
+                let n = self.int(ix, slow);
+                let (addr, _) = self.list_slot(hi, n, slow);
+                let uniq = self.unique(hi);
+                self.guard(uniq, slow);
+                let (vlo, vhi) = self.get(v);
+                let olo = self.load(addr, 0);
+                let ohi = self.load(addr, 8);
+                self.store(vlo, addr, 0);
+                self.store(vhi, addr, 8);
+                self.release_bits(olo, ohi);
+                self.join(i, slow);
+            }
+            Op::CallDef { dst, proto, start } => self.call_def(i, dst, proto, start),
+            Op::CallB { dst, b, n, a } => {
+                // The arguments go to the scratch values past the registers.
+                let base = self.p.nregs as i32 * 16;
+                for (j, &x) in a[..n as usize].iter().enumerate() {
+                    let (lo, hi) = self.get(x);
+                    self.b.ins().store(self.m_slot, lo, self.sp, base + j as i32 * 16);
+                    self.b.ins().store(self.m_slot, hi, self.sp, base + j as i32 * 16 + 8);
+                }
+                let f = self.ic(h_callb as *const () as i64);
+                let bi = self.ic(b as i64);
+                let ni = self.ic(n as i64);
+                let at = self.b.ins().iadd_imm_s(self.sp, base as i64);
+                let call = self.b.ins().call_indirect(self.sigs.callb, f, &[self.vm, bi, ni, at]);
+                let (rlo, rhi) = {
+                    let rs = self.b.inst_results(call);
+                    (rs[0], rs[1])
+                };
+                self.check_err(i, rlo);
+                self.set(dst, rlo, rhi);
+            }
+            Op::Cap { dst, i: c } => {
+                let vec = self.b.ins().iadd_imm_s(self.caps, 8);
+                let data = self.load(vec, self.lay.vec_ptr);
+                let lo = self.load(data, c as i32 * 16);
+                let hi = self.load(data, c as i32 * 16 + 8);
+                self.incref(lo, hi);
+                self.set(dst, lo, hi);
+            }
+            Op::Append { list, x } => {
+                let slow = self.b.create_block();
+                let (lo, hi) = self.rd(list);
+                let c = self.is_tag(lo, T_LIST);
+                self.guard(c, slow);
+                let uniq = self.unique(hi);
+                self.guard(uniq, slow);
+                let vec = self.b.ins().iadd_imm_s(hi, self.lay.list_val as i64);
+                let len = self.load(vec, self.lay.vec_len);
+                let cap = self.load(vec, self.lay.vec_cap);
+                let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+                self.guard(room, slow);
+                let (xlo, xhi) = self.get(x);
+                let data = self.load(vec, self.lay.vec_ptr);
+                let off = self.b.ins().ishl_imm_s(len, 4);
+                let addr = self.b.ins().iadd(data, off);
+                self.store(xlo, addr, 0);
+                self.store(xhi, addr, 8);
+                let len1 = self.b.ins().iadd_imm_s(len, 1);
+                self.store(len1, vec, self.lay.vec_len);
+                self.join(i, slow);
+            }
+            Op::Ret { r } => {
+                let (lo, hi) = self.rd(r);
+                self.def_unit(r);
+                for q in 0..self.p.nregs as usize {
+                    if q != (r & !TAKE) as usize && self.k[q] == K::Any {
+                        self.rel[q] = true;
+                    }
+                }
+                self.b.ins().jump(self.ret, &[BlockArg::Value(lo), BlockArg::Value(hi)]);
+                return true;
+            }
+            Op::Require { .. } | Op::Ensure { .. } if self.release => {}
+            Op::Fail { .. } => {
+                self.step(i);
+                self.jump(self.fail);
+                return true;
+            }
+            Op::ForRange { c, end, t } => {
+                let slow = self.b.create_block();
+                let x = self.int(c, slow);
+                let y = self.int(end, slow);
+                let lt = self.b.ins().icmp(IntCC::SignedLessThan, x, y);
+                self.branch_unless(i, lt, t, slow);
+                return true;
+            }
+            Op::RangeNext { c, end, top, exit } => {
+                let slow = self.b.create_block();
+                let x = self.int(c, slow);
+                let y = self.int(end, slow);
+                let x1 = self.b.ins().iadd_imm_s(x, 1);
+                self.set_int(c, x1);
+                let lt = self.b.ins().icmp(IntCC::SignedLessThan, x1, y);
+                let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
+                self.brif(lt, bt, be);
+                self.slow_branch(i, slow, bt, be);
+                return true;
+            }
+            Op::ListStep { src, idx, x, top, exit } => {
+                let slow = self.b.create_block();
+                let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
+                let (lo, hi) = self.rd(src);
+                let c = self.is_tag(lo, T_LIST);
+                self.guard(c, slow);
+                let n = self.int(idx, slow);
+                let (addr, inb) = self.list_slot_or(hi, n);
+                self.guard(inb, be);
+                let elo = self.load(addr, 0);
+                let ehi = self.load(addr, 8);
+                self.incref(elo, ehi);
+                self.set(x, elo, ehi);
+                let n1 = self.b.ins().iadd_imm_s(n, 1);
+                self.set_int(idx, n1);
+                self.jump(bt);
+                self.slow_branch(i, slow, bt, be);
+                return true;
+            }
+            Op::ListPairStep { src, idx, a, top, exit } => {
+                let slow = self.b.create_block();
+                let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
+                let (lo, hi) = self.rd(src);
+                let c = self.is_tag(lo, T_LIST);
+                self.guard(c, slow);
+                let n = self.int(idx, slow);
+                let (addr, inb) = self.list_slot_or(hi, n);
+                self.guard(inb, be);
+                let elo = self.load(addr, 0);
+                let ehi = self.load(addr, 8);
+                let c = self.is_tag(elo, T_REC2);
+                self.guard(c, slow);
+                let cl = self.b.ins().ushr_imm_s(elo, 32);
+                for f in 0..2 {
+                    let (flo, fhi) = self.rec2_field(cl, ehi, f);
+                    self.set(a + f as u32, flo, fhi);
+                }
+                let n1 = self.b.ins().iadd_imm_s(n, 1);
+                self.set_int(idx, n1);
+                self.jump(bt);
+                self.slow_branch(i, slow, bt, be);
+                return true;
+            }
+            Op::IterStep { top, exit, .. } | Op::CharsStep { top, exit, .. } => {
+                let st = self.step(i);
+                let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
+                self.brif(st, bt, be);
+                return true;
+            }
+            Op::JmpCmp { t, .. } | Op::TextPat { t, .. } | Op::Try { t, .. } => {
+                let st = self.step(i);
+                let (bt, bn) = (self.blk(t as usize), self.next(i));
+                self.brif(st, bt, bn);
+                return true;
+            }
+            _ => {
+                self.step(i);
+            }
+        }
+        false
+    }
+
+    /// Whether the Rc at p is neither shared nor weakly referenced, so Rc::make_mut changes it in place.
+    fn unique(&mut self, p: V) -> V {
+        let strong = self.load(p, 0);
+        let weak = self.load(p, 8);
+        let both = self.b.ins().band(strong, weak);
+        let either = self.b.ins().bor(strong, weak);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, both, 1);
+        let one2 = self.b.ins().icmp_imm_s(IntCC::Equal, either, 1);
+        self.b.ins().band(one, one2)
+    }
+
+    /// Goes to the error exit for instruction i when a helper's first result word says it failed.
+    fn check_err(&mut self, i: usize, lo: V) {
+        let t = self.tag(lo);
+        let bad = self.b.ins().icmp_imm_s(IntCC::Equal, t, ERR as i64);
+        let fail = self.b.create_block();
+        let ok = self.b.create_block();
+        self.brif(bad, fail, ok);
+        self.goto(fail);
+        self.goto_err(i);
+        self.goto(ok);
+    }
+
+    /// Falls through when c holds, else jumps to t; the slow path asks the VM.
+    fn branch_unless(&mut self, i: usize, c: V, t: u32, slow: Block) {
+        let (bt, bn) = (self.blk(t as usize), self.next(i));
+        self.brif(c, bn, bt);
+        self.slow_branch(i, slow, bt, bn);
+    }
+
+    fn arith_ov(&mut self, op: &Op, dst: Reg, x: V, y: V, slow: Block) {
+        let (r, of) = match op {
+            Op::AddI { .. } | Op::AddIK { .. } => self.b.ins().sadd_overflow(x, y),
+            Op::SubI { .. } | Op::SubIK { .. } => self.b.ins().ssub_overflow(x, y),
+            _ => self.b.ins().smul_overflow(x, y),
+        };
+        let ok = self.b.create_block();
+        self.b.ins().brif(of, slow, &[], ok, &[]);
+        self.goto(ok);
+        self.set_int(dst, r);
+    }
+
+    /// Floor division or remainder for x >= 0 and y >= 1 (where it is the machine's); other operands
+    /// go to slow.
+    fn divmod(&mut self, rem: bool, dst: Reg, x: V, y: V, slow: Block) {
+        let xn = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, x, 0);
+        let yp = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y, 0);
+        let ok = self.b.ins().band(xn, yp);
+        self.guard(ok, slow);
+        let r = if rem {
+            // Both below 2^32: a 32-bit divide is quicker (as the VM's mod_int).
+            let y1 = self.b.ins().iadd_imm_s(y, -1);
+            let o = self.b.ins().bor(x, y1);
+            let small = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, o, 1 << 32);
+            let s32 = self.b.create_block();
+            let s64 = self.b.create_block();
+            let done = self.b.create_block();
+            self.b.append_block_param(done, I64);
+            self.brif(small, s32, s64);
+            self.goto(s32);
+            let x32 = self.b.ins().ireduce(I32, x);
+            let y32 = self.b.ins().ireduce(I32, y);
+            let r32 = self.b.ins().urem(x32, y32);
+            let r = self.b.ins().uextend(I64, r32);
+            self.b.ins().jump(done, &[BlockArg::Value(r)]);
+            self.goto(s64);
+            let r = self.b.ins().urem(x, y);
+            self.b.ins().jump(done, &[BlockArg::Value(r)]);
+            self.goto(done);
+            self.b.block_params(done)[0]
+        } else {
+            self.b.ins().udiv(x, y)
+        };
+        self.set_int(dst, r);
+    }
+
+    /// Whether the Texts in a and b are equal, as an i8, for two short Texts or two words equal;
+    /// anything else goes to slow.
+    fn text_eq(&mut self, a: Reg, b: Reg, slow: Block) -> V {
+        let (alo, ahi) = self.rd(a);
+        let (blo, bhi) = self.rd(b);
+        let same_lo = self.b.ins().icmp(IntCC::Equal, alo, blo);
+        let same_hi = self.b.ins().icmp(IntCC::Equal, ahi, bhi);
+        let same = self.b.ins().band(same_lo, same_hi);
+        let at = self.tag(alo);
+        let bt = self.tag(blo);
+        let ta = self.b.ins().icmp_imm_s(IntCC::Equal, at, T_STEXT);
+        let tb = self.b.ins().icmp_imm_s(IntCC::Equal, bt, T_STEXT);
+        let both = self.b.ins().band(ta, tb);
+        // Equal words are equal texts; two short Texts are equal exactly when their words are.
+        let known = self.b.ins().bor(both, same);
+        self.guard(known, slow);
+        same
+    }
+
+    /// The constructor id of the value (lo, hi), or -1 (`Value::tag`).
+    fn tag_of(&mut self, lo: V, hi: V) -> V {
+        let t = self.tag(lo);
+        let w = self.b.ins().ushr_imm_s(lo, 32);
+        let is_data = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_DATA);
+        let dummy = self.ic(&DUMMY as *const u32 as i64);
+        let daddr = self.b.ins().iadd_imm_s(hi, self.lay.data_val as i64);
+        let addr = self.b.ins().select(is_data, daddr, dummy);
+        let dctor = self.b.ins().uload32(self.m_heap, addr, 0);
+        let none = self.ic(-1);
+        let mut r = self.b.ins().select(is_data, dctor, none);
+        let s7 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_SOMEI);
+        let s8 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_SOMES);
+        let s = self.b.ins().bor(s7, s8);
+        let some = self.ic(SOME_ID as i64);
+        r = self.b.ins().select(s, some, r);
+        let r9 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC2);
+        let wc = self.b.ins().band_imm_s(w, REC_CTOR as i64);
+        r = self.b.ins().select(r9, wc, r);
+        let t5 = self.b.ins().icmp_imm_s(IntCC::Equal, t, 5);
+        let t10 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC1);
+        let tw = self.b.ins().bor(t5, t10);
+        self.b.ins().select(tw, w, r)
+    }
+
+    /// Field f (0 or 1) of a Rec2 whose constructor word is cl and fields word fw.
+    fn rec2_field(&mut self, cl: V, fw: V, f: usize) -> (V, V) {
+        let x = if f == 0 {
+            let x = self.b.ins().ireduce(I32, fw);
+            self.b.ins().sextend(I64, x)
+        } else {
+            self.b.ins().sshr_imm_s(fw, 32)
+        };
+        let flag = self.b.ins().band_imm_s(cl, (REC_CHAR0 >> f) as i64);
+        let is_char = self.b.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
+        // A one-character Text: tag, length 1, then the byte.
+        let byte = self.b.ins().band_imm_s(x, 0xFF);
+        let byte = self.b.ins().ishl_imm_s(byte, 16);
+        let clo = self.b.ins().bor_imm_s(byte, T_STEXT | 1 << 8);
+        let tint = self.ic(T_INT);
+        let z = self.ic(0);
+        let lo = self.b.ins().select(is_char, clo, tint);
+        let hi = self.b.ins().select(is_char, z, x);
+        (lo, hi)
+    }
+
+    /// The address of element n of the List whose Rc pointer is p, and whether n is inside it.
+    fn list_slot_or(&mut self, p: V, n: V) -> (V, V) {
+        let vec = self.b.ins().iadd_imm_s(p, self.lay.list_val as i64);
+        self.vec_slot(vec, n)
+    }
+
+    fn vec_slot(&mut self, vec: V, n: V) -> (V, V) {
+        let len = self.load(vec, self.lay.vec_len);
+        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, n, len);
+        let data = self.load(vec, self.lay.vec_ptr);
+        let off = self.b.ins().ishl_imm_s(n, 4);
+        let addr = self.b.ins().iadd(data, off);
+        (addr, inb)
+    }
+
+    fn list_slot(&mut self, p: V, n: V, slow: Block) -> (V, V) {
+        let (addr, inb) = self.list_slot_or(p, n);
+        self.guard(inb, slow);
+        (addr, inb)
+    }
+
+    /// Element n of the List whose Rc pointer is p (not yet cloned); outside it goes to slow.
+    fn list_elem(&mut self, p: V, n: V, slow: Block) -> (V, V) {
+        let (addr, _) = self.list_slot(p, n, slow);
+        (self.load(addr, 0), self.load(addr, 8))
+    }
+
+    /// `Some(x)` (Op::Some), or with take, `Data` of Some, which always moves x.
+    fn some(&mut self, i: usize, dst: Reg, x: Reg, take: bool) {
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        let (lo, hi) = self.rd(x);
+        let t = self.tag(lo);
+        let st = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_STEXT);
+        let stext = self.b.create_block();
+        let other = self.b.create_block();
+        self.brif(st, stext, other);
+        self.goto(stext);
+        let mlo = self.b.ins().band_imm_s(lo, !0xFF);
+        let slo = self.b.ins().bor_imm_s(mlo, T_SOMES);
+        if take {
+            self.def_unit(x);
+        }
+        self.set(dst, slo, hi);
+        self.jump(done);
+        self.goto(other);
+        let it = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_INT);
+        self.guard(it, slow);
+        if take || x & TAKE != 0 {
+            self.def_unit(x);
+        }
+        let tl = self.ic(T_SOMEI);
+        self.set(dst, tl, hi);
+        self.jump(done);
+        self.goto(slow);
+        self.step(i);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// `Data` of at most two fields: packed when the fields allow (as Value::rec1 and rec2 do).
+    fn data(&mut self, i: usize, dst: Reg, ctor: u32, start: Reg, n: u32) {
+        if n == 0 {
+            let w = bits_ref(&Value::Tag(ctor));
+            let lo = self.ic(w.lo as i64);
+            let z = self.ic(0);
+            self.set(dst, lo, z);
+            return;
+        }
+        if n == 1 && ctor == SOME_ID {
+            self.some(i, dst, start, true);
+            return;
+        }
+        let slow = self.b.create_block();
+        let x = self.int(start, slow);
+        let lo = self.ic(if n == 1 { T_REC1 } else { T_REC2 } | (ctor as i64) << 32);
+        let hi = if n == 1 {
+            x
+        } else {
+            let y = self.int(start + 1, slow);
+            for v in [x, y] {
+                let r = self.b.ins().ireduce(I32, v);
+                let s = self.b.ins().sextend(I64, r);
+                let fits = self.b.ins().icmp(IntCC::Equal, s, v);
+                self.guard(fits, slow);
+            }
+            let xl = self.b.ins().band_imm_s(x, 0xFFFF_FFFF);
+            let yh = self.b.ins().ishl_imm_s(y, 32);
+            self.b.ins().bor(xl, yh)
+        };
+        for r in start..start + n {
+            self.def_unit(r);
+        }
+        self.set(dst, lo, hi);
+        self.join(i, slow);
+    }
+
+    fn field_at(&mut self, i: usize, dst: Reg, x: Reg, f: i64) {
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        let (lo, hi) = self.rd(x);
+        let t = self.tag(lo);
+        let is_rec2 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC2);
+        let rec2 = self.b.create_block();
+        let other = self.b.create_block();
+        self.brif(is_rec2, rec2, other);
+        self.goto(rec2);
+        let cl = self.b.ins().ushr_imm_s(lo, 32);
+        let (flo, fhi) = self.rec2_field(cl, hi, f as usize);
+        self.set(dst, flo, fhi);
+        self.jump(done);
+        self.goto(other);
+        // SomeI and Rec1 hold an Int; SomeS a short Text.
+        let s7 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_SOMEI);
+        let s10 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC1);
+        let int = self.b.ins().bor(s7, s10);
+        let int_b = self.b.create_block();
+        let other2 = self.b.create_block();
+        self.brif(int, int_b, other2);
+        self.goto(int_b);
+        self.set_int(dst, hi);
+        self.jump(done);
+        self.goto(other2);
+        let s8 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_SOMES);
+        self.guard(s8, slow);
+        let mlo = self.b.ins().band_imm_s(lo, !0xFF);
+        let slo = self.b.ins().bor_imm_s(mlo, T_STEXT);
+        self.set(dst, slo, hi);
+        self.jump(done);
+        self.goto(slow);
+        self.step(i);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// Row and column of a Pos in register b, or of the Ints in b and c; anything else goes to slow.
+    fn pos_of(&mut self, b: Reg, c: Reg, slow: Block) -> (V, V) {
+        if c != NO_REG {
+            let r = self.int(b, slow);
+            let c = self.int(c, slow);
+            return (r, c);
+        }
+        let (lo, hi) = self.rd(b);
+        let m = self.b.ins().band_imm_s(lo, REC_MASK);
+        let ok = self.b.ins().icmp_imm_s(IntCC::Equal, m, POS_LO);
+        self.guard(ok, slow);
+        let r = self.b.ins().ireduce(I32, hi);
+        let r = self.b.ins().sextend(I64, r);
+        let c = self.b.ins().sshr_imm_s(hi, 32);
+        (r, c)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn grid(&mut self, i: usize, f: GridFn, dst: Reg, a: Reg, b: Reg, c: Reg, d: Reg) {
+        let slow = self.b.create_block();
+        if matches!(f, GridFn::Add | GridFn::Sub) {
+            let (ar, ac) = self.pos_of(a, NO_REG, slow);
+            let (br, bc) = self.pos_of(b, NO_REG, slow);
+            let (r, c) = if f == GridFn::Add {
+                (self.b.ins().iadd(ar, br), self.b.ins().iadd(ac, bc))
+            } else {
+                (self.b.ins().isub(ar, br), self.b.ins().isub(ac, bc))
+            };
+            for v in [r, c] {
+                let n = self.b.ins().ireduce(I32, v);
+                let s = self.b.ins().sextend(I64, n);
+                let fits = self.b.ins().icmp(IntCC::Equal, s, v);
+                self.guard(fits, slow);
+            }
+            let rl = self.b.ins().band_imm_s(r, 0xFFFF_FFFF);
+            let ch = self.b.ins().ishl_imm_s(c, 32);
+            let hi = self.b.ins().bor(rl, ch);
+            let lo = self.ic(POS_LO);
+            self.set(dst, lo, hi);
+            self.join(i, slow);
+            return;
+        }
+        let (glo, ghi) = self.rd(a);
+        let ok = self.is_tag(glo, T_GRID);
+        self.guard(ok, slow);
+        let (row, col) = self.pos_of(b, c, slow);
+        let g = self.b.ins().iadd_imm_s(ghi, self.lay.grid_val as i64);
+        let rows = self.load(g, 0);
+        let cols = self.load(g, 8);
+        let r_in = self.b.ins().icmp(IntCC::UnsignedLessThan, row, rows);
+        let c_in = self.b.ins().icmp(IntCC::UnsignedLessThan, col, cols);
+        let inb = self.b.ins().band(r_in, c_in);
+        if f == GridFn::Has {
+            self.set_bool(dst, inb);
+            self.join(i, slow);
+            return;
+        }
+        let inside = self.b.create_block();
+        let outside = if f == GridFn::At { slow } else { self.b.create_block() };
+        let done = self.b.create_block();
+        self.brif(inb, inside, outside);
+        self.goto(inside);
+        let rc = self.b.ins().imul(row, cols);
+        let idx = self.b.ins().iadd(rc, col);
+        let cells = self.b.ins().iadd_imm_s(g, 16);
+        let data = self.load(cells, self.lay.vec_ptr);
+        let off = self.b.ins().ishl_imm_s(idx, 4);
+        let addr = self.b.ins().iadd(data, off);
+        let elo = self.load(addr, 0);
+        let ehi = self.load(addr, 8);
+        self.incref(elo, ehi);
+        self.set(dst, elo, ehi);
+        self.jump(done);
+        if f == GridFn::GetOr {
+            self.goto(outside);
+            let (dlo, dhi) = self.rd(d);
+            if self.kind(d) == K::Any {
+                self.incref(dlo, dhi);
+            }
+            self.set(dst, dlo, dhi);
+            self.jump(done);
+        }
+        self.goto(slow);
+        self.step(i);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// A call of a def: straight into its native code when it has some, else through the VM.
+    fn call_def(&mut self, i: usize, dst: Reg, proto: u32, start: Reg) {
+        let np = self.prog.protos[proto as usize].nparams;
+        let args: Vec<Reg> = (start..start + np).collect();
+        self.spill(&args);
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        let faddr = self.ic(self.table + proto as i64 * 8);
+        let f = self.b.ins().load(I64, self.m_vm, faddr, 0);
+        let has = self.b.ins().icmp_imm_s(IntCC::NotEqual, f, 0);
+        let sp = self.b.ins().get_stack_pointer(I64);
+        let lim = self.b.ins().load(I64, self.m_vm, self.vm, OFF_STACK_LIMIT as i32);
+        let deep_ok = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, sp, lim);
+        let nd = self.b.ins().load(I64, self.m_vm, self.vm, OFF_NDEPTH as i32);
+        let nm = self.b.ins().load(I64, self.m_vm, self.vm, OFF_NMAX as i32);
+        let room = self.b.ins().icmp(IntCC::SignedLessThan, nd, nm);
+        let ok = self.b.ins().band(has, deep_ok);
+        let ok = self.b.ins().band(ok, room);
+        self.guard(ok, slow);
+        let nd1 = self.b.ins().iadd_imm_s(nd, 1);
+        self.b.ins().store(self.m_vm, nd1, self.vm, OFF_NDEPTH as i32);
+        let a = self.slot_addr(start);
+        let z = self.ic(0);
+        let call = self.b.ins().call_indirect(self.sigs.native, f, &[self.vm, a, z, z]);
+        let (rlo, rhi) = {
+            let rs = self.b.inst_results(call);
+            (rs[0], rs[1])
+        };
+        self.b.ins().store(self.m_vm, nd, self.vm, OFF_NDEPTH as i32);
+        let t = self.tag(rlo);
+        let bad = self.b.ins().icmp_imm_s(IntCC::Equal, t, ERR as i64);
+        let fail = self.b.create_block();
+        let ok = self.b.create_block();
+        self.brif(bad, fail, ok);
+        self.goto(fail);
+        self.goto_err(i);
+        self.goto(ok);
+        for &r in &args {
+            self.def_unit(r);
+        }
+        self.set(dst, rlo, rhi);
+        self.jump(done);
+        self.goto(slow);
+        self.step(i);
+        self.jump(done);
+        self.goto(done);
+    }
+}
+
+static DUMMY: u32 = 0;
+
+const OFF_STACK_LIMIT: usize = std::mem::offset_of!(Vm<'static>, stack_limit);
+const OFF_NDEPTH: usize = std::mem::offset_of!(Vm<'static>, ndepth);
+const OFF_NMAX: usize = std::mem::offset_of!(Vm<'static>, nmax);
+
+fn int_cc(op: BinOp) -> IntCC {
+    match op {
+        BinOp::Lt => IntCC::SignedLessThan,
+        BinOp::Le => IntCC::SignedLessThanOrEqual,
+        BinOp::Gt => IntCC::SignedGreaterThan,
+        BinOp::Ge => IntCC::SignedGreaterThanOrEqual,
+        BinOp::Eq => IntCC::Equal,
+        _ => IntCC::NotEqual,
+    }
+}
+
+/// The VM's Float comparisons: ordering through compare, where NaN is neither below nor above
+/// anything (so `<=` and `>=` hold for it), and equality through ==.
+fn float_cc(op: BinOp) -> FloatCC {
+    match op {
+        BinOp::Lt => FloatCC::LessThan,
+        BinOp::Le => FloatCC::UnorderedOrLessThanOrEqual,
+        BinOp::Gt => FloatCC::GreaterThan,
+        BinOp::Ge => FloatCC::UnorderedOrGreaterThanOrEqual,
+        BinOp::Eq => FloatCC::Equal,
+        _ => FloatCC::NotEqual,
+    }
+}

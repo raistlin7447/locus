@@ -25,6 +25,14 @@ add profiling flags; the Go one has `--cpuprofile FILE` and `--memprofile FILE` 
 their totals on stderr) for `run` and `test`; both have `--repeat N`, which makes `run` call each part N
 times and report the median time.
 
+An implementation with a native tier (Rust) compiles hot functions to machine code in `run --release`
+by default; `--no-native` keeps `run` in its bytecode VM. Results, output, error codes, messages and
+stack traces are the same either way. Environment variables for testing it, which other
+implementations ignore: `LOCUS_NATIVE=off` is `--no-native`; `LOCUS_NATIVE=all` compiles every
+function at its first call, in `run` and `test`, with or without `--release`, so the conformance suite
+runs through the native tier; `LOCUS_NATIVE_STATS=1` prints to stderr which functions were compiled
+and which instructions ran most often through the VM from native code.
+
 ## Exit codes
 
 `0` success; `1` a compile error, runtime error, or failing test; `2` bad usage.

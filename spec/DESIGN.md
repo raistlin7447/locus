@@ -522,7 +522,7 @@ standard library and the query tools, behind the same CLI. It passes the conform
 AoC day, and a differential run (every conformance and AoC program's `test --json` output, and
 22,240 `query`/`view`/`rename` commands over every identifier) found no difference from Go in codes,
 spans, fixes, messages or stack traces. Go stays the main implementation while the language changes
-quickly; Rust is where the native tier will go (below). No dependencies: the standard library only.
+quickly; Rust has the native tier (below). Its only dependencies are the Cranelift crates of that tier.
 
 | Go (`internal/lang`) | Rust (`src/`) |
 | --- | --- |
@@ -585,18 +585,52 @@ quickly; Rust is where the native tier will go (below). No dependencies: the sta
   one codegen unit was no faster on any AoC day, and `scripts\build.ps1 -Impl rust` (fmt check, build,
   clippy with warnings as errors, tests) takes 10 s after an edit against Go's 6 to 9 s.
 
-### Where the Cranelift tier plugs in
+### Native tier
 
-The register bytecode is the IR the native tier translates, one `Proto` at a time: each register
-becomes a Cranelift variable holding the 16-byte `Value` (or, where the checker proved Int, Float or
-Bool, an unboxed machine value), typed instructions become machine operations with their overflow
-branches (`AddI`, `JmpCmpIK`, `RangeNext`), and everything else becomes a call into the same runtime
-functions the VM uses (`builtins::BUILTINS`, `set_index`, `navigate`, `equal`, `compare`). Frames keep the
-VM's layout, so compiled code and the VM can call each other: a compiled def entered from the VM sees
-its arguments at the base of its registers, and a runtime error unwinds through the same frame stack
-for its trace. The plan: `locus run` compiles defs (or only hot ones) and keeps `check` and `test` on the
-instant-start VM; `TAKE` operands tell the code generator where a value moves rather than copies, so it
-can skip reference-count traffic; and the inlined loops of `inline_ho` are already plain register code.
+`locus run --release` in the Rust implementation compiles hot functions to machine code with Cranelift
+(`impl/rust/src/native.rs`); `check`, `test` and `--no-native` stay in the VM. The decisions:
+
+- **The register bytecode is the input, one proto at a time.** No second front end: each instruction
+  becomes a few lines of Cranelift IR, so native code has the VM's semantics by construction.
+- **Common cases inline, everything else through the VM's own handler.** An instruction whose operands
+  are the usual kinds (Ints, Bools, Floats, short Texts, packed records, Lists, Grids, `Pos`) runs
+  inline: arithmetic with its overflow branch, comparisons and branches, List and Grid reads with their
+  bounds checks, `Pos` `+`/`-`, field reads of packed records, `Some`, small constructors, unique-List
+  writes and appends, loop steps, captured values, builtin calls (through a thin call, not the VM).
+  Anything else, and every failure (overflow, a bound, a wrong kind), takes a slow path that runs the VM's
+  handler for that one instruction (`Vm::step`) on the frame's spill area. So every function compiles,
+  and errors are the VM's: same codes, messages and traces (each native frame adds its line on the way
+  out). A differential run over every conformance and AoC program (`test --json` with every function
+  native against the VM, and `run` of each day) finds no difference.
+- **Registers: memory, or machine registers where the kind is known.** A register that holds one kind
+  (Int, Bool or Float) wherever it is live and at every write lives in a Cranelift variable with no tag
+  (loop counters, indexes, totals). Every other register stays in the frame's spill area, where the
+  slow path's handler reads it in place: making them all variables cost twice the compile time (phis
+  and register pressure across every slow path) for no faster code. A forward analysis of register kinds
+  drops type checks and reference-count traffic it proves unneeded; Cranelift's alias analysis, told
+  that the spill area, objects and the VM's fields are disjoint, forwards stores to loads in straight
+  code.
+- **Native frames are real native frames.** A compiled function calls another through a table of code
+  addresses (filled as functions compile), and the VM through `Vm::step`. Recursion depth counts native
+  frames with the VM's (E-RT-DEPTH at the same call), and below a stack limit calls go through the VM, so
+  deep recursion behaves as before. Values keep the VM's ownership: a copy increments a reference count,
+  an overwrite releases the old value, and a return releases every register.
+- **Compile only what is hot, off the main thread.** Each proto has a budget of VM work (20,000 loop
+  back edges, a call counting 4); when it is spent, a background thread compiles it while the VM goes on,
+  and the VM switches at the next call or, for a running loop, at its next back edge (on-stack
+  replacement: the frame's registers move into the native code, which starts at that instruction). Short
+  runs compile nothing and pay nothing but the counters, so whole runs never get slower; compiling a
+  40-instruction function takes about 2 ms. `LOCUS_NATIVE=all` instead compiles every function at its
+  first call, on the main thread, to run the conformance suite natively.
+- **Dependencies:** `cranelift-codegen`, `-frontend` and `-native` 0.138.1, pinned, behind the default
+  `native` feature. Code goes into pages the tier allocates itself (`VirtualAlloc`/`mmap`) and calls
+  runtime functions through absolute addresses, so `cranelift-jit` and `-module` are not needed. The
+  in-crate tests build without the feature (the test harness unwinds, which would compile Cranelift
+  twice); the conformance runs test the tier instead.
+
+Results (AoC release, median of 15 interleaved whole runs, VM against native): day 3 40.4 to 20.2 ms
+(part 2 31.6 to 11.1), day 4 19.4 to 15.6 ms (part 2 10.1 to 5.9), day 5 13.6 to 12.8 ms (part 2 5.65
+to 4.78); days 1, 2 and 6 compile nothing and are level.
 
 ## Static type checker
 

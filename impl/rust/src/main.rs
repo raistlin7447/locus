@@ -13,6 +13,11 @@ mod compiler;
 mod diag;
 mod hints;
 mod lexer;
+#[cfg(all(feature = "native", target_arch = "x86_64"))]
+mod native;
+#[cfg(not(all(feature = "native", target_arch = "x86_64")))]
+#[path = "native_off.rs"]
+mod native;
 mod parser;
 mod sigs;
 #[cfg(test)]
@@ -61,6 +66,11 @@ flags (anywhere after the command):
   --part N    run only part N
   --dry-run   rename: print the edits as JSON and write nothing
   --repeat N  run: call each part N times and report the median time (for profiling and timing)
+  --no-native run: keep every function in the VM (native code is the default with --release)
+
+Environment: LOCUS_NATIVE=off keeps run in the VM; LOCUS_NATIVE=all compiles every function at its
+first call, in run and test, with or without --release (for testing the native tier);
+LOCUS_NATIVE_STATS=1 prints what was compiled to stderr.
 
 For run, the input defaults to <name>_input.txt next to the source file.";
 
@@ -71,6 +81,7 @@ pub struct Opts {
     pub part: u32,
     pub dry_run: bool,
     pub repeat: usize,
+    pub no_native: bool,
 }
 
 thread_local! {
@@ -135,6 +146,7 @@ fn parse_args(raw: &[String]) -> Result<(Opts, Vec<String>), String> {
             "--json" | "-json" => o.json = true,
             "--release" | "-release" => o.release = true,
             "--dry-run" | "-dry-run" => o.dry_run = true,
+            "--no-native" | "-no-native" => o.no_native = true,
             "--repeat" | "-repeat" => {
                 i += 1;
                 let n = raw.get(i).ok_or("--repeat needs a count")?;
@@ -322,11 +334,75 @@ fn flush_out(vm: &mut Vm) {
 
 fn run_file(file: &str, input: Option<&str>, o: &Opts) -> i32 {
     let Some(prog) = load(file, o) else { return 1 };
-    let mut vm = Vm::new(&prog);
+    // The program lives until the process ends: the native tier's compiling thread may still read it.
+    let prog: &'static Program = Box::leak(Box::new(prog));
+    let mut vm = Vm::new(prog);
     vm.release = o.release;
+    start_native(&mut vm, o, true);
+    let code = run_prog(&mut vm, prog, file, input, o);
+    native_stats(&vm);
+    code
+}
+
+/// The native tier's budget for this command (see Vm::use_native), or None to stay in the VM: on by
+/// default for `run --release`, off with --no-native or LOCUS_NATIVE=off, and for every function of run
+/// and test with LOCUS_NATIVE=all.
+fn native_budget(o: &Opts, run: bool) -> Option<i32> {
+    match std::env::var("LOCUS_NATIVE").as_deref() {
+        Ok("off") | Ok("0") => None,
+        Ok("all") => Some(0),
+        _ if run && o.release && !o.no_native => Some(NATIVE_BUDGET),
+        _ => None,
+    }
+}
+
+/// Loop iterations and calls (at 4 each) a function runs in the VM before it is compiled: enough that
+/// a short run compiles nothing, as compiling costs about as much as running this much bytecode.
+const NATIVE_BUDGET: i32 = 20000;
+
+fn start_native(vm: &mut Vm<'static>, o: &Opts, run: bool) {
+    if let Some(budget) = native_budget(o, run) {
+        if std::env::var_os("LOCUS_NATIVE_STATS").is_some() {
+            native::count_slow_paths();
+        }
+        // LOCUS_NATIVE=all compiles on this thread, so every function runs natively from its first call.
+        let j = native::Jit::new(vm.prog, vm.release, budget == 0);
+        vm.use_native(Box::new(j), budget);
+    }
+}
+
+fn native_stats(vm: &Vm) {
+    if std::env::var_os("LOCUS_NATIVE_STATS").is_none() {
+        return;
+    }
+    match &vm.jit {
+        None => eprintln!("native: off"),
+        Some(j) => {
+            let j = j.stats.lock().unwrap();
+            let mut m = format!(
+                "native: compiled {} of {} functions in {:.2} ms",
+                j.compiled.len(),
+                vm.prog.protos.len(),
+                j.secs * 1000.0
+            );
+            if !j.compiled.is_empty() {
+                m.push_str(&format!(": {}", j.compiled.join(", ")));
+            }
+            if !j.refused.is_empty() {
+                m.push_str(&format!("; not compiled: {}", j.refused.join(", ")));
+            }
+            eprintln!("{m}");
+            for s in native::slow_paths(vm.prog) {
+                eprintln!("  slow path: {s}");
+            }
+        }
+    }
+}
+
+fn run_prog(vm: &mut Vm, prog: &Program, file: &str, input: Option<&str>, o: &Opts) -> i32 {
     if prog.defs.contains_key("main") {
         let r = vm.call_name("main", vec![]);
-        flush_out(&mut vm);
+        flush_out(vm);
         if let Err(e) = r {
             let mut m = Json::obj();
             m.set("kind", "error");
@@ -381,7 +457,7 @@ fn run_file(file: &str, input: Option<&str>, o: &Opts) -> i32 {
                 break;
             }
         }
-        flush_out(&mut vm);
+        flush_out(vm);
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let ms = times[times.len() / 2];
         match res {
@@ -404,11 +480,11 @@ fn run_file(file: &str, input: Option<&str>, o: &Opts) -> i32 {
                     let mut m = Json::obj();
                     m.set("kind", "answer");
                     m.set("part", (i + 1) as i64);
-                    m.set("value", display(&prog, &v));
+                    m.set("value", display(prog, &v));
                     m.set("ms", ms);
                     emit(&m);
                 } else {
-                    print!("{name}: {}", display(&prog, &v));
+                    print!("{name}: {}", display(prog, &v));
                     let _ = std::io::stdout().flush();
                     eprint!("   ({ms:.3} ms)");
                     println!();
@@ -425,8 +501,10 @@ fn run_file(file: &str, input: Option<&str>, o: &Opts) -> i32 {
 
 fn test_file(file: &str, o: &Opts) -> i32 {
     let Some(prog) = load(file, o) else { return 1 };
-    let mut vm = Vm::new(&prog);
+    let prog: &'static Program = Box::leak(Box::new(prog));
+    let mut vm = Vm::new(prog);
     vm.release = o.release;
+    start_native(&mut vm, o, false);
     let mut failed = 0;
     for t in &prog.tests {
         let start = Instant::now();
@@ -487,6 +565,7 @@ fn test_file(file: &str, o: &Opts) -> i32 {
     } else {
         println!("{file}: {} passed, {failed} failed", n - failed);
     }
+    native_stats(&vm);
     if failed > 0 { 1 } else { 0 }
 }
 

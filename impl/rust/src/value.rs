@@ -264,6 +264,8 @@ impl Kind {
     }
 }
 
+/// repr(C): native code reads caps at a fixed offset (native.rs).
+#[repr(C)]
 pub struct Closure {
     pub proto: u32,
     pub caps: Vec<Value>,
@@ -271,6 +273,8 @@ pub struct Closure {
 
 /// A constructor value with fields. Up to two fields are stored in the object itself.
 #[derive(Clone)]
+/// repr(C): native code reads ctor first (native.rs).
+#[repr(C)]
 pub struct DataObj {
     pub ctor: u32,
     pub f: Fields,
@@ -985,7 +989,9 @@ impl SetObj {
 }
 
 /// A rectangle of cells kept row by row in one Vec: the cell at row r, column c is cells[r * cols + c].
+/// repr(C): native code reads rows, cols and cells at fixed offsets (native.rs).
 #[derive(Clone, Default)]
+#[repr(C)]
 pub struct GridObj {
     pub rows: usize,
     pub cols: usize,

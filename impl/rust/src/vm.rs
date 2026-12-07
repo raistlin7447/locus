@@ -9,6 +9,7 @@ use crate::ast::BinOp;
 use crate::builtins::{self, BFn};
 use crate::bytecode::*;
 use crate::compiler::{ERR_ID, NONE_ID, OK_ID, POS_ID, SOME_ID};
+use crate::native::Jit;
 use crate::value::*;
 
 /// An RT-1 failure: it aborts the program and cannot be caught.
@@ -36,6 +37,17 @@ impl std::fmt::Display for RtErr {
 }
 
 pub type R<T> = Result<T, Box<RtErr>>;
+
+/// What a loop's move into native code did (`Vm::osr`).
+enum Osr {
+    /// Nothing: the loop goes on in the VM.
+    No,
+    /// The frame `run` was asked to run returned this.
+    Done(Value),
+    /// The frame returned this for the register dst of the frame below.
+    Ret(usize, Value),
+    Err(Box<RtErr>),
+}
 
 pub fn rt(code: &str, msg: String) -> Box<RtErr> {
     Box::new(RtErr {
@@ -67,7 +79,25 @@ pub struct Vm<'p> {
     pub last_test_eq: String,
     /// What `print` wrote, for the CLI to flush.
     pub out: Vec<u8>,
+    /// The native tier (DESIGN.md "Native tier"), when this run uses it.
+    pub jit: Option<Box<Jit>>,
+    /// Per proto: how many more calls and loop iterations it may run in the VM before it is compiled.
+    hot: Vec<i32>,
+    /// Native frames running now, and how many they may reach before E-RT-DEPTH (see `call_native`).
+    pub ndepth: i64,
+    pub nmax: i64,
+    /// Below this stack address, calls go through the VM instead of native code (deep recursion).
+    pub stack_limit: usize,
+    /// A runtime error raised in native code, on its way out.
+    pub nerr: Option<Box<RtErr>>,
 }
+
+/// A call or loop iteration in the VM costs this much of a proto's budget (`Vm::hot`); compiling a
+/// function costs about as much time as the VM spends on this many loop iterations.
+const CALL_COST: i32 = 4;
+
+/// While a proto compiles on the compiling thread, the VM looks for its code after this much more.
+const RECHECK: i32 = 200;
 
 #[inline]
 fn add_int(x: i64, y: i64) -> R<i64> {
@@ -210,7 +240,100 @@ impl<'p> Vm<'p> {
             max_depth: 1_000_000,
             last_test_eq: String::new(),
             out: vec![],
+            jit: None,
+            hot: vec![],
+            ndepth: 0,
+            nmax: 0,
+            stack_limit: 0,
+            nerr: None,
         }
+    }
+
+    /// Turns the native tier on: a proto is compiled once its calls and loop iterations in the VM use up
+    /// `budget` (0: at its first call or iteration).
+    pub fn use_native(&mut self, jit: Box<Jit>, budget: i32) {
+        self.hot = vec![budget; self.prog.protos.len()];
+        let here = 0u8;
+        // main runs on a thread with a 1 GB stack: keep the last 64 MB for the VM and builtins.
+        self.stack_limit = (&here as *const u8 as usize).saturating_sub((1 << 30) - (64 << 20));
+        self.jit = Some(jit);
+    }
+
+    /// The native code of proto p, compiling it when its budget is spent; 0 when it has none.
+    #[inline]
+    fn native_for(&mut self, p: u32, cost: i32) -> usize {
+        let Some(jit) = &self.jit else { return 0 };
+        let f = jit.code(p);
+        if f != 0 {
+            return f;
+        }
+        let h = &mut self.hot[p as usize];
+        *h = h.saturating_sub(cost);
+        if *h >= 0 {
+            return 0;
+        }
+        self.tier_up(p)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tier_up(&mut self, p: u32) -> usize {
+        let jit = self.jit.as_mut().unwrap();
+        let f = jit.request(p);
+        // While it compiles, look again now and then; one that cannot be compiled stays in the VM.
+        self.hot[p as usize] = if jit.refused(p) { i32::MAX } else { RECHECK };
+        f
+    }
+
+    /// Whether native code may be entered here: enough native stack left.
+    #[inline]
+    fn stack_ok(&self) -> bool {
+        let here = 0u8;
+        &here as *const u8 as usize >= self.stack_limit
+    }
+
+    /// Runs native code f for a frame whose registers are in regs (moved out: the caller forgets
+    /// them), entering at instruction entry - 1 (0: a call, which reads only the parameters).
+    pub fn call_native(&mut self, f: usize, regs: *mut Value, caps: Option<&Rc<Closure>>, entry: i64) -> R<Value> {
+        let saved = self.nmax;
+        self.nmax = self.max_depth as i64 - self.frames.len() as i64;
+        self.ndepth += 1;
+        let c = caps.map_or(std::ptr::null(), Rc::as_ptr);
+        // SAFETY: f is code the Jit compiled with this signature, for a proto of self.prog.
+        let w = unsafe { crate::native::enter(f, self, regs, c, entry) };
+        self.ndepth -= 1;
+        self.nmax = saved;
+        match w {
+            Some(v) => Ok(v),
+            None => Err(self.nerr.take().expect("native code failed without an error")),
+        }
+    }
+
+    /// The E-RT-DEPTH check of push_frame, for a call into native code.
+    #[inline]
+    fn depth_ok(&self) -> R<()> {
+        if self.frames.len() + self.ndepth as usize >= self.max_depth {
+            return Err(rt(
+                "E-RT-DEPTH",
+                format!("recursion deeper than {} calls", self.max_depth),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Calls proto p's native code, if it has some, with the arguments in args.
+    fn call_native_args(&mut self, p: u32, caps: Option<&Rc<Closure>>, args: &mut Vec<Value>) -> Option<R<Value>> {
+        let f = self.native_for(p, CALL_COST);
+        if f == 0 || !self.stack_ok() {
+            return None;
+        }
+        if let Err(e) = self.depth_ok() {
+            return Some(Err(e));
+        }
+        let r = self.call_native(f, args.as_mut_ptr(), caps, 0);
+        // SAFETY: the native code moved the arguments out.
+        unsafe { args.set_len(0) };
+        Some(r)
     }
 
     pub fn show(&self, v: &Value) -> String {
@@ -287,6 +410,12 @@ impl<'p> Vm<'p> {
                 format!("{} takes {} arguments, got {}", proto.name, proto.nparams, args.len()),
             ));
         }
+        let mut args = args;
+        if self.jit.is_some()
+            && let Some(r) = self.call_native_args(p, caps.as_ref(), &mut args)
+        {
+            return r;
+        }
         let base = self.top();
         self.ensure_regs(base + proto.nregs as usize + 1);
         for (i, a) in args.into_iter().enumerate() {
@@ -301,6 +430,16 @@ impl<'p> Vm<'p> {
     pub fn call1(&mut self, f: &Value, x: Value) -> R<Value> {
         match f {
             Value::Func(c) if self.prog.protos[c.proto as usize].nparams == 1 => {
+                if self.jit.is_some() {
+                    let f = self.native_for(c.proto, CALL_COST);
+                    if f != 0 && self.stack_ok() {
+                        self.depth_ok()?;
+                        let mut a = [x];
+                        let r = self.call_native(f, a.as_mut_ptr(), Some(c), 0);
+                        std::mem::forget(a); // the native code moved the arguments out
+                        return r;
+                    }
+                }
                 let base = self.top();
                 let nregs = self.prog.protos[c.proto as usize].nregs as usize;
                 self.ensure_regs(base + nregs + 1);
@@ -316,6 +455,16 @@ impl<'p> Vm<'p> {
     pub fn call2(&mut self, f: &Value, x: Value, y: Value) -> R<Value> {
         match f {
             Value::Func(c) if self.prog.protos[c.proto as usize].nparams == 2 => {
+                if self.jit.is_some() {
+                    let f = self.native_for(c.proto, CALL_COST);
+                    if f != 0 && self.stack_ok() {
+                        self.depth_ok()?;
+                        let mut a = [x, y];
+                        let r = self.call_native(f, a.as_mut_ptr(), Some(c), 0);
+                        std::mem::forget(a); // the native code moved the arguments out
+                        return r;
+                    }
+                }
                 let base = self.top();
                 let nregs = self.prog.protos[c.proto as usize].nregs as usize;
                 self.ensure_regs(base + nregs + 2);
@@ -361,7 +510,7 @@ impl<'p> Vm<'p> {
     }
 
     fn push_frame(&mut self, p: u32, base: usize, dst: u32, caps: Option<Rc<Closure>>) -> R<()> {
-        if self.frames.len() >= self.max_depth {
+        if self.frames.len() + self.ndepth as usize >= self.max_depth {
             return Err(rt(
                 "E-RT-DEPTH",
                 format!("recursion deeper than {} calls", self.max_depth),
@@ -436,6 +585,16 @@ impl<'p> Vm<'p> {
     /// so the pointer is reloaded after every instruction that can do that. Codegen guarantees every
     /// register index is below the proto's `nregs`, which push_frame made room for.
     fn run(&mut self, stop: usize) -> R<Value> {
+        if self.jit.is_some() {
+            self.run_g::<true>(stop)
+        } else {
+            self.run_g::<false>(stop)
+        }
+    }
+
+    /// `run`, with the native tier's hooks when N: calls into compiled code, and budgets counted at
+    /// calls and loop back edges, where a loop that gets hot moves into native code mid-run (OSR).
+    fn run_g<const N: bool>(&mut self, stop: usize) -> R<Value> {
         let prog: &'p Program = self.prog;
         let mut fi = self.frames.len() - 1;
         let mut proto: &'p Proto = &prog.protos[self.frames[fi].proto as usize];
@@ -520,6 +679,29 @@ impl<'p> Vm<'p> {
         macro_rules! save_ip {
             () => {
                 self.frames[fi].ip = ip as u32;
+            };
+        }
+        // At a loop's back edge (the instruction at ip - 1): spends the proto's budget, and once it is
+        // spent and the proto compiles, runs the rest of this frame as native code.
+        macro_rules! back_edge {
+            () => {
+                if N {
+                    let p = self.frames[fi].proto;
+                    let h = unsafe { self.hot.get_unchecked_mut(p as usize) };
+                    *h -= 1;
+                    if *h < 0 {
+                        match self.osr(p, ip - 1, stop) {
+                            Osr::No => {}
+                            Osr::Done(v) => return Ok(v),
+                            Osr::Ret(dst, v) => {
+                                self.regs[dst] = v;
+                                switch_to_top!();
+                                continue;
+                            }
+                            Osr::Err(e) => return Err(e),
+                        }
+                    }
+                }
             };
         }
 
@@ -662,7 +844,12 @@ impl<'p> Vm<'p> {
                     r!(dst).set_bool(v);
                 }
 
-                Op::Jmp { t } => ip = t as usize,
+                Op::Jmp { t } => {
+                    if N && (t as usize) < ip {
+                        back_edge!();
+                    }
+                    ip = t as usize
+                }
                 Op::JmpF { c, t } => match *r!(c) {
                     Value::Bool(false) => ip = t as usize,
                     Value::Bool(true) => {}
@@ -864,6 +1051,18 @@ impl<'p> Vm<'p> {
 
                 Op::CallDef { dst, proto: p, start } => {
                     save_ip!();
+                    if N {
+                        let f = self.native_for(p, CALL_COST);
+                        if f != 0 && self.stack_ok() {
+                            tri!(self.depth_ok());
+                            let v =
+                                self.call_native_regs(f, base + start as usize, prog.protos[p as usize].nparams, None);
+                            reload!();
+                            let v = tri!(v);
+                            r!(dst).set(v);
+                            continue;
+                        }
+                    }
                     tri!(self.push_frame(p, base + start as usize, (base + dst as usize) as u32, None));
                     switch_to_top!();
                 }
@@ -876,6 +1075,17 @@ impl<'p> Vm<'p> {
                             if np != n {
                                 let name = prog.protos[c.proto as usize].name.clone();
                                 fail!("E-RT-ARITY", "{} takes {} arguments, got {}", name, np, n);
+                            }
+                            if N {
+                                let f = self.native_for(c.proto, CALL_COST);
+                                if f != 0 && self.stack_ok() {
+                                    tri!(self.depth_ok());
+                                    let v = self.call_native_regs(f, base + start as usize, n, Some(&c));
+                                    reload!();
+                                    let v = tri!(v);
+                                    r!(dst).set(v);
+                                    continue;
+                                }
                             }
                             let pushed =
                                 self.push_frame(c.proto, base + start as usize, (base + dst as usize) as u32, Some(c));
@@ -1004,11 +1214,13 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::RangeNext { c, end, top, exit } => {
+                    back_edge!();
                     let n = int!(c) + 1;
                     r!(c).set_int(n);
                     ip = if n < int!(end) { top } else { exit } as usize;
                 }
                 Op::ListStep { src, idx, x, top, exit } => {
+                    back_edge!();
                     let i = int!(idx);
                     if let Value::List(l) = &*r!(src) {
                         if let Some(v) = l.get(i as usize) {
@@ -1025,6 +1237,7 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::CharsStep { src, idx, x, top, exit } => {
+                    back_edge!();
                     let off = int!(idx) as usize;
                     let s = r!(src).str();
                     if off < s.len() {
@@ -1063,6 +1276,7 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::ListPairStep { src, idx, a, top, exit } => {
+                    back_edge!();
                     let i = int!(idx);
                     let Value::List(l) = &*r!(src) else {
                         let s = self.show(r!(src));
@@ -1100,6 +1314,7 @@ impl<'p> Vm<'p> {
                     top,
                     exit,
                 } => {
+                    back_edge!();
                     let i = int!(idx) as usize;
                     let two = b != NO_REG;
                     if i == 0 {
@@ -1167,6 +1382,568 @@ impl<'p> Vm<'p> {
                 }
             }
         }
+    }
+
+    /// Calls native code f with the n arguments in registers at..at+n, which it moves out.
+    fn call_native_regs(&mut self, f: usize, at: usize, n: u32, caps: Option<&Rc<Closure>>) -> R<Value> {
+        let mut args: Vec<Value> = self.regs[at..at + n as usize].iter_mut().map(std::mem::take).collect();
+        let r = self.call_native(f, args.as_mut_ptr(), caps, 0);
+        // SAFETY: the native code moved the arguments out.
+        unsafe { args.set_len(0) };
+        r
+    }
+
+    /// Moves the running frame (proto p, at the back edge k) into p's native code, compiling it first,
+    /// and runs it to its return.
+    #[cold]
+    #[inline(never)]
+    fn osr(&mut self, p: u32, k: usize, stop: usize) -> Osr {
+        let f = self.native_for(p, 0);
+        if f == 0 || !self.stack_ok() {
+            return Osr::No;
+        }
+        let fr = self.frames.pop().unwrap();
+        let nregs = self.prog.protos[p as usize].nregs as usize;
+        let b = fr.base as usize;
+        let mut regs: Vec<Value> = self.regs[b..b + nregs].iter_mut().map(std::mem::take).collect();
+        // The frame now counts as a native one: the depth stays the same.
+        let r = self.call_native(f, regs.as_mut_ptr(), fr.caps.as_ref(), k as i64 + 1);
+        // SAFETY: the native code moved every register out.
+        unsafe { regs.set_len(0) };
+        match r {
+            Ok(v) if self.frames.len() == stop => Osr::Done(v),
+            Ok(v) => Osr::Ret(fr.dst as usize, v),
+            Err(e) => Osr::Err(self.unwind(e, stop)),
+        }
+    }
+
+    /// Runs instruction ip of proto pid for native code, on registers at regs (the native frame's spill
+    /// area, holding every register the instruction names). Ok(true) when it jumps. The same semantics
+    /// as `run`'s handlers, which this follows case by case; an error carries no frame of pid's (the
+    /// native code adds it).
+    ///
+    /// # Safety
+    /// regs must hold the instruction's registers, and caps must be the running closure or null.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub unsafe fn step(&mut self, pid: u32, ip: usize, regs: *mut Value, caps: *const Closure) -> R<bool> {
+        let prog: &'p Program = self.prog;
+        let proto = &prog.protos[pid as usize];
+        // SAFETY (for every use below): the caller's contract.
+        macro_rules! r {
+            ($x:expr) => {
+                unsafe { &mut *regs.add(($x & !TAKE) as usize) }
+            };
+        }
+        macro_rules! get {
+            ($x:expr) => {{
+                let x = $x;
+                if x & TAKE != 0 {
+                    std::mem::take(r!(x))
+                } else {
+                    r!(x).clone()
+                }
+            }};
+        }
+        macro_rules! fail {
+            ($code:expr, $($arg:tt)*) => {
+                return Err(rt($code, format!($($arg)*)))
+            };
+        }
+        macro_rules! int {
+            ($x:expr) => {
+                match *r!($x) {
+                    Value::Int(n) => n,
+                    ref v => {
+                        let s = self.show(v);
+                        fail!("E-RT-TYPE", "expected an Int, got {}", s)
+                    }
+                }
+            };
+        }
+        macro_rules! float {
+            ($x:expr) => {
+                match *r!($x) {
+                    Value::Float(n) => n,
+                    ref v => {
+                        let s = self.show(v);
+                        fail!("E-RT-TYPE", "expected a Float, got {}", s)
+                    }
+                }
+            };
+        }
+        macro_rules! cond {
+            ($c:expr) => {
+                match *r!($c) {
+                    Value::Bool(b) => b,
+                    ref v => {
+                        let s = self.show(v);
+                        fail!("E-RT-TYPE", "condition must be a Bool, got {}", s)
+                    }
+                }
+            };
+        }
+        let take_n = |start: Reg, n: u32| -> Vec<Value> { (start..start + n).map(|i| std::mem::take(r!(i))).collect() };
+        match proto.code[ip] {
+            Op::Const { dst, k } => r!(dst).set(proto.consts[k as usize].clone()),
+            Op::IntK { dst, v } => r!(dst).set_int(v as i64),
+            Op::Unit { dst } => r!(dst).set(Value::Unit),
+            Op::Bool { dst, v } => r!(dst).set_bool(v),
+            Op::Move { dst, src } => {
+                let v = get!(src);
+                r!(dst).set(v);
+            }
+            Op::Clear { r } => r!(r).set(Value::Unit),
+            Op::Global { dst, g } => {
+                let v = self.global(g as usize)?;
+                r!(dst).set(v);
+            }
+            Op::Cap { dst, i } => {
+                // SAFETY: caps is the running closure (the caller's contract).
+                let v = unsafe { (&(*caps).caps)[i as usize].clone() };
+                r!(dst).set(v);
+            }
+            Op::Func { dst, proto: p } => r!(dst).set(Value::Func(Rc::new(Closure { proto: p, caps: vec![] }))),
+            Op::BuiltinV { dst, b } => r!(dst).set(Value::Builtin(b)),
+            Op::Closure {
+                dst,
+                proto: p,
+                start,
+                n,
+            } => {
+                let caps = take_n(start, n);
+                r!(dst).set(Value::Func(Rc::new(Closure { proto: p, caps })));
+            }
+            Op::Some { dst, x } => {
+                let src: *const Value = r!(x);
+                // SAFETY: src points at a register, which set_some_stext only reads.
+                if !r!(dst).set_some_stext(unsafe { &*src }) {
+                    let v = get!(x);
+                    r!(dst).set(Value::some(v));
+                }
+            }
+            Op::AddI { dst, a, b } => r!(dst).set_int(add_int(int!(a), int!(b))?),
+            Op::SubI { dst, a, b } => r!(dst).set_int(sub_int(int!(a), int!(b))?),
+            Op::MulI { dst, a, b } => r!(dst).set_int(mul_int(int!(a), int!(b))?),
+            Op::DivI { dst, a, b } => r!(dst).set_int(div_int(int!(a), int!(b))?),
+            Op::ModI { dst, a, b } => r!(dst).set_int(mod_int(int!(a), int!(b))?),
+            Op::AddIK { dst, a, k } => r!(dst).set_int(add_int(int!(a), k as i64)?),
+            Op::SubIK { dst, a, k } => r!(dst).set_int(sub_int(int!(a), k as i64)?),
+            Op::MulIK { dst, a, k } => r!(dst).set_int(mul_int(int!(a), k as i64)?),
+            Op::DivIK { dst, a, k } => r!(dst).set_int(div_int(int!(a), k as i64)?),
+            Op::ModIK { dst, a, k } => r!(dst).set_int(mod_int(int!(a), k as i64)?),
+            Op::ArithF { op, dst, a, b } => r!(dst).set_float(arith_f(op, float!(a), float!(b))),
+            Op::CmpI { op, dst, a, b } => r!(dst).set_bool(holds_i(op, int!(a), int!(b))),
+            Op::CmpF { op, dst, a, b } => r!(dst).set_bool(holds_f(op, float!(a), float!(b))),
+            Op::EqT { neg, dst, a, b } => {
+                let v = text_eq(r!(a), r!(b)) != neg;
+                r!(dst).set_bool(v);
+            }
+            Op::ConcatT { dst, a, b } => {
+                let v = concat_text(r!(a), r!(b));
+                r!(dst).set(v);
+            }
+            Op::Bin { op, dst, a, b } => {
+                let v = self.binop(op, r!(a), r!(b))?;
+                r!(dst).set(v);
+            }
+            Op::Neg { dst, a } => {
+                let v = match *r!(a) {
+                    Value::Int(n) => {
+                        if n == i64::MIN {
+                            fail!("E-RT-OVERFLOW", "integer overflow negating {}", n);
+                        }
+                        Value::Int(-n)
+                    }
+                    Value::Float(f) => Value::Float(-f),
+                    ref v => {
+                        let s = self.show(v);
+                        fail!("E-RT-TYPE", "cannot negate {}", s)
+                    }
+                };
+                r!(dst).set(v);
+            }
+            Op::Not { dst, a } => {
+                let v = match *r!(a) {
+                    Value::Bool(b) => !b,
+                    ref v => {
+                        let s = self.show(v);
+                        fail!("E-RT-TYPE", "`not` needs a Bool, got {}", s)
+                    }
+                };
+                r!(dst).set_bool(v);
+            }
+            Op::JmpF { c, .. } => return Ok(!cond!(c)),
+            Op::JmpT { c, .. } => return Ok(cond!(c)),
+            Op::JmpCmpI { op, a, b, .. } => return Ok(!holds_i(op, int!(a), int!(b))),
+            Op::JmpCmpIK { op, a, k, .. } => {
+                let hold = match *r!(a) {
+                    Value::Int(n) => holds_i(op, n, k as i64),
+                    ref v => self.holds(op, v, &Value::Int(k as i64))?,
+                };
+                return Ok(!hold);
+            }
+            Op::JmpCmpF { op, a, b, .. } => return Ok(!holds_f(op, float!(a), float!(b))),
+            Op::JmpEqT { neg, a, b, .. } => return Ok(text_eq(r!(a), r!(b)) == neg),
+            Op::JmpCmp { op, a, b, .. } => return Ok(!self.holds(op, r!(a), r!(b))?),
+            Op::JmpNotTag { r, tag, .. } => return Ok(r!(r).tag() != Some(tag)),
+            Op::CheckTag { r, tag, fail } => {
+                if r!(r).tag() != Some(tag) {
+                    let (m, c) = &proto.fails[fail as usize];
+                    fail!(c, "{}", m);
+                }
+            }
+            Op::TestTag { dst, r, tag } => {
+                let v = r!(r).tag() == Some(tag);
+                r!(dst).set_bool(v);
+            }
+            Op::TextPat { r, pat, .. } => {
+                let tp = &proto.text_pats[pat as usize];
+                let caps: Option<Vec<Value>> = tp
+                    .split(r!(r).str())
+                    .map(|cs| cs.into_iter().map(Value::text).collect());
+                match caps {
+                    None => return Ok(true),
+                    Some(cs) => {
+                        for (i, c) in cs.into_iter().enumerate() {
+                            if tp.slots[i] != NO_REG {
+                                r!(tp.slots[i]).set(c);
+                            }
+                        }
+                    }
+                }
+            }
+            Op::List { dst, start, n } => {
+                let items = take_n(start, n);
+                r!(dst).set(Value::list(items));
+            }
+            Op::Data { dst, ctor, start, n } => {
+                let v = match n {
+                    0 => Value::Tag(ctor),
+                    1 if ctor == SOME_ID => Value::some(std::mem::take(r!(start))),
+                    1 => Value::rec1(ctor, std::mem::take(r!(start))),
+                    2 => {
+                        let a = std::mem::take(r!(start));
+                        let b = std::mem::take(r!(start + 1));
+                        Value::rec2(ctor, a, b)
+                    }
+                    _ => Value::data(ctor, take_n(start, n)),
+                };
+                r!(dst).set(v);
+            }
+            Op::Range { dst, lo, hi, incl } => {
+                let (Value::Int(l), Value::Int(h)) = (&*r!(lo), &*r!(hi)) else {
+                    fail!("E-RT-TYPE", "range bounds must be Int")
+                };
+                let (l, mut h) = (*l, *h);
+                if incl {
+                    h = h.saturating_add(1);
+                }
+                r!(dst).set(Value::range(l, h));
+            }
+            Op::FieldAt { dst, x, i } => {
+                let v = match &*r!(x) {
+                    Value::Data(d) => d.fields()[i as usize].clone(),
+                    v @ (Value::Rec2(..) | Value::Rec1(..) | Value::SomeI(_) | Value::SomeS(_)) => v.field(i as usize),
+                    v => {
+                        let s = self.show(v);
+                        fail!("E-RT-FIELD", "{} has no field {}", s, i)
+                    }
+                };
+                r!(dst).set(v);
+            }
+            Op::Field { dst, x, field } => {
+                let v = self.get_field(r!(x), field)?;
+                r!(dst).set(v);
+            }
+            Op::IndexL { dst, x, i } => {
+                let v = match (&*r!(x), &*r!(i)) {
+                    (Value::List(l), Value::Int(i)) => match l.get(*i as usize) {
+                        Some(v) if *i >= 0 => v.clone(),
+                        _ => return Err(index_error(*i, l.len())),
+                    },
+                    (c, i) => self.index(c, i)?,
+                };
+                r!(dst).set(v);
+            }
+            Op::Index { dst, x, i } => {
+                let v = self.index(r!(x), r!(i))?;
+                r!(dst).set(v);
+            }
+            Op::With { dst, x, spec } => {
+                let v = self.with_op(regs, &proto.withs[spec as usize], x)?;
+                r!(dst).set(v);
+            }
+            Op::Try { dst, x, ret, .. } => {
+                let xv = &*r!(x);
+                match xv.tag() {
+                    Some(SOME_ID) | Some(OK_ID) => {
+                        let v = xv.field(0);
+                        r!(dst).set(v);
+                    }
+                    Some(NONE_ID) | Some(ERR_ID) => {
+                        let v = xv.clone();
+                        r!(ret).set(v);
+                        return Ok(true);
+                    }
+                    _ => {
+                        let s = self.show(xv);
+                        fail!("E-RT-TYPE", "`?` needs an Option or Result, got {}", s)
+                    }
+                }
+            }
+            Op::CallDef { dst, proto: p, start } => {
+                let args = take_n(start, prog.protos[p as usize].nparams);
+                let v = self.call_proto(p, None, args)?;
+                r!(dst).set(v);
+            }
+            Op::Call { dst, f, start, n } => {
+                let v = match &*r!(f) {
+                    Value::Func(c) => {
+                        let c = c.clone();
+                        let np = prog.protos[c.proto as usize].nparams;
+                        if np != n {
+                            let name = prog.protos[c.proto as usize].name.clone();
+                            fail!("E-RT-ARITY", "{} takes {} arguments, got {}", name, np, n);
+                        }
+                        let args = take_n(start, n);
+                        self.call_proto(c.proto, Some(c), args)?
+                    }
+                    Value::Builtin(b) => {
+                        let b = *b as usize;
+                        let mut args = take_n(start, n);
+                        self.call_builtin(b, &mut args)?
+                    }
+                    v => {
+                        let s = self.show(v);
+                        fail!("E-RT-TYPE", "{} is not a function", s)
+                    }
+                };
+                r!(dst).set(v);
+            }
+            Op::CallB { dst, b, n, a } => {
+                let mut args = [Value::Unit, Value::Unit, Value::Unit];
+                for i in 0..n as usize {
+                    args[i] = get!(a[i]);
+                }
+                let v = match builtins::BUILTINS[b as usize].f {
+                    BFn::Pure(f) => f(self, &mut args[..n as usize]),
+                    BFn::Mut(f) => {
+                        let (t, rest) = args[..n as usize].split_first_mut().unwrap();
+                        f(prog, t, rest)
+                    }
+                }?;
+                r!(dst).set(v);
+            }
+            Op::Mut { dst, spec } => {
+                let s = &proto.muts[spec as usize];
+                let mut args = [Value::Unit, Value::Unit, Value::Unit];
+                let n = s.args.len();
+                for (i, &a) in s.args.iter().enumerate() {
+                    args[i] = get!(a);
+                }
+                let path: Vec<Value> = s.path.iter().map(|&p| r!(p).clone()).collect();
+                let BFn::Mut(f) = builtins::BUILTINS[s.b as usize].f else {
+                    unreachable!()
+                };
+                let root = r!(s.root);
+                let v = navigate(prog, root, &path).and_then(|t| f(prog, t, &mut args[..n]))?;
+                r!(dst).set(v);
+            }
+            Op::SetIndex { root, i, v } => {
+                let val = get!(v);
+                let idx = r!(i).clone();
+                set_index(prog, r!(root), idx, val)?;
+            }
+            Op::Require { c, i } => {
+                if !self.release && !matches!(*r!(c), Value::Bool(true)) {
+                    let mut e = rt(
+                        "E-RT-REQUIRES",
+                        format!("requires clause {} of {} failed", i + 1, proto.name),
+                    );
+                    e.extra = self.args_string_at(proto, regs);
+                    return Err(e);
+                }
+            }
+            Op::Ensure { c, i, result } => {
+                if !self.release && !matches!(*r!(c), Value::Bool(true)) {
+                    let mut e = rt(
+                        "E-RT-ENSURES",
+                        format!("ensures clause {} of {} failed", i + 1, proto.name),
+                    );
+                    e.extra = self.args_string_at(proto, regs);
+                    e.extra.push_str(&format!("\nresult = {}", self.show(r!(result))));
+                    return Err(e);
+                }
+            }
+            Op::Fail { fail } => {
+                let (m, c) = &proto.fails[fail as usize];
+                fail!(c, "{}", m);
+            }
+            Op::TestEq { dst, a, b } => {
+                let ok = equal(r!(a), r!(b));
+                if !ok {
+                    self.last_test_eq = format!("left:  {}\nright: {}", self.show(r!(a)), self.show(r!(b)));
+                }
+                r!(dst).set_bool(ok);
+            }
+            Op::CheckInts { a, b } => {
+                if !matches!(*r!(a), Value::Int(_)) || !matches!(*r!(b), Value::Int(_)) {
+                    fail!("E-RT-TYPE", "range bounds must be Int");
+                }
+            }
+            Op::ForRange { c, end, .. } => return Ok(int!(c) >= int!(end)),
+            Op::RangeNext { c, end, .. } => {
+                let n = int!(c) + 1;
+                r!(c).set_int(n);
+                return Ok(n < int!(end));
+            }
+            Op::ListStep { src, idx, x, .. } => {
+                let i = int!(idx);
+                let Value::List(l) = &*r!(src) else {
+                    let s = self.show(r!(src));
+                    fail!("E-RT-TYPE", "cannot iterate over {} as a List", s)
+                };
+                let Some(v) = l.get(i as usize) else { return Ok(false) };
+                let v = v.clone();
+                r!(x).set(v);
+                r!(idx).set_int(i + 1);
+                return Ok(true);
+            }
+            Op::CharsStep { src, idx, x, .. } => {
+                let off = int!(idx) as usize;
+                let s = r!(src).str();
+                if off >= s.len() {
+                    return Ok(false);
+                }
+                let b = s.as_bytes()[off];
+                let (v, w) = if b < 128 {
+                    (Value::ascii(b), 1)
+                } else {
+                    let c = s[off..].chars().next().unwrap();
+                    let mut buf = [0u8; 4];
+                    (Value::text(c.encode_utf8(&mut buf)), c.len_utf8())
+                };
+                r!(x).set(v);
+                r!(idx).set_int((off + w) as i64);
+                let n = int!(idx + 1);
+                r!(idx + 1).set_int(n + 1);
+                return Ok(true);
+            }
+            Op::ListNew { dst, like } => {
+                let cap = if like == NO_REG {
+                    0
+                } else {
+                    match &*r!(like) {
+                        Value::List(l) => l.len(),
+                        v => v.text_len(),
+                    }
+                };
+                r!(dst).set(Value::list(Vec::with_capacity(cap)));
+            }
+            Op::Append { list, x } => {
+                let v = get!(x);
+                if let Value::List(l) = r!(list) {
+                    Rc::make_mut(l).push(v);
+                }
+            }
+            Op::ListPairStep { src, idx, a, .. } => {
+                let i = int!(idx);
+                let Value::List(l) = &*r!(src) else {
+                    let s = self.show(r!(src));
+                    fail!("E-RT-TYPE", "cannot iterate over {} as a List", s)
+                };
+                let Some(v) = l.get(i as usize) else { return Ok(false) };
+                let (p, q) = match v {
+                    Value::Data(d) => (d.fields()[0].clone(), d.fields()[1].clone()),
+                    &Value::Rec2(c, x, y) => (Value::rec2_field(c, x, 0), Value::rec2_field(c, y, 1)),
+                    v => {
+                        let s = self.show(v);
+                        fail!("E-RT-FOR-PATTERN", "element {} does not match the `for` pattern", s)
+                    }
+                };
+                r!(a).set(p);
+                r!(a + 1).set(q);
+                r!(idx).set_int(i + 1);
+                return Ok(true);
+            }
+            Op::IterStep { src, idx, a, b, .. } => {
+                let i = int!(idx) as usize;
+                let two = b != NO_REG;
+                if i == 0 {
+                    let compact = match &*r!(src) {
+                        Value::Set(s) if s.has_holes() => Some(Value::Set(Rc::new(s.compacted()))),
+                        Value::Map(m) if m.has_holes() => Some(Value::Map(Rc::new(m.compacted()))),
+                        _ => None,
+                    };
+                    if let Some(c) = compact {
+                        r!(src).set(c);
+                    }
+                }
+                let next: Option<(Value, Value)> = match &*r!(src) {
+                    Value::List(l) => l.get(i).map(|x| (Value::Int(i as i64), x.clone())),
+                    Value::Set(s) => (i < s.slots()).then(|| (Value::Int(i as i64), s.item_at(i).clone())),
+                    Value::Map(m) => {
+                        if i >= m.slots() {
+                            None
+                        } else if two {
+                            Some((m.key_at(i).clone(), m.val_at(i).clone()))
+                        } else {
+                            Some((Value::Unit, m.key_at(i).clone()))
+                        }
+                    }
+                    Value::Range(rg) => {
+                        let x = rg.0 + i as i64;
+                        if x < rg.1 {
+                            Some((Value::Int(i as i64), Value::Int(x)))
+                        } else {
+                            None
+                        }
+                    }
+                    Value::Grid(g) => (i < g.cells.len()).then(|| {
+                        let p = Value::pos((i / g.cols) as i64, (i % g.cols) as i64);
+                        if two { (p, g.cells[i].clone()) } else { (Value::Unit, p) }
+                    }),
+                    v => {
+                        let s = self.show(v);
+                        fail!(
+                            "E-RT-TYPE",
+                            "cannot iterate over {} (lists, sets, maps, ranges and grids are iterable)",
+                            s
+                        )
+                    }
+                };
+                let Some((k, x)) = next else { return Ok(false) };
+                if two {
+                    r!(a).set(k);
+                    r!(b).set(x);
+                } else {
+                    r!(a).set(x);
+                }
+                r!(idx).set_int(i as i64 + 1);
+                return Ok(true);
+            }
+            Op::Grid { f, dst, a, b, c, d } => {
+                // SAFETY: the operands are registers at regs.
+                let v = unsafe { grid_op(prog, f, regs, a, b, c, d) }?;
+                r!(dst).set(v);
+            }
+            op @ (Op::Jmp { .. } | Op::JmpRelease { .. } | Op::SwitchTag { .. } | Op::Ret { .. }) => {
+                unreachable!("native code runs {op:?} itself")
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    fn args_string_at(&self, p: &Proto, regs: *const Value) -> String {
+        let parts: Vec<String> = p
+            .params
+            .iter()
+            .enumerate()
+            // SAFETY: the parameters are registers at regs (Vm::step's contract).
+            .map(|(i, n)| format!("{n} = {}", self.show(unsafe { &*regs.add(i) })))
+            .collect();
+        format!("arguments: {}", parts.join(", "))
     }
 
     fn holds(&self, op: BinOp, a: &Value, b: &Value) -> R<bool> {
