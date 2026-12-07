@@ -228,26 +228,44 @@
   16% and GC 27%. `solve(rule, known)` and `holds(_, known)` take `known` as an argument, which sets
   Go's sticky `frozen` flag, so every later `known[n] = p` copies the whole map (333 copies of up to 333
   entries); Rust's exact reference count does not. Part 2: Text-key hashing (`hkey`) 15%, map get/set
-  30%, and `combine` building four collections per call. Ranked:
-  1. Exhaustiveness: a record sub-pattern of names (`Some(Pair(n, p))`) is irrefutable. A checker bug in
-     both implementations; one compile error and an `is_some`/`unwrap` rewrite.
-  2. Statements in match arms: let an arm body be an assignment or mutating call without `do ... end
-     do`, and give the do-nothing arm a value (`unit`, which REFERENCE.md already names). Two of the
-     three compile errors, three `do` wrappers. At least: `E-PARSE-PATTERN` on an `=` after an arm body
-     should say to wrap it in `do ... end do`.
-  3. Go: a parameter the callee only reads (passes to non-retaining builtins, indexes, or hands to
-     another such parameter) should not freeze its argument. Expected part 1 3.0 to about 1.7 ms warm,
-     and the same on every day that passes a growing set, map or grid to a helper inside a loop.
-  4. Exact rationals (`Frac`, gcd-reduced, overflow-checked): the second day of linear algebra (day 6
+  30%, and `combine` building four collections per call. Rust, same input: VM 1.56 + 9.9 ms warm;
+  release 1.31 + 9.26, so the native tier gains little here. It compiles 2 of 21 functions (`solve`,
+  `position`) and in `position` takes the slow path 8,473 times a run on one `FieldAt` (reading `coef`,
+  a Map, out of an `Eq` record). With `LOCUS_NATIVE=all`, `combine` falls back on `FieldAt` of Pair and
+  record fields, map `IterStep` and map `Mut`. Rust part 1 needs no fix: its reference counts are exact.
+  Ranked by what helps an LLM writing Locus, then speed; Go / Rust is what each takes:
+  1. Exhaustiveness: a record pattern whose arguments are all irrefutable is irrefutable, so
+     `Some(Pair(n, p))` with `None` is exhaustive. One compile error and an `is_some`/`unwrap` rewrite;
+     any `Some(Pair(...))` (heap `pop`, `find` over pairs) hits it. Go: `irrefutable` in compiler.go
+     recurses into record ctors (it needs `prog.Ctors`). Rust: `Pattern::irrefutable` in ast.rs
+     only knows Wild and Bind, so add a ctor-aware version in codegen.rs's `check_exhaustive` (and check
+     its other callers). A `pass/` case. Small in both.
+  2. Statements in match arms: an arm body may be an assignment (`=`, `op=`) as well as an expression,
+     with value `unit`, and `unit` becomes a value (REFERENCE.md already names it) for a do-nothing arm.
+     Two of the three compile errors and three `do ... end do` wrappers. Go: parser.go's arm parsing
+     and the checker's arm-type rule; Rust: parser.rs and check.rs, with matching diagnostics. If
+     declined, at least a hint (hints.go / hints.rs): `E-PARSE-PATTERN` on an `=` after an arm body says
+     to wrap it in `do ... end do`. Medium in both.
+  3. Exact rationals (`Frac`, gcd-reduced, overflow-checked): the second day of linear algebra (day 6
      used integer Cramer's rule). Python's whole solver leans on `Fraction`; expected about 500
-     characters off day 7 and a general solver that is the cheap first idea. Risk: Int64 overflow where
-     Python has big integers; Rust avoided it with a prime modulus.
-  5. Faster Text map keys: cache a Text's hash (or intern short identifier-like texts used as keys).
-     15% of part 2 is hashing; most AoC days key maps by name.
-  6. Pos scaling: `k * p` and `p / k` (exact, aborting otherwise). `known[n] + known[n]`, `half`, and an
-     `Eq` with `x`/`y` fields instead of one `Pos` right-hand side.
-  7. A map-keeping filter (`retain(m, f)` mut, or `filter` on a Map returning a Map): `combine` went
-     through `entries().filter(...)` and `map_of` to drop zero coefficients.
+     characters off day 7, and a general solver becomes the cheap first idea. Risk: Int64 overflow
+     where Python has big integers. Go: a value kind in value.go, `+ - * /` and compare in vm.go, the
+     type in the checker, stdlib (`frac`, `num`, `den`). Rust: the same in value.rs, vm.rs, types.rs,
+     check.rs, builtins.rs; the native tier may fall back. Large in both.
+  4. Pos scaling: `k * p` and `p / k` (exact, aborting otherwise). `known[n] + known[n]`, `half`, and an
+     `Eq` with `x`/`y` fields instead of a `Pos` right-hand side. Go: the checker's operator rule and the
+     VM's Pos arithmetic. Rust: check.rs and vm.rs; the native tier can fall back. Small in both.
+  5. A map-keeping filter (`retain(m, f)` mut): `combine` went through `entries().filter(...)` and
+     `map_of` to drop zero coefficients. A builtin in builtins.go and builtins.rs. Small in both.
+  6. Speed, Go: a parameter the callee only reads (indexes, passes to non-retaining builtins or to
+     another such parameter) does not freeze its argument; the caller loads it with `LOAD_B`. Expected
+     part 1 3.0 to about 1.5 ms warm (Rust's 1.3 is the bound), and every day that hands a growing set,
+     map or grid to a helper in a loop. compiler.go only (a fixed point over defs); Rust needs nothing.
+  7. Speed, Rust native tier: lower `FieldAt` of records whose fields hold collections or Pairs, map
+     `IterStep` and map `Mut`, so `combine` and `position` stay native. native.rs only; Go has no tier.
+     Expected part 2 9.3 ms towards Claude's Rust's 8.6 at least.
+  8. Speed, both: Text map keys. Go hashes a 4-field `hkey` (15% of part 2); cache the hash in the Text,
+     or intern short texts used as keys. Rust: measure first (no `--cpuprofile` in Rust yet).
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
