@@ -3,6 +3,7 @@ package lang
 import (
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // Builtin signatures for the static checker. Each builtin has one or more alternatives, written as
@@ -132,21 +133,35 @@ type bsig struct {
 	src    string // as written, for messages
 }
 
-var builtinSigs = map[string][]bsig{}
+var (
+	sigMu   sync.Mutex
+	sigMemo = map[string][]bsig{}
+)
 
-func init() {
-	for name, srcs := range builtinSigSrc {
-		for _, src := range srcs {
-			params, ret := parseSig(src)
-			for _, alt := range expandSeq(append(params, ret), 0) {
-				builtinSigs[name] = append(builtinSigs[name], bsig{params: alt[:len(alt)-1], ret: alt[len(alt)-1],
-					src: name + src})
-			}
+// builtinSigs returns name's alternatives, parsed on first use: parsing them all cost 0.35 ms and
+// 3,800 allocations at every start-up, and a program calls a few dozen builtins at most.
+func builtinSigs(name string) []bsig {
+	sigMu.Lock()
+	defer sigMu.Unlock()
+	if s, ok := sigMemo[name]; ok {
+		return s
+	}
+	var out []bsig
+	for _, src := range builtinSigSrc[name] {
+		params, ret := parseSig(src)
+		for _, alt := range expandSeq(append(params, ret), 0) {
+			out = append(out, bsig{params: alt[:len(alt)-1], ret: alt[len(alt)-1], src: name + src})
 		}
 	}
+	sigMemo[name] = out
+	return out
+}
+
+func init() {
 	// builtins.go's init has run (files initialize in name order): every public builtin needs a type.
+	// TestBuiltinSigsParse checks that each signature parses.
 	for _, b := range builtinList {
-		if !strings.HasPrefix(b.Name, "__") && builtinSigs[b.Name] == nil && !customBuiltins[b.Name] {
+		if !strings.HasPrefix(b.Name, "__") && builtinSigSrc[b.Name] == nil && !customBuiltins[b.Name] {
 			panic("builtin " + b.Name + " has no signature in sigs.go")
 		}
 	}

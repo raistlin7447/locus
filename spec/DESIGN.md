@@ -47,7 +47,8 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   `conformance.ps1 -Extra ..\AoC2026\locus` turns all solved days into regression tests without
   publishing anyone's puzzle input.
 
-- Implementation language: Go 1.22, standard library only. It was already installed; Rust was not.
+- Implementation language: Go, standard library only. It was already installed; Rust was not. It
+  needs Go 1.25 since the start-up work ("Start-up" under the Go VM performance notes).
   The spec defaulted to Rust; a Rust port can live in `impl/rust/` and be compared on the same suite.
 - The checker (`check.go`) infers every expression's type first. Then one pass over the AST resolves
   names, checks arity, effects, naming, exhaustiveness and mutation rules, and emits bytecode.
@@ -318,6 +319,32 @@ Day 4 part 1: 4.2 ms to 2.1 ms (CPython 3.3 ms). Part 2: 25 ms to 10.5 ms. Day 3
 65 ms; day 5 part 2: 9.3 ms to 8.6 ms. nforrester's Rust, now built and timed here as whole processes,
 takes 10 ms for day 4 against 24 ms for `locus run`: about 11 ms of each Locus run is process start
 (`locus version` alone takes 10.9 ms here, against 7 ms for the whole of Rust's day 2).
+
+### Start-up
+
+Timed as `timings.ps1` does (a Stopwatch around the process from PowerShell), a whole `locus run` on
+day 2 took 11.8 ms, of which the parts take 0.17 ms. A Go hello-world took 9.9 ms and a Rust one
+about 7 ms, so most of the cost was Go itself, before `main`:
+
+- **Go 1.22's `internal/poll` started Winsock in its `init`** (`WSAStartup` plus `WSAEnumProtocols`,
+  1 to 2.4 ms by `GODEBUG=inittrace=1`), and every program that imports `os` paid it. Its runtime also
+  loaded `ws2_32.dll` and `winmm.dll` at start. Go 1.25 defers both until the `net` package or a
+  high-resolution timer needs them, so the Go implementation now requires Go 1.25 (`go.mod`; the
+  `go` command switches to that toolchain by itself). Hello-world: 2.5 ms faster. The same build made
+  day 3 part 2 65 to 60.5 ms; other parts are unchanged.
+- **Builtin signatures parse on first use.** The `lang` package parsed all of `sigs.go`'s signature
+  sources at init (3,800 allocations, 0.35 ms); `builtinSigs(name)` now parses one builtin's on the
+  first call the checker types, so a program pays for the few dozen it uses. Init is 590 allocations.
+
+Tried and dropped: stripping symbols (`-ldflags=-s -w`, 5.3 to 3.7 MB) and `GOMAXPROCS` 1 to 8 made
+no measurable difference, and `GOGC` 100, 400 or off (with a memory limit) was no better than 200.
+
+What is left of a day 2 run (9.3 ms) after `main` is about 0.75 ms: reading the source (0.15 ms, the
+first file open), parsing (0.15), checking and compiling (0.23), reading the input (0.1) and the
+first JSON line (0.05), mostly first-touch page faults in cold code. After `os.Exit` the process
+takes 1.5 to 2.5 ms to be reaped, more with a bigger heap. The rest is Windows creating the process
+and Go's runtime starting (still about 1.3 ms more than Rust's, for its threads, heap and DLLs).
+So Locus stays about 2 ms behind a compiled Rust binary on a day whose parts take no time.
 
 ## Static type checker
 

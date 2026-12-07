@@ -113,6 +113,13 @@
   for the whole process, against 24 ms for `locus run`, of which about 11 ms is start-up. Lesson: Go
   stops inlining small helpers into a function past 5,000 nodes, so new handlers in `run` can slow
   unrelated days by 20%; keep rare ones in `cold` and time every day.
+- Start-up, against nforrester's Rust timed as whole processes (no change to any solution): a Go
+  hello-world took 9.9 ms here and a Rust one about 7. Go 1.22 started Winsock in every program that
+  imports `os` (1 to 2.4 ms); Go 1.25 does not, so the Go implementation moved to it. Builtin
+  signatures now parse on first use (DESIGN.md "Start-up"). Whole runs 2.1 to 2.5 ms faster (day 2:
+  11.8 to 9.3 ms against Rust's 7.1). What remains is Go's runtime start and process teardown (about
+  2 ms more than Rust's), and on days 3 to 5 the parts themselves. Lesson: measure a hello-world in
+  the host language before optimising a CLI's start-up; most of ours was outside our code.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

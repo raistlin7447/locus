@@ -16,7 +16,7 @@ use today. Weigh every change against both goals (`spec/DESIGN.md`, "Goal").
   with `// flags: --release` to run with those flags, and a `fail/` file may have that line second.
   A `fail/` file's `// fix: text` lines require a diagnostic whose `fix` contains that text.
   `tools/X.expect` scripts `locus` commands (query, view, rename, test) against a copy of `X.loc`.
-- `impl/go/`: the Go implementation (Go 1.22, stdlib only). `impl/rust/` is reserved for a port.
+- `impl/go/`: the Go implementation (Go 1.25, stdlib only). `impl/rust/` is reserved for a port.
 - `scripts/build.ps1 [-Impl go|rust]` builds `bin/<impl>/locus.exe` and runs that implementation's
   own checks. `scripts/conformance.ps1 [-Locus <exe>] [-Extra ..\AoC2026\locus]` runs the suite
   through the binary.

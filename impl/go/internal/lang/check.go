@@ -703,7 +703,7 @@ func (k *checker) builtin(pos Pos, name string, args []*Ty, r *Ty) {
 		return
 	}
 	var alts []bsig
-	for _, s := range builtinSigs[name] {
+	for _, s := range builtinSigs(name) {
 		if len(s.params) == len(args) {
 			alts = append(alts, s)
 		}

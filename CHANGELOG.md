@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Faster start-up: every `locus run` is 2.1 to 2.5 ms quicker (day 2's whole run 11.8 to 9.3 ms).
+  The Go implementation now needs Go 1.25, which no longer starts Winsock or loads `ws2_32.dll` and
+  `winmm.dll` in every program (1 to 2.4 ms on Windows); `go.mod` names it, so `go build` switches
+  toolchains by itself. Builtin signatures are parsed when the checker first meets a call to that
+  builtin, not all at start-up (3,800 allocations). Day 3 part 2 also went from 65 to 60.5 ms with
+  the newer Go. Behaviour is unchanged.
 - Faster loops, matching day 4 against a friend's CPython (part 1: 4.2 ms to 2.1 ms; part 2: 25 ms to
   10.5 ms; day 3 part 2: 75 ms to 65 ms). `chars(t)` and `enumerate(xs)` feeding an inlined
   `map`/`filter`/`count`/`any`/`all`/`find` are walked in place, and the enumerate Pair is only built
