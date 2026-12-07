@@ -378,11 +378,11 @@ fn b_pair(_: &mut Vm, a: &mut [Value]) -> R<Value> {
 
 fn b_unwrap(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     match a[0].tag() {
-        Some(SOME_ID) | Some(OK_ID) => Ok(a[0].field(0).clone()),
+        Some(SOME_ID) | Some(OK_ID) => Ok(a[0].field(0)),
         Some(NONE_ID) => Err(rt("E-RT-UNWRAP", "unwrap called on None".into())),
         Some(ERR_ID) => Err(rt(
             "E-RT-UNWRAP",
-            format!("unwrap called on Err({})", vm.show(a[0].field(0))),
+            format!("unwrap called on Err({})", vm.show(&a[0].field(0))),
         )),
         _ => Err(type_err(vm, "unwrap", "an Option or Result", &a[0])),
     }
@@ -390,7 +390,7 @@ fn b_unwrap(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 
 fn b_unwrap_or(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     match a[0].tag() {
-        Some(SOME_ID) | Some(OK_ID) => Ok(a[0].field(0).clone()),
+        Some(SOME_ID) | Some(OK_ID) => Ok(a[0].field(0)),
         Some(NONE_ID) | Some(ERR_ID) => Ok(std::mem::take(&mut a[1])),
         _ => Err(type_err(vm, "unwrap_or", "an Option or Result", &a[0])),
     }
@@ -1351,7 +1351,7 @@ fn b_map_of(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
         if x.tag() != Some(PAIR_ID) {
             return Err(type_err(vm, "map_of", "a List of Pair", x));
         }
-        m.set(x.field(0).clone(), x.field(1).clone());
+        m.set(x.field(0), x.field(1));
     }
     Ok(Value::Map(Rc::new(m)))
 }

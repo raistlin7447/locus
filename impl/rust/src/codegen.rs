@@ -2060,7 +2060,7 @@ impl<'a, 'm> Gen<'a, 'm> {
             for j in lp.continues {
                 self.patch(j);
             }
-            self.emit(pos, Op::RangeNext { c, end, top });
+            self.emit(pos, Op::RangeNext { c, end, top, exit: 0 });
             self.patch(exit);
             for j in lp.breaks {
                 self.patch(j);
@@ -2141,9 +2141,37 @@ impl<'a, 'm> Gen<'a, 'm> {
         }
         self.patch(entry);
         match pair_fields {
-            Some((fa, _)) => self.emit(pos, Op::ListPairStep { src, idx, a: fa, top }),
-            None if is_list && b == NO_REG => self.emit(pos, Op::ListStep { src, idx, x: a, top }),
-            None => self.emit(pos, Op::IterStep { src, idx, a, b, top }),
+            Some((fa, _)) => self.emit(
+                pos,
+                Op::ListPairStep {
+                    src,
+                    idx,
+                    a: fa,
+                    top,
+                    exit: 0,
+                },
+            ),
+            None if is_list && b == NO_REG => self.emit(
+                pos,
+                Op::ListStep {
+                    src,
+                    idx,
+                    x: a,
+                    top,
+                    exit: 0,
+                },
+            ),
+            None => self.emit(
+                pos,
+                Op::IterStep {
+                    src,
+                    idx,
+                    a,
+                    b,
+                    top,
+                    exit: 0,
+                },
+            ),
         };
         for j in lp.breaks {
             self.patch(j);
@@ -2270,6 +2298,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                 c: j,
                 end: n,
                 top: inner_top,
+                exit: 0,
             },
         );
         self.patch(exit_inner);
@@ -2279,6 +2308,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                 c: i,
                 end: n,
                 top: outer_top,
+                exit: 0,
             },
         );
         self.patch(exit_outer);
@@ -2852,6 +2882,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                     idx,
                     x: vals,
                     top,
+                    exit: 0,
                 },
             );
         } else if is_list {
@@ -2862,6 +2893,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                     idx,
                     x: vals,
                     top,
+                    exit: 0,
                 },
             );
         } else {
@@ -2873,6 +2905,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                     a: vals,
                     b: NO_REG,
                     top,
+                    exit: 0,
                 },
             );
         }

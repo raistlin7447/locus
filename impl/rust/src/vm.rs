@@ -756,6 +756,7 @@ impl<'p> Vm<'p> {
                 Op::Data { dst, ctor, start, n } => {
                     let v = match n {
                         0 => Value::Tag(ctor),
+                        1 if ctor == SOME_ID => Value::some(std::mem::take(r!(start))),
                         1 => Value::Data(Rc::new(DataObj::one(ctor, std::mem::take(r!(start))))),
                         2 => {
                             let a = std::mem::take(r!(start));
@@ -782,6 +783,8 @@ impl<'p> Vm<'p> {
                 Op::FieldAt { dst, x, i } => {
                     let v = match &*r!(x) {
                         Value::Data(d) => d.fields()[i as usize].clone(),
+                        Value::SomeI(n) => Value::Int(*n),
+                        Value::SomeS(t) => Value::SText(*t),
                         v => {
                             let s = self.show(v);
                             fail!("E-RT-FIELD", "{} has no field {}", s, i)
@@ -829,7 +832,7 @@ impl<'p> Vm<'p> {
                     let xv = &*r!(x);
                     match xv.tag() {
                         Some(SOME_ID) | Some(OK_ID) => {
-                            let v = xv.field(0).clone();
+                            let v = xv.field(0);
                             r!(dst).set(v);
                         }
                         Some(NONE_ID) | Some(ERR_ID) => {
@@ -985,14 +988,12 @@ impl<'p> Vm<'p> {
                         ip = t as usize;
                     }
                 }
-                Op::RangeNext { c, end, top } => {
+                Op::RangeNext { c, end, top, exit } => {
                     let n = int!(c) + 1;
                     r!(c).set(Value::Int(n));
-                    if n < int!(end) {
-                        ip = top as usize;
-                    }
+                    ip = if n < int!(end) { top } else { exit } as usize;
                 }
-                Op::ListStep { src, idx, x, top } => {
+                Op::ListStep { src, idx, x, top, exit } => {
                     let i = int!(idx);
                     if let Value::List(l) = &*r!(src) {
                         if let Some(v) = l.get(i as usize) {
@@ -1000,13 +1001,15 @@ impl<'p> Vm<'p> {
                             r!(x).set(v);
                             r!(idx).set(Value::Int(i + 1));
                             ip = top as usize;
+                        } else {
+                            ip = exit as usize;
                         }
                     } else {
                         let s = self.show(r!(src));
                         fail!("E-RT-TYPE", "cannot iterate over {} as a List", s);
                     }
                 }
-                Op::CharsStep { src, idx, x, top } => {
+                Op::CharsStep { src, idx, x, top, exit } => {
                     let off = int!(idx) as usize;
                     let s = r!(src).str();
                     if off < s.len() {
@@ -1023,6 +1026,8 @@ impl<'p> Vm<'p> {
                         let n = int!(idx + 1);
                         r!(idx + 1).set(Value::Int(n + 1));
                         ip = top as usize;
+                    } else {
+                        ip = exit as usize;
                     }
                 }
                 Op::ListNew { dst, like } => {
@@ -1042,7 +1047,7 @@ impl<'p> Vm<'p> {
                         Rc::make_mut(l).push(v);
                     }
                 }
-                Op::ListPairStep { src, idx, a, top } => {
+                Op::ListPairStep { src, idx, a, top, exit } => {
                     let i = int!(idx);
                     let Value::List(l) = &*r!(src) else {
                         let s = self.show(r!(src));
@@ -1058,9 +1063,18 @@ impl<'p> Vm<'p> {
                         r!(a + 1).set(q);
                         r!(idx).set(Value::Int(i + 1));
                         ip = top as usize;
+                    } else {
+                        ip = exit as usize;
                     }
                 }
-                Op::IterStep { src, idx, a, b, top } => {
+                Op::IterStep {
+                    src,
+                    idx,
+                    a,
+                    b,
+                    top,
+                    exit,
+                } => {
                     let i = int!(idx) as usize;
                     let two = b != NO_REG;
                     let next: Option<(Value, Value)> = match &*r!(src) {
@@ -1101,6 +1115,8 @@ impl<'p> Vm<'p> {
                         }
                         r!(idx).set(Value::Int(i as i64 + 1));
                         ip = top as usize;
+                    } else {
+                        ip = exit as usize;
                     }
                 }
             }
@@ -1170,6 +1186,12 @@ impl<'p> Vm<'p> {
                     "E-RT-FIELD",
                     format!("{} has no field {name}", self.prog.ctors[d.ctor as usize].name),
                 ))
+            }
+            Value::SomeI(_) | Value::SomeS(_) => {
+                if self.prog.field_pos[field as usize][SOME_ID as usize] == 0 {
+                    return Ok(x.field(0));
+                }
+                Err(rt("E-RT-FIELD", format!("Some has no field {name}")))
             }
             Value::Tag(t) => Err(rt(
                 "E-RT-FIELD",

@@ -38,6 +38,11 @@ pub enum Value {
     /// A constructor without fields (`None`, `Stop`).
     Tag(u32),
     Builtin(u32),
+    /// `Some(n)` of an Int and `Some(t)` of a short Text, without an object (as Rust packs
+    /// `Option<char>`): an AoC loop that fills a slot table with `Some(color)` allocates nothing.
+    /// `Value::some` always packs these two, so equal values have the same variant.
+    SomeI(i64),
+    SomeS(SmallStr),
     Text(Rc<TextObj>),
     List(Rc<Vec<Value>>),
     Map(Rc<MapObj>),
@@ -61,6 +66,8 @@ impl Value {
                 | Value::SText(_)
                 | Value::Tag(_)
                 | Value::Builtin(_)
+                | Value::SomeI(_)
+                | Value::SomeS(_)
         )
     }
 
@@ -246,15 +253,23 @@ impl Value {
         Value::List(Rc::new(items))
     }
 
-    pub fn data(ctor: u32, fields: Vec<Value>) -> Value {
+    pub fn data(ctor: u32, mut fields: Vec<Value>) -> Value {
         if fields.is_empty() {
             return Value::Tag(ctor);
+        }
+        if ctor == SOME_ID && fields.len() == 1 {
+            return Value::some(fields.pop().unwrap());
         }
         Value::Data(Rc::new(DataObj::new(ctor, fields)))
     }
 
+    #[inline]
     pub fn some(x: Value) -> Value {
-        Value::Data(Rc::new(DataObj::one(SOME_ID, x)))
+        match x {
+            Value::Int(n) => Value::SomeI(n),
+            Value::SText(s) => Value::SomeS(s),
+            x => Value::Data(Rc::new(DataObj::one(SOME_ID, x))),
+        }
     }
 
     pub fn none() -> Value {
@@ -283,7 +298,7 @@ impl Value {
             Value::Set(_) => Kind::Set,
             Value::Heap(_) => Kind::Heap,
             Value::Range(_) => Kind::Range,
-            Value::Tag(_) | Value::Data(_) => Kind::Data,
+            Value::Tag(_) | Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) => Kind::Data,
             Value::Func(_) | Value::Builtin(_) => Kind::Func,
         }
     }
@@ -330,19 +345,31 @@ impl Value {
         match self {
             Value::Tag(t) => Some(*t),
             Value::Data(d) => Some(d.ctor),
+            Value::SomeI(_) | Value::SomeS(_) => Some(SOME_ID),
             _ => None,
         }
     }
 
-    pub fn fields(&self) -> &[Value] {
+    /// Calls f with a data value's fields (none for anything else).
+    #[inline]
+    pub fn with_fields<R>(&self, f: impl FnOnce(&[Value]) -> R) -> R {
         match self {
-            Value::Data(d) => d.fields(),
-            _ => &[],
+            Value::Data(d) => f(d.fields()),
+            Value::SomeI(n) => f(&[Value::Int(*n)]),
+            Value::SomeS(s) => f(&[Value::SText(*s)]),
+            _ => f(&[]),
         }
     }
 
-    pub fn field(&self, i: usize) -> &Value {
-        &self.fields()[i]
+    /// Field i of a data value.
+    #[inline]
+    pub fn field(&self, i: usize) -> Value {
+        match self {
+            Value::Data(d) => d.fields()[i].clone(),
+            Value::SomeI(n) => Value::Int(*n),
+            Value::SomeS(s) => Value::SText(*s),
+            _ => panic!("field of a value that is not data"),
+        }
     }
 }
 
@@ -649,13 +676,13 @@ pub fn key_hash(v: &Value) -> u64 {
             mix(h ^ s.len() as u64)
         }
         Value::Tag(t) => mix(*t as u64 + 0x7A6),
-        Value::Data(d) => {
-            let mut h = d.ctor as u64 + 0xDA7A;
-            for f in d.fields() {
+        Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) => v.with_fields(|fs| {
+            let mut h = v.tag().unwrap() as u64 + 0xDA7A;
+            for f in fs {
                 h = (h.rotate_left(17) ^ key_hash(f)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             }
             h
-        }
+        }),
         Value::List(l) => {
             let mut h = 0x1157u64 + l.len() as u64;
             for x in l.iter() {
@@ -688,6 +715,7 @@ pub fn key_eq(a: &Value, b: &Value) -> bool {
         (Value::Data(x), Value::Data(y)) => {
             x.ctor == y.ctor && x.fields().iter().zip(y.fields()).all(|(p, q)| key_eq(p, q))
         }
+        (Value::SomeI(x), Value::SomeI(y)) => x == y,
         (Value::List(x), Value::List(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| key_eq(p, q)),
         (Value::Set(x), Value::Set(y)) => x.items.len() == y.items.len() && x.items.iter().all(|i| y.has(i)),
         (Value::Map(x), Value::Map(y)) => {
@@ -716,6 +744,8 @@ pub fn equal(a: &Value, b: &Value) -> bool {
             Rc::ptr_eq(x, y) || x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| equal(p, q))
         }
         (Value::Tag(x), Value::Tag(y)) => x == y,
+        (Value::SomeI(x), Value::SomeI(y)) => x == y,
+        (Value::SomeS(x), Value::SomeS(y)) => x.len == y.len && x.buf[..x.len as usize] == y.buf[..y.len as usize],
         (Value::Data(x), Value::Data(y)) => {
             x.ctor == y.ctor && x.fields().iter().zip(y.fields()).all(|(p, q)| equal(p, q))
         }
@@ -753,18 +783,22 @@ pub fn compare(a: &Value, b: &Value) -> Result<Ordering, String> {
             }
             x.len().cmp(&y.len())
         }
-        (Value::Tag(_) | Value::Data(_), Value::Tag(_) | Value::Data(_)) => {
+        _ if a.tag().is_some() && b.tag().is_some() => {
             let (ta, tb) = (a.tag().unwrap(), b.tag().unwrap());
             if ta != tb {
                 return Ok(ta.cmp(&tb));
             }
-            for (p, q) in a.fields().iter().zip(b.fields()) {
-                let c = compare(p, q)?;
-                if c != Ordering::Equal {
-                    return Ok(c);
-                }
-            }
-            Ordering::Equal
+            return a.with_fields(|fa| {
+                b.with_fields(|fb| {
+                    for (p, q) in fa.iter().zip(fb) {
+                        let c = compare(p, q)?;
+                        if c != Ordering::Equal {
+                            return Ok(c);
+                        }
+                    }
+                    Ok(Ordering::Equal)
+                })
+            });
         }
         _ if a.kind() != b.kind() => {
             return Err(format!("cannot compare {} with {}", a.kind().name(), b.kind().name()));
@@ -846,10 +880,9 @@ pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
             let _ = write!(sb, "{}..{}", r.0, r.1);
         }
         Value::Tag(t) => sb.push_str(&p.ctors[*t as usize].name),
-        Value::Data(d) => {
-            let ci = &p.ctors[d.ctor as usize];
+        Value::Data(_) | Value::SomeI(_) | Value::SomeS(_) => v.with_fields(|fs| {
+            let ci = &p.ctors[v.tag().unwrap() as usize];
             sb.push_str(&ci.name);
-            let fs = d.fields();
             if ci.is_record {
                 sb.push_str(" { ");
                 for (i, x) in fs.iter().enumerate() {
@@ -871,7 +904,7 @@ pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
                 show_into(p, sb, x);
             }
             sb.push(')');
-        }
+        }),
         Value::Func(c) => {
             let _ = write!(sb, "<fn {}>", p.protos[c.proto as usize].name);
         }

@@ -371,6 +371,7 @@ pub enum Op {
         c: Reg,
         end: Reg,
         top: u32,
+        exit: u32,
     },
     /// A loop's step, at the bottom: when the List, Set, Map or Range in src has an element at position
     /// idx, puts it in a (with b: the index or key, then the element or value), adds 1 to idx and
@@ -381,6 +382,7 @@ pub enum Op {
         a: Reg,
         b: Reg,
         top: u32,
+        exit: u32,
     },
     /// IterStep for a List and one register.
     ListStep {
@@ -388,6 +390,7 @@ pub enum Op {
         idx: Reg,
         x: Reg,
         top: u32,
+        exit: u32,
     },
     /// IterStep over the characters of the Text in src: idx is the byte offset and idx + 1 the count.
     CharsStep {
@@ -395,6 +398,7 @@ pub enum Op {
         idx: Reg,
         x: Reg,
         top: u32,
+        exit: u32,
     },
     /// `for Pair(x, y) in xs`: binds the element's two fields to a and a + 1.
     ListPairStep {
@@ -402,6 +406,7 @@ pub enum Op {
         idx: Reg,
         a: Reg,
         top: u32,
+        exit: u32,
     },
 }
 
@@ -430,9 +435,26 @@ pub fn target_mut(op: &mut Op) -> Option<&mut u32> {
     }
 }
 
+fn step_exit(op: &mut Op) -> Option<&mut u32> {
+    match op {
+        Op::RangeNext { exit, .. }
+        | Op::IterStep { exit, .. }
+        | Op::ListStep { exit, .. }
+        | Op::CharsStep { exit, .. }
+        | Op::ListPairStep { exit, .. } => Some(exit),
+        _ => None,
+    }
+}
+
 /// Points each jump that lands on an unconditional `Jmp` at that jump's target, and turns a `Jmp` to a
 /// `Ret` into the `Ret`.
 pub fn thread_jumps(code: &mut [Op]) {
+    // A loop step falls through to its exit when done; a copy of it elsewhere jumps there.
+    for (i, op) in code.iter_mut().enumerate() {
+        if let Some(e) = step_exit(op) {
+            *e = i as u32 + 1;
+        }
+    }
     for i in 0..code.len() {
         let mut op = code[i];
         let Some(t) = target_mut(&mut op) else { continue };
@@ -442,8 +464,18 @@ pub fn thread_jumps(code: &mut [Op]) {
                 _ => break,
             }
         }
+        if let Some(e) = step_exit(&mut op) {
+            for _ in 0..8 {
+                match code.get(*e as usize) {
+                    Some(Op::Jmp { t: t2 }) if *t2 != *e => *e = *t2,
+                    _ => break,
+                }
+            }
+        }
+        // A jump to a return is the return, and a jump to a loop step is the step.
         if let Op::Jmp { t } = op
-            && let Some(r @ Op::Ret { .. }) = code.get(t as usize)
+            && let Some(r) = code.get(t as usize)
+            && (matches!(r, Op::Ret { .. }) || step_exit(&mut r.clone()).is_some())
         {
             op = *r;
         }
