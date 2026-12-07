@@ -55,6 +55,7 @@ const T_REC1: i64 = 10;
 const T_RC: i64 = 11;
 const T_LIST: i64 = 12;
 const T_GRID: i64 = 16;
+const T_RANGE: i64 = 17;
 const T_DATA: i64 = 18;
 /// The low byte of a native function's first result word when it failed (the error is in Vm::nerr).
 const ERR: u64 = 0xFF;
@@ -128,6 +129,13 @@ struct Layout {
     vec_ptr: i32,
     vec_len: i32,
     vec_cap: i32,
+    /// A long Text's bytes: TextObj's offset in its Rc, and String's pointer and length.
+    text_val: i32,
+    str_ptr: i32,
+    str_len: i32,
+    /// A Range's Rc: offsets of its two bounds.
+    range_lo: i32,
+    range_hi: i32,
 }
 
 fn probe() -> Option<Layout> {
@@ -143,6 +151,7 @@ fn probe() -> Option<Layout> {
         (Value::text("a text longer than fourteen bytes"), T_RC),
         (Value::list(vec![]), T_LIST),
         (Value::Grid(Rc::new(GridObj::default())), T_GRID),
+        (Value::range(1, 2), T_RANGE),
         (Value::data(77, vec![Value::list(vec![]); 3]), T_DATA),
     ];
     for (v, t) in &tags {
@@ -193,6 +202,30 @@ fn probe() -> Option<Layout> {
     if unsafe { *((bits_ref(&d).hi as usize + data_val as usize) as *const u32) } != 77 {
         return None;
     }
+    // Vm::gstate is a Vec<u8>: its data pointer must sit where Vec<Value>'s does.
+    let bytes: Vec<u8> = Vec::with_capacity(5);
+    // SAFETY: a Vec is three words.
+    let bw = unsafe { std::slice::from_raw_parts(&bytes as *const Vec<u8> as *const usize, 3) };
+    if bw[vec_ptr as usize / 8] != bytes.as_ptr() as usize {
+        return None;
+    }
+    let t = Value::text("a text of exactly thirty-three bytes");
+    let Value::Text(tr) = &t else { return None };
+    let traw = bits_ref(&t).hi as usize;
+    let text_val = (Rc::as_ptr(tr) as usize - traw) as i32;
+    // SAFETY: TextObj is repr(C): n, then the String, three words.
+    let sw = unsafe { std::slice::from_raw_parts((traw + text_val as usize + 8) as *const usize, 3) };
+    let str_len = 8 + sw.iter().position(|&w| w == tr.s.len())? as i32 * 8;
+    let str_ptr = 8 + sw.iter().position(|&w| w == tr.s.as_ptr() as usize)? as i32 * 8;
+    let rg = Value::range(-7, 9);
+    let rraw = bits_ref(&rg).hi as usize;
+    // SAFETY: a Range's Rc holds two i64s after the counts.
+    let rw = unsafe { std::slice::from_raw_parts((rraw + 16) as *const i64, 2) };
+    let (range_lo, range_hi) = match rw {
+        [-7, 9] => (16, 24),
+        [9, -7] => (24, 16),
+        _ => return None,
+    };
     Some(Layout {
         list_val,
         grid_val,
@@ -200,6 +233,11 @@ fn probe() -> Option<Layout> {
         vec_ptr,
         vec_len,
         vec_cap,
+        text_val,
+        str_ptr,
+        str_len,
+        range_lo,
+        range_hi,
     })
 }
 
@@ -2033,6 +2071,22 @@ impl Lower<'_> {
                 self.check_err(i, rlo);
                 self.set(dst, rlo, rhi);
             }
+            Op::Global { dst, g } => {
+                // A constant already computed is read in place; the first read computes it in the VM.
+                let slow = self.b.create_block();
+                let gs = self.b.ins().iadd_imm_s(self.vm, OFF_GSTATE as i64);
+                let gs = self.b.ins().load(I64, self.m_vm, gs, self.lay.vec_ptr);
+                let st = self.b.ins().uload8(I64, self.m_vm, gs, g as i32);
+                let done = self.b.ins().icmp_imm_s(IntCC::Equal, st, 2);
+                self.guard(done, slow);
+                let gv = self.b.ins().iadd_imm_s(self.vm, OFF_GLOBALS as i64);
+                let gv = self.b.ins().load(I64, self.m_vm, gv, self.lay.vec_ptr);
+                let lo = self.b.ins().load(I64, self.m_vm, gv, g as i32 * 16);
+                let hi = self.b.ins().load(I64, self.m_vm, gv, g as i32 * 16 + 8);
+                self.incref(lo, hi);
+                self.set(dst, lo, hi);
+                self.join(i, slow);
+            }
             Op::Cap { dst, i: c } => {
                 let vec = self.b.ins().iadd_imm_s(self.caps, 8);
                 let data = self.load(vec, self.lay.vec_ptr);
@@ -2143,10 +2197,19 @@ impl Lower<'_> {
                 self.slow_branch(i, slow, bt, be);
                 return true;
             }
-            Op::IterStep { top, exit, .. } | Op::CharsStep { top, exit, .. } => {
-                let st = self.step(i);
-                let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
-                self.brif(st, bt, be);
+            Op::CharsStep { src, idx, x, top, exit } => {
+                self.chars_step(i, src, idx, x, top, exit);
+                return true;
+            }
+            Op::IterStep {
+                src,
+                idx,
+                a,
+                b,
+                top,
+                exit,
+            } => {
+                self.iter_step(i, src, idx, a, b, top, exit);
                 return true;
             }
             Op::JmpCmp { t, .. } | Op::TextPat { t, .. } | Op::Try { t, .. } => {
@@ -2185,6 +2248,107 @@ impl Lower<'_> {
         self.goto(ok);
     }
 
+    /// `for c in chars(t)`: the next character when it is ASCII, inline; others through the VM.
+    fn chars_step(&mut self, i: usize, src: Reg, idx: Reg, x: Reg, top: u32, exit: u32) {
+        let slow = self.b.create_block();
+        let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
+        let off = self.int(idx, slow);
+        let (lo, hi) = self.rd(src);
+        let t = self.tag(lo);
+        let short = self.b.create_block();
+        let other = self.b.create_block();
+        let long = self.b.create_block();
+        let got = self.b.create_block();
+        self.b.append_block_param(got, I64);
+        let is_short = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_STEXT);
+        self.brif(is_short, short, other);
+        // A short Text's bytes are in its value: byte 2 on of its place in the spill area.
+        self.goto(short);
+        let len = self.b.ins().ushr_imm_s(lo, 8);
+        let len = self.b.ins().band_imm_s(len, 0xFF);
+        let more = self.b.ins().icmp(IntCC::UnsignedLessThan, off, len);
+        self.guard(more, be);
+        let at = self.b.ins().iadd(self.sp, off);
+        let m = self.m_reg[(src & !TAKE) as usize];
+        let byte = self.b.ins().uload8(I64, m, at, Self::off(src) + 2);
+        self.b.ins().jump(got, &[BlockArg::Value(byte)]);
+        self.goto(other);
+        let is_long = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_RC);
+        self.brif(is_long, long, slow);
+        self.goto(long);
+        let tobj = self.b.ins().iadd_imm_s(hi, self.lay.text_val as i64);
+        let len = self.load(tobj, self.lay.str_len);
+        let more = self.b.ins().icmp(IntCC::UnsignedLessThan, off, len);
+        self.guard(more, be);
+        let ptr = self.load(tobj, self.lay.str_ptr);
+        let at = self.b.ins().iadd(ptr, off);
+        let byte = self.b.ins().uload8(I64, self.m_heap, at, 0);
+        self.b.ins().jump(got, &[BlockArg::Value(byte)]);
+        self.goto(got);
+        let byte = self.b.block_params(got)[0];
+        let ascii = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, byte, 0x80);
+        self.guard(ascii, slow);
+        let count = self.int(idx + 1, slow);
+        let c = self.b.ins().ishl_imm_s(byte, 16);
+        let clo = self.b.ins().bor_imm_s(c, T_STEXT | 1 << 8);
+        let z = self.ic(0);
+        self.set(x, clo, z);
+        let off1 = self.b.ins().iadd_imm_s(off, 1);
+        self.set_int(idx, off1);
+        let count1 = self.b.ins().iadd_imm_s(count, 1);
+        self.set_int(idx + 1, count1);
+        self.jump(bt);
+        self.slow_branch(i, slow, bt, be);
+    }
+
+    /// `for x in xs` over a List or Range, inline; Sets, Maps and Grids through the VM.
+    #[allow(clippy::too_many_arguments)]
+    fn iter_step(&mut self, i: usize, src: Reg, idx: Reg, a: Reg, b: Reg, top: u32, exit: u32) {
+        let slow = self.b.create_block();
+        let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
+        let n = self.int(idx, slow);
+        let (lo, hi) = self.rd(src);
+        let t = self.tag(lo);
+        let is_list = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_LIST);
+        let n1 = self.b.ins().iadd_imm_s(n, 1);
+        let list = self.b.create_block();
+        let other = self.b.create_block();
+        self.brif(is_list, list, other);
+        // A List: the element, with its index first for `for i, x in xs`.
+        self.goto(list);
+        let (addr, inb) = self.list_slot_or(hi, n);
+        self.guard(inb, be);
+        let elo = self.load(addr, 0);
+        let ehi = self.load(addr, 8);
+        self.incref(elo, ehi);
+        if b != NO_REG {
+            self.set_int(a, n);
+            self.set(b, elo, ehi);
+        } else {
+            self.set(a, elo, ehi);
+        }
+        self.set_int(idx, n1);
+        self.jump(bt);
+        // A Range: lo + n while below hi.
+        self.goto(other);
+        let is_range = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_RANGE);
+        self.guard(is_range, slow);
+        let rlo = self.load(hi, self.lay.range_lo);
+        let rhi = self.load(hi, self.lay.range_hi);
+        let v = self.b.ins().iadd(rlo, n);
+        let more = self.b.ins().icmp(IntCC::SignedLessThan, v, rhi);
+        self.guard(more, be);
+        if b != NO_REG {
+            self.set_int(a, n);
+            self.set_int(b, v);
+        } else {
+            self.set_int(a, v);
+        }
+        self.set_int(idx, n1);
+        self.jump(bt);
+        self.slow_branch(i, slow, bt, be);
+    }
+
     /// Falls through when c holds, else jumps to t; the slow path asks the VM.
     fn branch_unless(&mut self, i: usize, c: V, t: u32, slow: Block) {
         let (bt, bn) = (self.blk(t as usize), self.next(i));
@@ -2207,19 +2371,18 @@ impl Lower<'_> {
     /// Floor division or remainder for x >= 0 and y >= 1 (where it is the machine's); other operands
     /// go to slow.
     fn divmod(&mut self, rem: bool, dst: Reg, x: V, y: V, slow: Block) {
-        let xn = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, x, 0);
+        // A divisor of 0 or below goes to the VM (division by zero, -1's overflow, the other sign).
         let yp = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y, 0);
-        let ok = self.b.ins().band(xn, yp);
-        self.guard(ok, slow);
-        let r = if rem {
-            // Both below 2^32: a 32-bit divide is quicker (as the VM's mod_int).
+        self.guard(yp, slow);
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I64);
+        let s64 = self.b.create_block();
+        if rem {
+            let s32 = self.b.create_block();
+            // Both in 0..2^32: a 32-bit divide is quicker (as the VM's mod_int).
             let y1 = self.b.ins().iadd_imm_s(y, -1);
             let o = self.b.ins().bor(x, y1);
             let small = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, o, 1 << 32);
-            let s32 = self.b.create_block();
-            let s64 = self.b.create_block();
-            let done = self.b.create_block();
-            self.b.append_block_param(done, I64);
             self.brif(small, s32, s64);
             self.goto(s32);
             let x32 = self.b.ins().ireduce(I32, x);
@@ -2227,14 +2390,24 @@ impl Lower<'_> {
             let r32 = self.b.ins().urem(x32, y32);
             let r = self.b.ins().uextend(I64, r32);
             self.b.ins().jump(done, &[BlockArg::Value(r)]);
-            self.goto(s64);
-            let r = self.b.ins().urem(x, y);
-            self.b.ins().jump(done, &[BlockArg::Value(r)]);
-            self.goto(done);
-            self.b.block_params(done)[0]
         } else {
-            self.b.ins().udiv(x, y)
+            self.jump(s64);
+        }
+        // Floor division: the remainder takes the divisor's sign (positive here).
+        self.goto(s64);
+        let q = self.b.ins().sdiv(x, y);
+        let r = self.b.ins().srem(x, y);
+        let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+        let v = if rem {
+            let ry = self.b.ins().iadd(r, y);
+            self.b.ins().select(neg, ry, r)
+        } else {
+            let q1 = self.b.ins().iadd_imm_s(q, -1);
+            self.b.ins().select(neg, q1, q)
         };
+        self.b.ins().jump(done, &[BlockArg::Value(v)]);
+        self.goto(done);
+        let r = self.b.block_params(done)[0];
         self.set_int(dst, r);
     }
 
@@ -2377,27 +2550,60 @@ impl Lower<'_> {
             return;
         }
         let slow = self.b.create_block();
-        let x = self.int(start, slow);
-        let lo = self.ic(if n == 1 { T_REC1 } else { T_REC2 } | (ctor as i64) << 32);
-        let hi = if n == 1 {
-            x
+        let (lo, hi) = if n == 1 {
+            let x = self.int(start, slow);
+            (self.ic(T_REC1 | (ctor as i64) << 32), x)
         } else {
-            let y = self.int(start + 1, slow);
-            for v in [x, y] {
-                let r = self.b.ins().ireduce(I32, v);
-                let s = self.b.ins().sextend(I64, r);
-                let fits = self.b.ins().icmp(IntCC::Equal, s, v);
-                self.guard(fits, slow);
-            }
+            let (x, cx) = self.rec_field(start, slow);
+            let (y, cy) = self.rec_field(start + 1, slow);
             let xl = self.b.ins().band_imm_s(x, 0xFFFF_FFFF);
             let yh = self.b.ins().ishl_imm_s(y, 32);
-            self.b.ins().bor(xl, yh)
+            let hi = self.b.ins().bor(xl, yh);
+            // The constructor word, with a flag for each field that is a character.
+            let f0 = self.b.ins().ishl_imm_s(cx, 31 + 32);
+            let f1 = self.b.ins().ishl_imm_s(cy, 30 + 32);
+            let fl = self.b.ins().bor(f0, f1);
+            let lo = self.b.ins().bor_imm_s(fl, T_REC2 | (ctor as i64) << 32);
+            (lo, hi)
         };
         for r in start..start + n {
             self.def_unit(r);
         }
         self.set(dst, lo, hi);
         self.join(i, slow);
+    }
+
+    /// A field of a packed Rec2 from register r (Value::rec2): an Int that fits an i32 (flag 0), or a
+    /// one-character ASCII Text as its code (flag 1); anything else goes to slow.
+    fn rec_field(&mut self, r: Reg, slow: Block) -> (V, V) {
+        let fit = |l: &mut Self, v: V| {
+            let n = l.b.ins().ireduce(I32, v);
+            let s = l.b.ins().sextend(I64, n);
+            l.b.ins().icmp(IntCC::Equal, s, v)
+        };
+        let z = self.ic(0);
+        if self.kind(r) == K::Int {
+            let x = self.b.use_var(self.var(r));
+            let ok = fit(self, x);
+            self.guard(ok, slow);
+            return (x, z);
+        }
+        let (lo, hi) = self.rd(r);
+        let t = self.tag(lo);
+        let is_int = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_INT);
+        let fits = fit(self, hi);
+        let int_ok = self.b.ins().band(is_int, fits);
+        // A one-character ASCII Text: tag, length 1, then a byte below 0x80 (SText's layout).
+        let head = self.b.ins().band_imm_s(lo, 0x80_FF_FF);
+        let is_char = self.b.ins().icmp_imm_s(IntCC::Equal, head, T_STEXT | 1 << 8);
+        let ok = self.b.ins().bor(int_ok, is_char);
+        self.guard(ok, slow);
+        let code = self.b.ins().ushr_imm_s(lo, 16);
+        let code = self.b.ins().band_imm_s(code, 0x7F);
+        let v = self.b.ins().select(is_int, hi, code);
+        let one = self.ic(1);
+        let flag = self.b.ins().select(is_int, z, one);
+        (v, flag)
     }
 
     fn field_at(&mut self, i: usize, dst: Reg, x: Reg, f: i64) {
@@ -2605,6 +2811,8 @@ static DUMMY: u32 = 0;
 const OFF_STACK_LIMIT: usize = std::mem::offset_of!(Vm<'static>, stack_limit);
 const OFF_NDEPTH: usize = std::mem::offset_of!(Vm<'static>, ndepth);
 const OFF_NMAX: usize = std::mem::offset_of!(Vm<'static>, nmax);
+const OFF_GLOBALS: usize = std::mem::offset_of!(Vm<'static>, globals);
+const OFF_GSTATE: usize = std::mem::offset_of!(Vm<'static>, gstate);
 
 fn int_cc(op: BinOp) -> IntCC {
     match op {

@@ -38,6 +38,8 @@ impl Eq for SmallStr {}
 
 const _: () = assert!(std::mem::size_of::<SmallStr>() == 1 + SMALL && SMALL + 1 == 15);
 
+/// repr(C): native code reads s at a fixed offset (native.rs).
+#[repr(C)]
 pub struct TextObj {
     /// Length in code points, so `length` is O(1) and ASCII text (n == s.len()) slices by byte.
     pub n: usize,

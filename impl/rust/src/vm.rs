@@ -71,8 +71,9 @@ pub struct Vm<'p> {
     pub prog: &'p Program,
     regs: Vec<Value>,
     frames: Vec<Frame>,
-    globals: Vec<Value>,
-    gstate: Vec<u8>,
+    /// Constants' values once computed (gstate 2); native code reads them in place.
+    pub globals: Vec<Value>,
+    pub gstate: Vec<u8>,
     /// Skip contracts and trace.
     pub release: bool,
     pub max_depth: usize,
