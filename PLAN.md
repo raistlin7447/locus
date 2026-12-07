@@ -145,6 +145,12 @@
   4. Fuse `.map(f).max()` / `.min()` / `.sum()` into one loop with no List: 0.26 ms here, every day.
   5. AoC2026 scripts: stop counting commands at the last answer; time on an idle machine.
   Rust's lead (Vec adjacency by index, Vec distances) is out of an interpreter's reach.
+  Friends: nforrester (Rust, 9 ms whole process against Locus's 17 ms re-timed idle) also flood-filled
+  from all four corners at once and took the last light reached, the second independent use of a
+  multi-source BFS (item 2). For part 2 he found the four edges and matched BFS distances from lights 1,
+  2 and 3 to each edge against the given coordinates over the eight orientations; Perry solved the
+  homogeneous 3x3 transform with numpy. Locus's integer Cramer's rule took 10 lines and no library, so
+  no matrix stdlib yet; record it if a second day needs linear algebra.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
