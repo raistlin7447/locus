@@ -22,11 +22,6 @@ pub type Reg = u32;
 /// Marks an operand register whose value is moved out rather than cloned.
 pub const TAKE: Reg = 1 << 31;
 
-#[inline]
-pub fn reg(r: Reg) -> usize {
-    (r & !TAKE) as usize
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
     Const {
@@ -67,6 +62,11 @@ pub enum Op {
     BuiltinV {
         dst: Reg,
         b: u32,
+    },
+    /// `Some(x)`.
+    Some {
+        dst: Reg,
+        x: Reg,
     },
     /// A closure capturing the values in registers start..start+n.
     Closure {
@@ -306,7 +306,6 @@ pub enum Op {
         dst: Reg,
         proto: u32,
         start: Reg,
-        n: u32,
     },
     CallB {
         dst: Reg,
@@ -363,18 +362,78 @@ pub enum Op {
         end: Reg,
         top: u32,
     },
-    /// The next element of the List, Set, Map or Range in src at position idx (then idx += 1) into a
-    /// (with b: the index or key, then the element or value); jumps to t when done.
-    IterNext {
+    /// A loop's step, at the bottom: when the List, Set, Map or Range in src has an element at position
+    /// idx, puts it in a (with b: the index or key, then the element or value), adds 1 to idx and
+    /// jumps to top; otherwise falls through.
+    IterStep {
         src: Reg,
         idx: Reg,
         a: Reg,
         b: Reg,
-        t: u32,
+        top: u32,
+    },
+    /// IterStep for a List and one register.
+    ListStep {
+        src: Reg,
+        idx: Reg,
+        x: Reg,
+        top: u32,
+    },
+    /// `for Pair(x, y) in xs`: binds the element's two fields to a and a + 1.
+    ListPairStep {
+        src: Reg,
+        idx: Reg,
+        a: Reg,
+        top: u32,
     },
 }
 
-pub const NO_REG: Reg = u32::MAX & !TAKE;
+/// The jump target of an instruction, if it has one.
+pub fn target_mut(op: &mut Op) -> Option<&mut u32> {
+    match op {
+        Op::Jmp { t }
+        | Op::JmpF { t, .. }
+        | Op::JmpT { t, .. }
+        | Op::JmpCmp { t, .. }
+        | Op::JmpCmpI { t, .. }
+        | Op::JmpCmpIK { t, .. }
+        | Op::JmpCmpF { t, .. }
+        | Op::JmpEqT { t, .. }
+        | Op::JmpNotTag { t, .. }
+        | Op::TextPat { t, .. }
+        | Op::JmpRelease { t }
+        | Op::Try { t, .. }
+        | Op::ForRange { t, .. } => Some(t),
+        Op::RangeNext { top, .. }
+        | Op::IterStep { top, .. }
+        | Op::ListStep { top, .. }
+        | Op::ListPairStep { top, .. } => Some(top),
+        _ => None,
+    }
+}
+
+/// Points each jump that lands on an unconditional `Jmp` at that jump's target, and turns a `Jmp` to a
+/// `Ret` into the `Ret`.
+pub fn thread_jumps(code: &mut [Op]) {
+    for i in 0..code.len() {
+        let mut op = code[i];
+        let Some(t) = target_mut(&mut op) else { continue };
+        for _ in 0..8 {
+            match code.get(*t as usize) {
+                Some(Op::Jmp { t: t2 }) if *t2 != *t => *t = *t2,
+                _ => break,
+            }
+        }
+        if let Op::Jmp { t } = op
+            && let Some(r @ Op::Ret { .. }) = code.get(t as usize)
+        {
+            op = *r;
+        }
+        code[i] = op;
+    }
+}
+
+pub const NO_REG: Reg = !TAKE;
 
 #[derive(Clone, Debug)]
 pub struct TextPat {
@@ -401,10 +460,10 @@ impl TextPat {
         }
         let mut pos = pos0;
         let mut caps = Vec::with_capacity(k);
-        for i in 1..k {
-            let j = t[pos..end].find(self.lits[i].as_str())?;
+        for lit in &self.lits[1..k] {
+            let j = t[pos..end].find(lit.as_str())?;
             caps.push(&t[pos..pos + j]);
-            pos += j + self.lits[i].len();
+            pos += j + lit.len();
         }
         caps.push(&t[pos..end]);
         Some(caps)

@@ -292,13 +292,6 @@ impl Value {
     pub fn field(&self, i: usize) -> &Value {
         &self.fields()[i]
     }
-
-    pub fn as_int(&self) -> Option<i64> {
-        match self {
-            Value::Int(n) => Some(*n),
-            _ => None,
-        }
-    }
 }
 
 // ---- maps and sets ----
@@ -417,11 +410,6 @@ impl KeyIndex {
             self.slots[i] = p as u32 + 1;
         }
     }
-
-    fn clear(&mut self) {
-        self.slots.clear();
-        self.used = 0;
-    }
 }
 
 #[derive(Clone, Default)]
@@ -484,16 +472,6 @@ impl MapObj {
         self.vals.pop();
         true
     }
-
-    pub fn clear(&mut self) {
-        self.keys.clear();
-        self.vals.clear();
-        self.idx.clear();
-    }
-
-    pub fn len(&self) -> usize {
-        self.keys.len()
-    }
 }
 
 #[derive(Clone, Default)]
@@ -528,11 +506,6 @@ impl SetObj {
         }
         self.items.pop();
         true
-    }
-
-    pub fn clear(&mut self) {
-        self.items.clear();
-        self.idx.clear();
     }
 
     pub fn from_items(items: impl IntoIterator<Item = Value>) -> SetObj {
@@ -614,12 +587,12 @@ pub fn key_hash(v: &Value) -> u64 {
         Value::SText(_) | Value::Text(_) => {
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
             let s = v.str().as_bytes();
-            let mut chunks = s.chunks_exact(8);
-            for c in &mut chunks {
-                h = (h.rotate_left(5) ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(0x51_7cc1_b727_220a_95);
+            let (chunks, rest) = s.as_chunks::<8>();
+            for c in chunks {
+                h = (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95);
             }
-            for &b in chunks.remainder() {
-                h = (h.rotate_left(5) ^ b as u64).wrapping_mul(0x51_7cc1_b727_220a_95);
+            for &b in rest {
+                h = (h.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
             }
             mix(h ^ s.len() as u64)
         }
@@ -875,7 +848,7 @@ pub fn format_float(f: f64) -> String {
     let digits: String = mant.chars().filter(|c| *c != '.').collect();
     let neg = if f < 0.0 { "-" } else { "" };
     let nd = digits.len() as i32;
-    if exp < -4 || exp >= 6 {
+    if !(-4..6).contains(&exp) {
         let mut s = String::from(neg);
         s.push_str(&digits[..1]);
         if digits.len() > 1 {

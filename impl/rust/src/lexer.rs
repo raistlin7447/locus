@@ -28,10 +28,9 @@ pub struct Token {
     pub end: usize,
 }
 
-/// A `//` comment: its position and byte offsets (from the slashes to the line's end).
+/// A `//` comment: its byte offsets (from the slashes to the line's end).
 #[derive(Clone, Copy, Debug)]
 pub struct Comment {
-    pub pos: Pos,
     pub off: usize,
     pub end: usize,
 }
@@ -130,12 +129,11 @@ pub fn lex_all(file: &str, src: &str) -> Result<(Vec<Token>, Vec<Comment>), Diag
             continue;
         }
         if c == b'/' && i + 1 < b.len() && b[i + 1] == b'/' {
-            let pos = Pos::new(line, col);
             let off = i;
             while i < b.len() && b[i] != b'\n' {
                 adv!(1);
             }
-            comments.push(Comment { pos, off, end: i });
+            comments.push(Comment { off, end: i });
             continue;
         }
         let pos = Pos::new(line, col);

@@ -221,7 +221,9 @@ impl<'a, 'm> Gen<'a, 'm> {
     }
 
     fn end_func(&mut self) -> Proto {
-        self.fs.pop().unwrap().proto
+        let mut p = self.fs.pop().unwrap().proto;
+        thread_jumps(&mut p.code);
+        p
     }
 
     fn emit(&mut self, pos: Pos, op: Op) -> usize {
@@ -242,23 +244,10 @@ impl<'a, 'm> Gen<'a, 'm> {
     }
 
     fn patch_to(&mut self, at: usize, to: u32) {
-        match &mut self.f().proto.code[at] {
-            Op::Jmp { t }
-            | Op::JmpF { t, .. }
-            | Op::JmpT { t, .. }
-            | Op::JmpCmp { t, .. }
-            | Op::JmpCmpI { t, .. }
-            | Op::JmpCmpIK { t, .. }
-            | Op::JmpCmpF { t, .. }
-            | Op::JmpEqT { t, .. }
-            | Op::JmpNotTag { t, .. }
-            | Op::TextPat { t, .. }
-            | Op::JmpRelease { t }
-            | Op::Try { t, .. }
-            | Op::ForRange { t, .. }
-            | Op::IterNext { t, .. } => *t = to,
-            Op::RangeNext { top, .. } => *top = to,
-            op => panic!("patch of {op:?}"),
+        let op = &mut self.f().proto.code[at];
+        match target_mut(op) {
+            Some(t) => *t = to,
+            None => panic!("patch of {op:?}"),
         }
     }
 
@@ -1422,18 +1411,15 @@ impl<'a, 'm> Gen<'a, 'm> {
             self.check_effects(e.pos, name, &effs);
             let proto = self.def_proto(name);
             let start = self.args_consecutive(args);
-            self.emit(
-                e.pos,
-                Op::CallDef {
-                    dst,
-                    proto,
-                    start,
-                    n: args.len() as u32,
-                },
-            );
+            self.emit(e.pos, Op::CallDef { dst, proto, start });
             return;
         }
         if let Some(ci) = self.c.ctor(name).cloned() {
+            if ci.id == crate::compiler::SOME_ID && args.len() == 1 {
+                let x = self.expr_any(&args[0]);
+                self.emit(e.pos, Op::Some { dst, x });
+                return;
+            }
             if args.len() != ci.fields.len() {
                 self.err(
                     e.pos,
@@ -1757,10 +1743,12 @@ impl<'a, 'm> Gen<'a, 'm> {
     }
 
     fn if_expr(&mut self, pos: Pos, conds: &[Expr], thens: &[Block], els: Option<&Block>, dst: Option<Reg>) {
-        if dst.is_some() && els.is_none() {
+        if let Some(d) = dst
+            && els.is_none()
+        {
             // An `if` without `else` is Unit, whichever branch runs.
             self.if_expr(pos, conds, thens, None, None);
-            self.emit(pos, Op::Unit { dst: dst.unwrap() });
+            self.emit(pos, Op::Unit { dst: d });
             return;
         }
         let mut ends = vec![];
@@ -1834,7 +1822,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                 self.patch(j);
             }
         }
-        if own {
+        if own && self.c.ty_at(scrut).is_none_or(|t| self.c.ty.may_hold_collection(t)) {
             self.emit(e.pos, Op::Clear { r: tmp });
         }
     }
@@ -2059,20 +2047,49 @@ impl<'a, 'm> Gen<'a, 'm> {
             };
             regs.push(r);
         }
+        // `for Pair(x, y) in xs` over a List binds the fields straight from the element.
+        let is_list = self.ty_name(iter).as_deref() == Some("List");
+        let pair_ok = self.c.ctor("Pair").is_some_and(|c| c.ty == "Pair");
+        let mut pair_fields = None;
+        if is_list
+            && pats.len() == 1
+            && pair_ok
+            && let PatKind::Ctor { name, args } = &pats[0].kind
+            && name == "Pair"
+            && args.len() == 2
+            && args.iter().all(irrefutable)
+        {
+            let a = self.alloc_n(2);
+            for (k, p) in args.iter().enumerate() {
+                if let PatKind::Bind(n) = &p.kind {
+                    self.check_var_name(p.pos, n);
+                }
+                let _ = k;
+            }
+            pair_fields = Some((a, args));
+        }
         let (a, b) = (regs[0], if regs.len() > 1 { regs[1] } else { NO_REG });
+        let entry = self.emit(pos, Op::Jmp { t: 0 });
         let top = self.here();
-        let exit = self.emit(pos, Op::IterNext { src, idx, a, b, t: 0 });
-        for (i, p) in pats.iter().enumerate() {
-            match &p.kind {
-                PatKind::Bind(n) => self.bind(n, regs[i], false),
-                PatKind::Wild => {}
-                _ => self.pattern_or_fail(
-                    pos,
-                    regs[i],
-                    p,
-                    "element does not match the `for` pattern",
-                    "E-RT-FOR-PATTERN",
-                ),
+        if let Some((fa, args)) = pair_fields {
+            for (k, p) in args.iter().enumerate() {
+                if let PatKind::Bind(n) = &p.kind {
+                    self.bind(n, fa + k as u32, false);
+                }
+            }
+        } else {
+            for (i, p) in pats.iter().enumerate() {
+                match &p.kind {
+                    PatKind::Bind(n) => self.bind(n, regs[i], false),
+                    PatKind::Wild => {}
+                    _ => self.pattern_or_fail(
+                        pos,
+                        regs[i],
+                        p,
+                        "element does not match the `for` pattern",
+                        "E-RT-FOR-PATTERN",
+                    ),
+                }
             }
         }
         self.f().loops.push(LoopCtx::default());
@@ -2081,10 +2098,14 @@ impl<'a, 'm> Gen<'a, 'm> {
         self.pop(m);
         let lp = self.f().loops.pop().unwrap();
         for j in lp.continues {
-            self.patch_to(j, top);
+            self.patch(j);
         }
-        self.emit(pos, Op::Jmp { t: top });
-        self.patch(exit);
+        self.patch(entry);
+        match pair_fields {
+            Some((fa, _)) => self.emit(pos, Op::ListPairStep { src, idx, a: fa, top }),
+            None if is_list && b == NO_REG => self.emit(pos, Op::ListStep { src, idx, x: a, top }),
+            None => self.emit(pos, Op::IterStep { src, idx, a, b, top }),
+        };
         for j in lp.breaks {
             self.patch(j);
         }
@@ -2282,7 +2303,8 @@ impl<'a, 'm> Gen<'a, 'm> {
         self.f().ret = ret;
         self.expr_to(body, ret);
         self.epilogue(pos, &[]);
-        let inner = self.fs.pop().unwrap();
+        let mut inner = self.fs.pop().unwrap();
+        thread_jumps(&mut inner.proto.code);
         self.protos[idx as usize] = inner.proto;
         let n = inner.caps.len() as u32;
         let start = self.alloc_n(n);

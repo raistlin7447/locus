@@ -154,7 +154,7 @@ pub fn analyze(m: &Module) -> Compiler<'_> {
 }
 
 fn finish_diags(d: &mut [Diag]) {
-    d.sort_by(|a, b| a.pos.cmp(&b.pos));
+    d.sort_by_key(|a| a.pos);
 }
 
 impl<'m> Compiler<'m> {
@@ -708,7 +708,7 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// The candidate nearest to name by edit distance, if any is within 2 edits (ties: the first in order).
-pub fn closest(name: &str, cands: &mut Vec<String>) -> String {
+pub fn closest(name: &str, cands: &mut [String]) -> String {
     cands.sort();
     let (mut best, mut bd) = (String::new(), 3);
     for c in cands.iter() {

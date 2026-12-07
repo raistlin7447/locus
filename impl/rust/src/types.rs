@@ -240,6 +240,22 @@ impl Types {
         (0..na.args.len()).all(|i| self.same(na.args[i], nb.args[i]))
     }
 
+    /// Whether the type, once solved, can hold a collection that copy-on-write tracks. Unknown and
+    /// rigid types might.
+    pub fn may_hold_collection(&self, t: Ty) -> bool {
+        let n = &self.nodes[self.prune(t) as usize];
+        if n.name.is_empty() || n.rigid {
+            return true;
+        }
+        match &*n.name {
+            "Int" | "Float" | "Bool" | "Text" | "Unit" | "Range" => false,
+            "Option" | "List" | "Set" | "Map" | "Heap" | "Result" | "Pair" | "Fn" => {
+                n.name.as_ref() != "Option" || self.may_hold_collection(n.args[0])
+            }
+            _ => true,
+        }
+    }
+
     pub fn scalar(&self, t: Ty) -> Scalar {
         let n = &self.nodes[self.prune(t) as usize];
         if n.rigid {
@@ -251,19 +267,6 @@ impl Types {
             "Bool" => Scalar::Bool,
             "Text" => Scalar::Text,
             _ => Scalar::Any,
-        }
-    }
-
-    /// Whether the type, once solved, can hold a collection that copy-on-write tracks. Unknown and
-    /// rigid types might.
-    pub fn may_hold_collection(&self, t: Ty) -> bool {
-        let n = &self.nodes[self.prune(t) as usize];
-        if n.name.is_empty() || n.rigid {
-            return true;
-        }
-        match &*n.name {
-            "Int" | "Float" | "Bool" | "Text" | "Unit" | "Range" => false,
-            _ => true,
         }
     }
 }

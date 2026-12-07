@@ -1509,7 +1509,7 @@ fn to_int_f(vm: &mut Vm, name: &str, v: &Value, f: fn(f64) -> f64) -> R<Value> {
         Value::Int(n) => Ok(Value::Int(*n)),
         Value::Float(x) => {
             let r = f(*x);
-            if r.is_nan() || r >= 9.223_372_036_854_775_807e18 || r < -9.223_372_036_854_775_808e18 {
+            if r.is_nan() || r >= 9.223_372_036_854_776e18 || r < -9.223_372_036_854_776e18 {
                 return Err(rt(
                     "E-RT-OVERFLOW",
                     format!("{name}({}) does not fit in Int", format_float(*x)),

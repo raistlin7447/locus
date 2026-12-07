@@ -118,19 +118,6 @@ impl BinOp {
             o => o,
         }
     }
-
-    /// The comparison that holds exactly when this one does not.
-    pub fn negated(self) -> BinOp {
-        match self {
-            BinOp::Lt => BinOp::Ge,
-            BinOp::Le => BinOp::Gt,
-            BinOp::Gt => BinOp::Le,
-            BinOp::Ge => BinOp::Lt,
-            BinOp::Eq => BinOp::Ne,
-            BinOp::Ne => BinOp::Eq,
-            o => o,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -312,14 +299,6 @@ impl Block {
     /// The position of the last statement, or `def` when the block is empty.
     pub fn last_pos(&self, def: Pos) -> Pos {
         self.stmts.last().map_or(def, |s| s.pos())
-    }
-
-    /// The final expression, when the block ends in one.
-    pub fn tail(&self) -> Option<&Expr> {
-        match self.stmts.last() {
-            Some(Stmt::Expr { x, .. }) => Some(x),
-            _ => None,
-        }
     }
 }
 

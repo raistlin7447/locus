@@ -426,66 +426,78 @@ impl<'p> Vm<'p> {
     }
 
     /// Executes until the frame at index `stop` returns, and yields its result.
+    ///
+    /// Registers are reached through a raw pointer to the running frame's first register. The register
+    /// file only reallocates when a frame is pushed (a call here, or a builtin calling back into Locus),
+    /// so the pointer is reloaded after every instruction that can do that. Codegen guarantees every
+    /// register index is below the proto's `nregs`, which push_frame made room for.
     fn run(&mut self, stop: usize) -> R<Value> {
         let prog: &'p Program = self.prog;
         let mut fi = self.frames.len() - 1;
-        let mut proto = &prog.protos[self.frames[fi].proto as usize];
+        let mut proto: &'p Proto = &prog.protos[self.frames[fi].proto as usize];
         let mut code: &'p [Op] = &proto.code;
         let mut ip = self.frames[fi].ip as usize;
         let mut base = self.frames[fi].base as usize;
+        let mut regs: *mut Value = unsafe { self.regs.as_mut_ptr().add(base) };
 
+        // SAFETY (for every use below): `regs` points at this frame's registers, all below nregs.
         macro_rules! r {
             ($x:expr) => {
-                self.regs[base + ($x & !TAKE) as usize]
+                unsafe { &mut *regs.add(($x & !TAKE) as usize) }
             };
         }
         macro_rules! get {
             ($x:expr) => {{
                 let x = $x;
                 if x & TAKE != 0 {
-                    std::mem::take(&mut self.regs[base + (x & !TAKE) as usize])
+                    std::mem::take(r!(x))
                 } else {
-                    self.regs[base + x as usize].clone()
+                    r!(x).clone()
                 }
+            }};
+        }
+        macro_rules! reload {
+            () => {
+                regs = unsafe { self.regs.as_mut_ptr().add(base) };
+            };
+        }
+        macro_rules! err {
+            ($e:expr) => {{
+                self.frames[fi].ip = ip as u32;
+                return Err(self.unwind($e, stop));
             }};
         }
         macro_rules! tri {
             ($e:expr) => {
                 match $e {
                     Ok(v) => v,
-                    Err(e) => {
-                        self.frames[fi].ip = ip as u32;
-                        return Err(self.unwind(e, stop));
-                    }
+                    Err(e) => err!(e),
                 }
             };
         }
         macro_rules! fail {
-            ($code:expr, $($arg:tt)*) => {{
-                let e = rt($code, format!($($arg)*));
-                tri!(Err::<(), _>(e))
-            }};
+            ($code:expr, $($arg:tt)*) => {
+                err!(rt($code, format!($($arg)*)))
+            };
         }
         macro_rules! int {
             ($x:expr) => {
-                match r!($x) {
+                match *r!($x) {
                     Value::Int(n) => n,
                     ref v => {
                         let s = self.show(v);
-                        fail!("E-RT-TYPE", "expected an Int, got {}", s);
-                        0
+                        fail!("E-RT-TYPE", "expected an Int, got {}", s)
                     }
                 }
             };
         }
         macro_rules! float {
             ($x:expr) => {
-                match r!($x) {
+                match *r!($x) {
                     Value::Float(n) => n,
                     ref v => {
                         let s = self.show(v);
-                        fail!("E-RT-TYPE", "expected a Float, got {}", s);
-                        0.0
+                        fail!("E-RT-TYPE", "expected a Float, got {}", s)
                     }
                 }
             };
@@ -493,116 +505,129 @@ impl<'p> Vm<'p> {
         macro_rules! switch_to_top {
             () => {
                 fi = self.frames.len() - 1;
-                proto = &prog.protos[self.frames[fi].proto as usize];
+                let f = &self.frames[fi];
+                proto = &prog.protos[f.proto as usize];
                 code = &proto.code;
-                ip = self.frames[fi].ip as usize;
-                base = self.frames[fi].base as usize;
+                ip = f.ip as usize;
+                base = f.base as usize;
+                reload!();
+            };
+        }
+        macro_rules! save_ip {
+            () => {
+                self.frames[fi].ip = ip as u32;
             };
         }
 
         loop {
-            let op = code[ip];
+            // SAFETY: every proto ends in Ret, Jmp or Fail, so ip stays inside code.
+            let op = unsafe { *code.get_unchecked(ip) };
             ip += 1;
             match op {
-                Op::Const { dst, k } => r!(dst) = proto.consts[k as usize].clone(),
-                Op::IntK { dst, v } => r!(dst) = Value::Int(v as i64),
-                Op::Unit { dst } => r!(dst) = Value::Unit,
-                Op::Bool { dst, v } => r!(dst) = Value::Bool(v),
+                Op::Const { dst, k } => *r!(dst) = unsafe { proto.consts.get_unchecked(k as usize) }.clone(),
+                Op::IntK { dst, v } => *r!(dst) = Value::Int(v as i64),
+                Op::Unit { dst } => *r!(dst) = Value::Unit,
+                Op::Bool { dst, v } => *r!(dst) = Value::Bool(v),
                 Op::Move { dst, src } => {
                     let v = get!(src);
-                    r!(dst) = v;
+                    *r!(dst) = v;
                 }
-                Op::Clear { r } => r!(r) = Value::Unit,
+                Op::Clear { r } => *r!(r) = Value::Unit,
                 Op::Global { dst, g } => {
-                    self.frames[fi].ip = ip as u32;
-                    let v = tri!(self.global(g as usize));
-                    r!(dst) = v;
+                    save_ip!();
+                    let v = self.global(g as usize);
+                    reload!();
+                    let v = tri!(v);
+                    *r!(dst) = v;
                 }
                 Op::Cap { dst, i } => {
                     let v = self.frames[fi].caps.as_ref().unwrap().caps[i as usize].clone();
-                    r!(dst) = v;
+                    *r!(dst) = v;
                 }
                 Op::Func { dst, proto: p } => {
-                    r!(dst) = Value::Func(Rc::new(Closure { proto: p, caps: vec![] }));
+                    *r!(dst) = Value::Func(Rc::new(Closure { proto: p, caps: vec![] }));
                 }
-                Op::BuiltinV { dst, b } => r!(dst) = Value::Builtin(b),
+                Op::BuiltinV { dst, b } => *r!(dst) = Value::Builtin(b),
                 Op::Closure {
                     dst,
                     proto: p,
                     start,
                     n,
                 } => {
-                    let s = base + start as usize;
-                    let caps: Vec<Value> = (s..s + n as usize).map(|i| std::mem::take(&mut self.regs[i])).collect();
-                    r!(dst) = Value::Func(Rc::new(Closure { proto: p, caps }));
+                    let caps: Vec<Value> = (start..start + n).map(|i| std::mem::take(r!(i))).collect();
+                    *r!(dst) = Value::Func(Rc::new(Closure { proto: p, caps }));
+                }
+                Op::Some { dst, x } => {
+                    let v = get!(x);
+                    *r!(dst) = Value::some(v);
                 }
 
                 Op::AddI { dst, a, b } => {
                     let v = tri!(add_int(int!(a), int!(b)));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::SubI { dst, a, b } => {
                     let v = tri!(sub_int(int!(a), int!(b)));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::MulI { dst, a, b } => {
                     let v = tri!(mul_int(int!(a), int!(b)));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::DivI { dst, a, b } => {
                     let v = tri!(div_int(int!(a), int!(b)));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::ModI { dst, a, b } => {
                     let v = tri!(mod_int(int!(a), int!(b)));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::AddIK { dst, a, k } => {
                     let v = tri!(add_int(int!(a), k as i64));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::SubIK { dst, a, k } => {
                     let v = tri!(sub_int(int!(a), k as i64));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::MulIK { dst, a, k } => {
                     let v = tri!(mul_int(int!(a), k as i64));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::DivIK { dst, a, k } => {
                     let v = tri!(div_int(int!(a), k as i64));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::ModIK { dst, a, k } => {
                     let v = tri!(mod_int(int!(a), k as i64));
-                    r!(dst) = Value::Int(v);
+                    *r!(dst) = Value::Int(v);
                 }
                 Op::ArithF { op, dst, a, b } => {
                     let v = arith_f(op, float!(a), float!(b));
-                    r!(dst) = Value::Float(v);
+                    *r!(dst) = Value::Float(v);
                 }
                 Op::CmpI { op, dst, a, b } => {
                     let v = holds_i(op, int!(a), int!(b));
-                    r!(dst) = Value::Bool(v);
+                    *r!(dst) = Value::Bool(v);
                 }
                 Op::CmpF { op, dst, a, b } => {
                     let v = holds_f(op, float!(a), float!(b));
-                    r!(dst) = Value::Bool(v);
+                    *r!(dst) = Value::Bool(v);
                 }
                 Op::EqT { neg, dst, a, b } => {
-                    let v = equal(&r!(a), &r!(b)) != neg;
-                    r!(dst) = Value::Bool(v);
+                    let v = equal(r!(a), r!(b)) != neg;
+                    *r!(dst) = Value::Bool(v);
                 }
                 Op::ConcatT { dst, a, b } => {
-                    let v = concat_text(&r!(a), &r!(b));
-                    r!(dst) = v;
+                    let v = concat_text(r!(a), r!(b));
+                    *r!(dst) = v;
                 }
                 Op::Bin { op, dst, a, b } => {
-                    let v = tri!(self.binop(op, &r!(a), &r!(b)));
-                    r!(dst) = v;
+                    let v = tri!(self.binop(op, r!(a), r!(b)));
+                    *r!(dst) = v;
                 }
                 Op::Neg { dst, a } => {
-                    let v = match r!(a) {
+                    let v = match *r!(a) {
                         Value::Int(n) => {
                             if n == i64::MIN {
                                 fail!("E-RT-OVERFLOW", "integer overflow negating {}", n);
@@ -612,39 +637,37 @@ impl<'p> Vm<'p> {
                         Value::Float(f) => Value::Float(-f),
                         ref v => {
                             let s = self.show(v);
-                            fail!("E-RT-TYPE", "cannot negate {}", s);
-                            Value::Unit
+                            fail!("E-RT-TYPE", "cannot negate {}", s)
                         }
                     };
-                    r!(dst) = v;
+                    *r!(dst) = v;
                 }
                 Op::Not { dst, a } => {
-                    let v = match r!(a) {
+                    let v = match *r!(a) {
                         Value::Bool(b) => !b,
                         ref v => {
                             let s = self.show(v);
-                            fail!("E-RT-TYPE", "`not` needs a Bool, got {}", s);
-                            false
+                            fail!("E-RT-TYPE", "`not` needs a Bool, got {}", s)
                         }
                     };
-                    r!(dst) = Value::Bool(v);
+                    *r!(dst) = Value::Bool(v);
                 }
 
                 Op::Jmp { t } => ip = t as usize,
-                Op::JmpF { c, t } => match r!(c) {
+                Op::JmpF { c, t } => match *r!(c) {
                     Value::Bool(false) => ip = t as usize,
                     Value::Bool(true) => {}
                     ref v => {
                         let s = self.show(v);
-                        fail!("E-RT-TYPE", "condition must be a Bool, got {}", s);
+                        fail!("E-RT-TYPE", "condition must be a Bool, got {}", s)
                     }
                 },
-                Op::JmpT { c, t } => match r!(c) {
+                Op::JmpT { c, t } => match *r!(c) {
                     Value::Bool(true) => ip = t as usize,
                     Value::Bool(false) => {}
                     ref v => {
                         let s = self.show(v);
-                        fail!("E-RT-TYPE", "condition must be a Bool, got {}", s);
+                        fail!("E-RT-TYPE", "condition must be a Bool, got {}", s)
                     }
                 },
                 Op::JmpCmpI { op, a, b, t } => {
@@ -653,7 +676,7 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::JmpCmpIK { op, a, k, t } => {
-                    let hold = match r!(a) {
+                    let hold = match *r!(a) {
                         Value::Int(n) => holds_i(op, n, k as i64),
                         ref v => tri!(self.holds(op, v, &Value::Int(k as i64))),
                     };
@@ -667,12 +690,12 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::JmpEqT { neg, a, b, t } => {
-                    if equal(&r!(a), &r!(b)) == neg {
+                    if equal(r!(a), r!(b)) == neg {
                         ip = t as usize;
                     }
                 }
                 Op::JmpCmp { op, a, b, t } => {
-                    if !tri!(self.holds(op, &r!(a), &r!(b))) {
+                    if !tri!(self.holds(op, r!(a), r!(b))) {
                         ip = t as usize;
                     }
                 }
@@ -702,7 +725,7 @@ impl<'p> Vm<'p> {
                 }
                 Op::TestTag { dst, r, tag } => {
                     let v = r!(r).tag() == Some(tag);
-                    r!(dst) = Value::Bool(v);
+                    *r!(dst) = Value::Bool(v);
                 }
                 Op::TextPat { r, pat, t } => {
                     let tp = &proto.text_pats[pat as usize];
@@ -714,7 +737,7 @@ impl<'p> Vm<'p> {
                         Some(cs) => {
                             for (i, c) in cs.into_iter().enumerate() {
                                 if tp.slots[i] != NO_REG {
-                                    r!(tp.slots[i]) = c;
+                                    *r!(tp.slots[i]) = c;
                                 }
                             }
                         }
@@ -727,119 +750,108 @@ impl<'p> Vm<'p> {
                 }
 
                 Op::List { dst, start, n } => {
-                    let s = base + start as usize;
-                    let items: Vec<Value> = (s..s + n as usize).map(|i| std::mem::take(&mut self.regs[i])).collect();
-                    r!(dst) = Value::list(items);
+                    let items: Vec<Value> = (start..start + n).map(|i| std::mem::take(r!(i))).collect();
+                    *r!(dst) = Value::list(items);
                 }
                 Op::Data { dst, ctor, start, n } => {
-                    let s = base + start as usize;
                     let v = match n {
                         0 => Value::Tag(ctor),
-                        1 => Value::Data(Rc::new(DataObj::one(ctor, std::mem::take(&mut self.regs[s])))),
+                        1 => Value::Data(Rc::new(DataObj::one(ctor, std::mem::take(r!(start))))),
                         2 => {
-                            let a = std::mem::take(&mut self.regs[s]);
-                            let b = std::mem::take(&mut self.regs[s + 1]);
+                            let a = std::mem::take(r!(start));
+                            let b = std::mem::take(r!(start + 1));
                             Value::Data(Rc::new(DataObj::two(ctor, a, b)))
                         }
                         _ => {
-                            let fs = (s..s + n as usize).map(|i| std::mem::take(&mut self.regs[i])).collect();
+                            let fs = (start..start + n).map(|i| std::mem::take(r!(i))).collect();
                             Value::data(ctor, fs)
                         }
                     };
-                    r!(dst) = v;
+                    *r!(dst) = v;
                 }
                 Op::Range { dst, lo, hi, incl } => {
-                    let (Value::Int(l), Value::Int(h)) = (&r!(lo), &r!(hi)) else {
-                        fail!("E-RT-TYPE", "range bounds must be Int");
-                        continue;
+                    let (Value::Int(l), Value::Int(h)) = (&*r!(lo), &*r!(hi)) else {
+                        fail!("E-RT-TYPE", "range bounds must be Int")
                     };
                     let (l, mut h) = (*l, *h);
                     if incl {
                         h = h.saturating_add(1);
                     }
-                    r!(dst) = Value::range(l, h);
+                    *r!(dst) = Value::range(l, h);
                 }
                 Op::FieldAt { dst, x, i } => {
-                    let v = match &r!(x) {
+                    let v = match &*r!(x) {
                         Value::Data(d) => d.fields()[i as usize].clone(),
                         v => {
                             let s = self.show(v);
-                            fail!("E-RT-FIELD", "{} has no field {}", s, i);
-                            Value::Unit
+                            fail!("E-RT-FIELD", "{} has no field {}", s, i)
                         }
                     };
-                    r!(dst) = v;
+                    *r!(dst) = v;
                 }
                 Op::Field { dst, x, field } => {
-                    let v = tri!(self.get_field(&r!(x), field));
-                    r!(dst) = v;
+                    let v = tri!(self.get_field(r!(x), field));
+                    *r!(dst) = v;
                 }
                 Op::IndexL { dst, x, i } => {
-                    let v = match (&r!(x), &r!(i)) {
+                    let v = match (&*r!(x), &*r!(i)) {
                         (Value::List(l), Value::Int(i)) => match l.get(*i as usize) {
                             Some(v) if *i >= 0 => v.clone(),
-                            _ => tri!(Err(index_error(*i, l.len()))),
+                            _ => err!(index_error(*i, l.len())),
                         },
                         (c, i) => tri!(self.index(c, i)),
                     };
-                    r!(dst) = v;
+                    *r!(dst) = v;
                 }
                 Op::Index { dst, x, i } => {
-                    let v = tri!(self.index(&r!(x), &r!(i)));
-                    r!(dst) = v;
+                    let v = tri!(self.index(r!(x), r!(i)));
+                    *r!(dst) = v;
                 }
                 Op::With { dst, x, spec } => {
                     let w = &proto.withs[spec as usize];
-                    let mut rec = match &r!(x) {
+                    let mut rec = match &*r!(x) {
                         Value::Data(d) if prog.ctors[d.ctor as usize].is_record => (**d).clone(),
                         v => {
                             let s = self.show(v);
-                            fail!("E-RT-TYPE", "`with` needs a record, got {}", s);
-                            continue;
+                            fail!("E-RT-TYPE", "`with` needs a record, got {}", s)
                         }
                     };
                     for (k, name) in w.fields.iter().enumerate() {
                         let Some(fi2) = prog.field_index(rec.ctor, name) else {
                             let cn = prog.ctors[rec.ctor as usize].name.clone();
-                            fail!("E-RT-FIELD", "{} has no field {}", cn, name);
-                            continue;
+                            fail!("E-RT-FIELD", "{} has no field {}", cn, name)
                         };
-                        rec.fields_mut()[fi2] = std::mem::take(&mut self.regs[base + w.start as usize + k]);
+                        rec.fields_mut()[fi2] = std::mem::take(r!(w.start + k as u32));
                     }
-                    r!(dst) = Value::Data(Rc::new(rec));
+                    *r!(dst) = Value::Data(Rc::new(rec));
                 }
                 Op::Try { dst, x, ret, t } => {
-                    let xv = &r!(x);
+                    let xv = &*r!(x);
                     match xv.tag() {
                         Some(SOME_ID) | Some(OK_ID) => {
                             let v = xv.field(0).clone();
-                            r!(dst) = v;
+                            *r!(dst) = v;
                         }
                         Some(NONE_ID) | Some(ERR_ID) => {
                             let v = xv.clone();
-                            r!(ret) = v;
+                            *r!(ret) = v;
                             ip = t as usize;
                         }
                         _ => {
                             let s = self.show(xv);
-                            fail!("E-RT-TYPE", "`?` needs an Option or Result, got {}", s);
+                            fail!("E-RT-TYPE", "`?` needs an Option or Result, got {}", s)
                         }
                     }
                 }
 
-                Op::CallDef {
-                    dst,
-                    proto: p,
-                    start,
-                    n: _,
-                } => {
-                    self.frames[fi].ip = ip as u32;
+                Op::CallDef { dst, proto: p, start } => {
+                    save_ip!();
                     tri!(self.push_frame(p, base + start as usize, (base + dst as usize) as u32, None));
                     switch_to_top!();
                 }
                 Op::Call { dst, f, start, n } => {
-                    self.frames[fi].ip = ip as u32;
-                    match &r!(f) {
+                    save_ip!();
+                    match &*r!(f) {
                         Value::Func(c) => {
                             let c = c.clone();
                             let np = prog.protos[c.proto as usize].nparams;
@@ -847,73 +859,82 @@ impl<'p> Vm<'p> {
                                 let name = prog.protos[c.proto as usize].name.clone();
                                 fail!("E-RT-ARITY", "{} takes {} arguments, got {}", name, np, n);
                             }
-                            tri!(self.push_frame(
-                                c.proto,
-                                base + start as usize,
-                                (base + dst as usize) as u32,
-                                Some(c)
-                            ));
+                            let pushed =
+                                self.push_frame(c.proto, base + start as usize, (base + dst as usize) as u32, Some(c));
+                            tri!(pushed);
                             switch_to_top!();
                         }
                         Value::Builtin(b) => {
                             let b = *b as usize;
-                            let s = base + start as usize;
-                            let mut args: Vec<Value> =
-                                (s..s + n as usize).map(|i| std::mem::take(&mut self.regs[i])).collect();
-                            let v = tri!(self.call_builtin(b, &mut args));
-                            r!(dst) = v;
+                            let mut args: Vec<Value> = (start..start + n).map(|i| std::mem::take(r!(i))).collect();
+                            let v = self.call_builtin(b, &mut args);
+                            reload!();
+                            let v = tri!(v);
+                            *r!(dst) = v;
                         }
                         v => {
                             let s = self.show(v);
-                            fail!("E-RT-TYPE", "{} is not a function", s);
+                            fail!("E-RT-TYPE", "{} is not a function", s)
                         }
                     }
                 }
                 Op::CallB { dst, b, n, a } => {
-                    self.frames[fi].ip = ip as u32;
+                    save_ip!();
                     let mut args = [Value::Unit, Value::Unit, Value::Unit];
                     for i in 0..n as usize {
                         args[i] = get!(a[i]);
                     }
                     let v = match builtins::BUILTINS[b as usize].f {
-                        BFn::Pure(f) => tri!(f(self, &mut args[..n as usize])),
+                        BFn::Pure(f) => f(self, &mut args[..n as usize]),
                         BFn::Mut(f) => {
                             let (t, rest) = args[..n as usize].split_first_mut().unwrap();
-                            tri!(f(prog, t, rest))
+                            f(prog, t, rest)
                         }
                     };
-                    r!(dst) = v;
+                    reload!();
+                    let v = tri!(v);
+                    *r!(dst) = v;
                 }
                 Op::Mut { dst, spec } => {
                     let s = &proto.muts[spec as usize];
-                    let mut args: Vec<Value> = Vec::with_capacity(s.args.len());
-                    for &a in &s.args {
-                        args.push(get!(a));
+                    let mut args = [Value::Unit, Value::Unit, Value::Unit];
+                    let n = s.args.len();
+                    for (i, &a) in s.args.iter().enumerate() {
+                        args[i] = get!(a);
                     }
-                    let path: Vec<Value> = s.path.iter().map(|&p| r!(p).clone()).collect();
+                    let path: Vec<Value> = if s.path.is_empty() {
+                        Vec::new()
+                    } else {
+                        s.path.iter().map(|&p| r!(p).clone()).collect()
+                    };
                     let BFn::Mut(f) = builtins::BUILTINS[s.b as usize].f else {
                         unreachable!()
                     };
-                    let res = {
-                        let root = &mut self.regs[base + s.root as usize];
-                        navigate(prog, root, &path).and_then(|t| f(prog, t, &mut args))
-                    };
+                    let root = r!(s.root);
+                    let res = navigate(prog, root, &path).and_then(|t| f(prog, t, &mut args[..n]));
                     let v = tri!(res);
-                    r!(dst) = v;
+                    *r!(dst) = v;
                 }
                 Op::SetIndex { root, i, v } => {
                     let val = get!(v);
-                    let idx = r!(i).clone();
-                    let res = set_index(prog, &mut self.regs[base + root as usize], idx, val);
+                    let res = match (r!(root), &*r!(i)) {
+                        (Value::List(l), Value::Int(k)) if *k >= 0 && (*k as usize) < l.len() => {
+                            Rc::make_mut(l)[*k as usize] = val;
+                            Ok(Value::Unit)
+                        }
+                        (slot, idx) => {
+                            let idx = idx.clone();
+                            set_index(prog, slot, idx, val)
+                        }
+                    };
                     tri!(res);
                 }
                 Op::Ret { r } => {
-                    let v = std::mem::take(&mut r!(r));
-                    let f = self.frames.pop().unwrap();
-                    let end = base + proto.nregs as usize;
-                    for x in &mut self.regs[base..end] {
-                        *x = Value::Unit;
+                    let v = std::mem::take(r!(r));
+                    for i in 0..proto.nregs {
+                        *r!(i) = Value::Unit;
                     }
+                    let f = self.frames.pop().unwrap();
                     if self.frames.len() == stop {
                         return Ok(v);
                     }
@@ -922,24 +943,24 @@ impl<'p> Vm<'p> {
                 }
 
                 Op::Require { c, i } => {
-                    if !self.release && !matches!(r!(c), Value::Bool(true)) {
+                    if !self.release && !matches!(*r!(c), Value::Bool(true)) {
                         let mut e = rt(
                             "E-RT-REQUIRES",
                             format!("requires clause {} of {} failed", i + 1, proto.name),
                         );
                         e.extra = self.args_string(&self.frames[fi]);
-                        tri!(Err::<(), _>(e));
+                        err!(e);
                     }
                 }
                 Op::Ensure { c, i, result } => {
-                    if !self.release && !matches!(r!(c), Value::Bool(true)) {
+                    if !self.release && !matches!(*r!(c), Value::Bool(true)) {
                         let mut e = rt(
                             "E-RT-ENSURES",
                             format!("ensures clause {} of {} failed", i + 1, proto.name),
                         );
                         e.extra = self.args_string(&self.frames[fi]);
-                        e.extra.push_str(&format!("\nresult = {}", self.show(&r!(result))));
-                        tri!(Err::<(), _>(e));
+                        e.extra.push_str(&format!("\nresult = {}", self.show(r!(result))));
+                        err!(e);
                     }
                 }
                 Op::Fail { fail } => {
@@ -947,14 +968,14 @@ impl<'p> Vm<'p> {
                     fail!(c, "{}", m);
                 }
                 Op::TestEq { dst, a, b } => {
-                    let ok = equal(&r!(a), &r!(b));
+                    let ok = equal(r!(a), r!(b));
                     if !ok {
-                        self.last_test_eq = format!("left:  {}\nright: {}", self.show(&r!(a)), self.show(&r!(b)));
+                        self.last_test_eq = format!("left:  {}\nright: {}", self.show(r!(a)), self.show(r!(b)));
                     }
-                    r!(dst) = Value::Bool(ok);
+                    *r!(dst) = Value::Bool(ok);
                 }
                 Op::CheckInts { a, b } => {
-                    if !matches!(r!(a), Value::Int(_)) || !matches!(r!(b), Value::Int(_)) {
+                    if !matches!(*r!(a), Value::Int(_)) || !matches!(*r!(b), Value::Int(_)) {
                         fail!("E-RT-TYPE", "range bounds must be Int");
                     }
                 }
@@ -966,26 +987,56 @@ impl<'p> Vm<'p> {
                 }
                 Op::RangeNext { c, end, top } => {
                     let n = int!(c) + 1;
-                    r!(c) = Value::Int(n);
+                    *r!(c) = Value::Int(n);
                     if n < int!(end) {
                         ip = top as usize;
                     }
                 }
-                Op::IterNext { src, idx, a, b, t } => {
+                Op::ListStep { src, idx, x, top } => {
+                    let i = int!(idx);
+                    if let Value::List(l) = &*r!(src) {
+                        if let Some(v) = l.get(i as usize) {
+                            let v = v.clone();
+                            *r!(x) = v;
+                            *r!(idx) = Value::Int(i + 1);
+                            ip = top as usize;
+                        }
+                    } else {
+                        let s = self.show(r!(src));
+                        fail!("E-RT-TYPE", "cannot iterate over {} as a List", s);
+                    }
+                }
+                Op::ListPairStep { src, idx, a, top } => {
+                    let i = int!(idx);
+                    let Value::List(l) = &*r!(src) else {
+                        let s = self.show(r!(src));
+                        fail!("E-RT-TYPE", "cannot iterate over {} as a List", s)
+                    };
+                    if let Some(v) = l.get(i as usize) {
+                        let Value::Data(d) = v else {
+                            let s = self.show(v);
+                            fail!("E-RT-FOR-PATTERN", "element {} does not match the `for` pattern", s)
+                        };
+                        let (p, q) = (d.fields()[0].clone(), d.fields()[1].clone());
+                        *r!(a) = p;
+                        *r!(a + 1) = q;
+                        *r!(idx) = Value::Int(i + 1);
+                        ip = top as usize;
+                    }
+                }
+                Op::IterStep { src, idx, a, b, top } => {
                     let i = int!(idx) as usize;
                     let two = b != NO_REG;
-                    let next: Option<(Value, Value)> = match &r!(src) {
+                    let next: Option<(Value, Value)> = match &*r!(src) {
                         Value::List(l) => l.get(i).map(|x| (Value::Int(i as i64), x.clone())),
                         Value::Set(s) => s.items.get(i).map(|x| (Value::Int(i as i64), x.clone())),
                         Value::Map(m) => {
-                            if i < m.keys.len() {
-                                if two {
-                                    Some((m.keys[i].clone(), m.vals[i].clone()))
-                                } else {
-                                    Some((Value::Unit, m.keys[i].clone()))
-                                }
-                            } else {
+                            if i >= m.keys.len() {
                                 None
+                            } else if two {
+                                Some((m.keys[i].clone(), m.vals[i].clone()))
+                            } else {
+                                Some((Value::Unit, m.keys[i].clone()))
                             }
                         }
                         Value::Range(rg) => {
@@ -1002,21 +1053,18 @@ impl<'p> Vm<'p> {
                                 "E-RT-TYPE",
                                 "cannot iterate over {} (lists, sets, maps and ranges are iterable)",
                                 s
-                            );
-                            None
+                            )
                         }
                     };
-                    match next {
-                        None => ip = t as usize,
-                        Some((k, x)) => {
-                            if two {
-                                r!(a) = k;
-                                r!(b) = x;
-                            } else {
-                                r!(a) = x;
-                            }
-                            r!(idx) = Value::Int(i as i64 + 1);
+                    if let Some((k, x)) = next {
+                        if two {
+                            *r!(a) = k;
+                            *r!(b) = x;
+                        } else {
+                            *r!(a) = x;
                         }
+                        *r!(idx) = Value::Int(i as i64 + 1);
+                        ip = top as usize;
                     }
                 }
             }

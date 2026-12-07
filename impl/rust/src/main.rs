@@ -1,6 +1,9 @@
 //! `locus`: compiler and VM for the Locus language (Rust implementation). The interface is specified
 //! in spec/CLI.md.
 
+#![allow(clippy::result_large_err)]
+
+mod alloc;
 mod ast;
 mod builtins;
 mod bytecode;
@@ -12,6 +15,8 @@ mod hints;
 mod lexer;
 mod parser;
 mod sigs;
+#[cfg(test)]
+mod tests;
 mod tools;
 mod types;
 mod value;
@@ -26,6 +31,9 @@ use bytecode::Program;
 use diag::{Diag, Json};
 use value::{Value, display};
 use vm::{RtErr, Vm};
+
+#[global_allocator]
+static ALLOC: alloc::Small = alloc::Small;
 
 const VERSION: &str = "0.1.0";
 
@@ -152,8 +160,7 @@ fn parse_args(raw: &[String]) -> Result<(Opts, Vec<String>), String> {
 }
 
 pub fn emit(m: &Json) {
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{m}");
+    println!("{m}");
 }
 
 fn main() {
