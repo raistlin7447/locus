@@ -156,11 +156,17 @@ var stdCtors = map[string]*CtorInfo{}
 
 func mkData(name string, fields ...Value) Value {
 	d := newData(stdCtors[name], len(fields))
-	copy(d.fields, fields)
+	copy(d.fields(), fields)
 	return dataVal(d)
 }
 
-func pair(a, b Value) Value { return mkData("Pair", a, b) }
+var pairCtor *CtorInfo // set in init
+
+func pair(a, b Value) Value {
+	d := (*data2)(unsafe.Pointer(newData(pairCtor, 2)))
+	d.f[0], d.f[1] = a, b
+	return dataVal(&d.DataObj)
+}
 
 func truthy(fn string, v Value) bool {
 	if !v.IsBool() {
@@ -177,6 +183,7 @@ func init() {
 		stdCtors[n] = &CtorInfo{ID: i, Type: types[i], Name: n, Fields: fields[i], IsRecord: n == "Pair"}
 	}
 	someCtor = stdCtors["Some"]
+	pairCtor = stdCtors["Pair"]
 	noneValue = dataVal(newData(stdCtors["None"], 0))
 	registerCore()
 	registerText()
@@ -280,11 +287,11 @@ func registerText() {
 	def("trim", 1, 1, func(vm *VM, a []Value) Value { return Text(strings.TrimSpace(argText("trim", a[0]))) })
 	def("chars", 1, 1, func(vm *VM, a []Value) Value {
 		s := argText("chars", a[0])
-		out := make([]Value, 0, len(s))
+		l := newListCap(int(a[0].N))
 		for _, r := range s {
-			out = append(out, runeText(r))
+			l.items = append(l.items, runeText(r))
 		}
-		return NewList(out)
+		return listVal(l)
 	})
 	def("to_int", 1, 1, func(vm *VM, a []Value) Value {
 		if n, ok := fastInt(argText("to_int", a[0])); ok {
@@ -383,11 +390,12 @@ func registerText() {
 		if a[0].K() == KText {
 			return Text(strings.Repeat(a[0].S(), int(n)))
 		}
-		out := make([]Value, n)
+		lv, out := newListLen(int(n))
+		x := share(a[0])
 		for i := range out {
-			out[i] = share(a[0])
+			out[i] = x
 		}
-		return NewList(out)
+		return lv
 	})
 	def("char_code", 1, 1, func(vm *VM, a []Value) Value {
 		r, _ := utf8.DecodeRuneInString(argText("char_code", a[0]))
@@ -583,11 +591,11 @@ func registerList() {
 	def("map", 2, 2, func(vm *VM, a []Value) Value {
 		xs := seq("map", a[0])
 		f := argFn("map", a[1])
-		out := make([]Value, len(xs))
+		lv, out := newListLen(len(xs))
 		for i, x := range xs {
 			out[i] = vm.call1(f, share(x))
 		}
-		return NewList(out)
+		return lv
 	}).borrow()
 	def("flat_map", 2, 2, func(vm *VM, a []Value) Value {
 		f := argFn("flat_map", a[1])
@@ -752,11 +760,11 @@ func registerList() {
 	}).borrow()
 	def("enumerate", 1, 1, func(vm *VM, a []Value) Value {
 		xs := seq("enumerate", a[0])
-		out := make([]Value, len(xs))
+		lv, out := newListLen(len(xs))
 		for i, x := range xs {
 			out[i] = pair(Int(int64(i)), share(x))
 		}
-		return NewList(out)
+		return lv
 	}).borrow()
 	def("to_list", 1, 1, func(vm *VM, a []Value) Value {
 		return NewList(sharedCopy(seq("to_list", a[0])))

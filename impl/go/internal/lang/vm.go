@@ -416,10 +416,10 @@ func (vm *VM) run(stopAt int) Value {
 			code = fr.proto.Code
 		case OpList:
 			n := int(in.A)
-			items := make([]Value, n)
+			lv, items := newListLen(n)
 			copy(items, vm.stack[vm.sp-n:vm.sp])
 			vm.sp -= n
-			vm.push(NewList(items))
+			vm.push(lv)
 		case OpData:
 			if in.A == someID {
 				vm.stack[vm.sp-1] = Some(vm.stack[vm.sp-1])
@@ -431,7 +431,7 @@ func (vm *VM) run(stopAt int) Value {
 				checkFields(ci, vm.stack[vm.sp-n:vm.sp])
 			}
 			d := newData(ci, n)
-			copy(d.fields, vm.stack[vm.sp-n:vm.sp])
+			copy(d.fields(), vm.stack[vm.sp-n:vm.sp])
 			vm.sp -= n
 			vm.push(dataVal(d))
 		case OpRange:
@@ -463,7 +463,7 @@ func (vm *VM) run(stopAt int) Value {
 			}
 			ci := rec.ctor()
 			nd := newData(ci, rec.nfields())
-			nf := nd.fields
+			nf := nd.fields()
 			for i := range nf {
 				nf[i] = share(rec.field(i))
 			}
@@ -533,6 +533,8 @@ func (vm *VM) run(stopAt int) Value {
 			}
 		case OpFieldStore:
 			vm.stack[fr.base+int(in.C)] = share(vm.stack[fr.base+int(in.A)].field(int(in.B)))
+		case OpFieldLL:
+			vm.push(share(vm.stack[fr.base+int(in.A)].field(int(in.B))))
 		case OpListNext:
 			l := vm.stack[fr.base+int(in.A)].L()
 			ix := &vm.stack[fr.base+int(in.B)]
@@ -554,7 +556,7 @@ func (vm *VM) run(stopAt int) Value {
 				fr.ip = int(sw.pcs[t])
 			}
 		case OpListCap:
-			vm.push(NewList(make([]Value, 0, vm.stack[fr.base+int(in.A)].N)))
+			vm.push(listVal(newListCap(int(vm.stack[fr.base+int(in.A)].N))))
 		case OpAppend:
 			vm.sp--
 			l := vm.stack[fr.base+int(in.A)].L()

@@ -2,6 +2,7 @@ package lang
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -903,6 +904,20 @@ func (fs *funcState) expr(e Expr) {
 	case *Call:
 		fs.call(e)
 	case *Field:
+		// A field of a record whose type the checker knows is at a fixed index.
+		if t := fs.tyAt(e.X); t != nil && !t.rigid {
+			if ci := fs.c.prog.Ctors[t.name]; ci != nil && ci.IsRecord && ci.Type == t.name {
+				if i := slices.Index(ci.Fields, e.Name); i >= 0 {
+					if slot := fs.localSlot(e.X); slot >= 0 {
+						fs.emit(e.Pos, OpFieldLL, slot, i)
+					} else {
+						fs.expr(e.X)
+						fs.emit(e.Pos, OpFieldAt, i)
+					}
+					return
+				}
+			}
+		}
 		fs.borrowOrExpr(e.X)
 		id, ok := fs.c.fieldIDs[e.Name]
 		if !ok {
@@ -1911,7 +1926,7 @@ func (fs *funcState) forExpr(e *For) {
 		exitJ = fs.emit(e.Pos, OpForRange, counter, end, 0)
 		top = fs.here()
 		step = func() { fs.emit(e.Pos, OpRangeNext, counter, end, top) }
-	} else if t := fs.tyAt(e.Iter); t != nil && t.name == "List" && !t.rigid && simple {
+	} else if t := fs.tyAt(e.Iter); t != nil && t.name == "List" && !t.rigid && len(e.Pats) == 1 {
 		fs.expr(e.Iter)
 		src, idx := fs.newSlot(), fs.newSlot()
 		fs.emit(e.Pos, OpStore, src)
@@ -1925,6 +1940,9 @@ func (fs *funcState) forExpr(e *For) {
 		}
 		exitJ = fs.emit(e.Pos, OpJmp, 0) // to the first step
 		top = fs.here()
+		if !simple {
+			fs.patternOrFail(e.Pos, x, e.Pats[0], "element does not match the `for` pattern", "E-RT-FOR-PATTERN")
+		}
 		step = func() {
 			fs.patch(exitJ)
 			exitJ = -1

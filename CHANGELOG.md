@@ -16,6 +16,10 @@
   `fail/rt_map_before_any.loc`.
 - Int keys of Maps and Sets live in an open-addressing table, and adding a key is one probe sequence
   (`pass/int_keys.loc`).
+- Smaller objects and fewer allocations: a constructor value keeps up to four fields in its own
+  allocation (a Pair is 48 bytes, was 80), a short List keeps up to eight elements in its own, `for` with
+  a pattern over a List walks it by index, and a field of a record whose type is known is read by index
+  (`FIELD_LL`). Day 3 part 2: 84 ms to 74 ms; day 4 part 1: 5.2 ms to 4.1 ms.
 - `locus run --repeat N` (median of N calls per part) and `--cpuprofile FILE` (Go implementation).
 - `bfs(start, next)` and `bfs(start, next, max_steps)`: the distance of every state reachable from
   `start`, as a `Map[T, Int]` in breadth-first order. A negative limit is `E-RT-ARG`.

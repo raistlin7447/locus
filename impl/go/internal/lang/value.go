@@ -45,9 +45,10 @@ type Value struct {
 // hdr starts every object a Value points at, and is the whole of the shared scalar headers.
 type hdr struct {
 	kind    Kind
-	frozen  bool // collections: reachable from more than one place, so copy before mutating
-	builtin bool // functions: a *Builtin rather than a *Closure
-	someOf  Kind // someScalar headers: 1 + the kind of the Unit, Bool, Int or Float inside the Some
+	frozen  bool  // collections: reachable from more than one place, so copy before mutating
+	builtin bool  // functions: a *Builtin rather than a *Closure
+	someOf  Kind  // someScalar headers: 1 + the kind of the Unit, Bool, Int or Float inside the Some
+	nf      uint8 // data objects: the number of fields stored inline after the object, or bigData
 }
 
 var (
@@ -275,22 +276,64 @@ type RangeObj struct {
 	lo, hi int64 // half-open
 }
 
+// DataObj is a constructor value. Its fields follow it in the same allocation (data1 ... data4), so
+// Some(x), a Pair or a Point is one object of 32 to 48 bytes; more fields live in a slice (dataBig).
 type DataObj struct {
 	hdr
-	ctor   *CtorInfo
-	fields []Value
-	small  [2]Value // backs fields for up to two, so Some(x) or a Point is one allocation
+	ctor *CtorInfo
 }
+
+const bigData = 255 // hdr.nf of a dataBig
+
+type (
+	data1 struct {
+		DataObj
+		f [1]Value
+	}
+	data2 struct {
+		DataObj
+		f [2]Value
+	}
+	data3 struct {
+		DataObj
+		f [3]Value
+	}
+	data4 struct {
+		DataObj
+		f [4]Value
+	}
+	dataBig struct {
+		DataObj
+		f []Value
+	}
+)
 
 // newData makes a constructor object with n zero fields for the caller to fill.
 func newData(ctor *CtorInfo, n int) *DataObj {
-	d := &DataObj{hdr: hdr{kind: KData}, ctor: ctor}
-	if n <= len(d.small) {
-		d.fields = d.small[:n]
-	} else {
-		d.fields = make([]Value, n)
+	h := hdr{kind: KData, nf: uint8(n)}
+	switch n {
+	case 0:
+		return &DataObj{h, ctor}
+	case 1:
+		return &(&data1{DataObj: DataObj{h, ctor}}).DataObj
+	case 2:
+		return &(&data2{DataObj: DataObj{h, ctor}}).DataObj
+	case 3:
+		return &(&data3{DataObj: DataObj{h, ctor}}).DataObj
+	case 4:
+		return &(&data4{DataObj: DataObj{h, ctor}}).DataObj
 	}
-	return d
+	h.nf = bigData
+	return &(&dataBig{DataObj: DataObj{h, ctor}, f: make([]Value, n)}).DataObj
+}
+
+// fields is d's fields, in place. Inline fields start right after the DataObj in the same allocation,
+// so the slice points into the object (unsafe.Add stays inside it).
+func (d *DataObj) fields() []Value {
+	if d.nf == bigData {
+		return (*dataBig)(unsafe.Pointer(d)).f
+	}
+	return unsafe.Slice((*Value)(unsafe.Add(unsafe.Pointer(d), unsafe.Sizeof(DataObj{}))), int(d.nf))
 }
 
 type CtorInfo struct {
@@ -302,6 +345,41 @@ type CtorInfo struct {
 	Siblings []string // all constructors of the union, for exhaustiveness
 	// FieldTypes are the fields' annotated scalar types, checked whenever a value is built (nil: none).
 	FieldTypes []sType
+}
+
+// Small lists keep their first elements in the same allocation as the ListObj (list4, list8), so a
+// short list is one object instead of two; items points into buf until it outgrows it.
+type (
+	list4 struct {
+		ListObj
+		buf [4]Value
+	}
+	list8 struct {
+		ListObj
+		buf [8]Value
+	}
+)
+
+// newListCap is an empty List with room for n elements, and its items to append to.
+func newListCap(n int) *ListObj {
+	switch {
+	case n <= 4:
+		l := &list4{}
+		l.items = l.buf[:0]
+		return &l.ListObj
+	case n <= 8:
+		l := &list8{}
+		l.items = l.buf[:0]
+		return &l.ListObj
+	}
+	return &ListObj{items: make([]Value, 0, n)}
+}
+
+// newListLen is a List of n Units for the caller to fill through the returned items.
+func newListLen(n int) (Value, []Value) {
+	l := newListCap(n)
+	l.items = l.items[:n]
+	return listVal(l), l.items
 }
 
 func dataVal(d *DataObj) Value    { return Value{p: unsafe.Pointer(d)} }
@@ -344,7 +422,10 @@ func (v Value) nfields() int {
 	if v.inlineSome() {
 		return 1
 	}
-	return len(v.data().fields)
+	if d := v.data(); d.nf != bigData {
+		return int(d.nf)
+	}
+	return len((*dataBig)(v.p).f)
 }
 
 func (v Value) field(i int) Value {
@@ -354,7 +435,13 @@ func (v Value) field(i int) Value {
 	if uint64(v.N) >= someStep {
 		return Value{p: v.p, N: v.N - someStep}
 	}
-	return v.data().fields[i]
+	if d := v.data(); d.nf != bigData {
+		if uint(i) >= uint(d.nf) {
+			panic("field index out of range")
+		}
+		return *(*Value)(unsafe.Add(v.p, unsafe.Sizeof(DataObj{})+uintptr(i)*unsafe.Sizeof(Value{})))
+	}
+	return (*dataBig)(v.p).f[i]
 }
 
 // hasTag reports whether v is a data value built by the constructor with this id.
@@ -390,7 +477,7 @@ func Some(x Value) Value {
 		return Value{p: x.p, N: x.N + someStep}
 	}
 	d := newData(someCtor, 1)
-	d.fields[0] = x
+	d.fields()[0] = x
 	return dataVal(d)
 }
 
