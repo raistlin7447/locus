@@ -246,6 +246,9 @@
      whole number computed in Float can land just below it, as Bill's did) and offer Frac for an exact
      result. An LLM porting a float matrix solve gets the right fix in one step instead of reaching for
      `trunc`, Python's `int()`. Small: `check.go` / `check.rs`'s overload fix and `hints.go` / `hints.rs`.
+     Done in de74c6c: `to_int` of a Float keeps `E-TYPE-OPERAND`, with a fix that leads with `round(x)`
+     and names `trunc`/`floor`/`ceil` and Frac; the `int` hint leads with `round` too
+     (`fail/hint_float_to_int.loc`, `fail/hint_foreign_int.loc`).
   2. A matrix solve stays out: two friends took NumPy for a 3x3 on day 6 and day 7 needed elimination,
      but Locus's Cramer took 10 lines and Frac now makes elimination exact. Revisit on a third day of
      linear algebra, and then make it exact over Frac, never Float.
