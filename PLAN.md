@@ -298,4 +298,10 @@
      warm Go 12.0 to 9.8 ms, Rust 8.06 to 7.35 ms (part 1 1.66 to 1.35, 1.25 to 1.10); no day slower.
 
 ## Open questions
+  Day 7 rewritten with the new features (AoC2026, after item 8): one Gaussian elimination over
+  `Map[Text, Frac]` rows for both parts (`retain` drops cancelled terms, arms assign or `break`),
+  substituting back only into the asked-for name. 3675 to 1549 characters (Python 1667). Release, Go
+  1.63 + 11.4 to 3.66 + 3.51 ms, Rust 1.53 + 9.81 to 2.28 + 2.15; part 1 is slower because it now
+  eliminates every instruction instead of solving one unknown at a time. Full Gauss-Jordan (every new
+  pivot cleared from every row, as Python did) took 23 ms a part: forward elimination is the cheap form.
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
