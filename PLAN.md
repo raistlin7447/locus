@@ -329,6 +329,15 @@
      repeats); Go spends 33% in `textPat.match` and Text allocation. Lower a pattern of a leading
      literal plus one trailing name natively (Rust), and let `to_int` of a pattern-bound name parse the
      slice without allocating a Text (both). Every day that parses lines with a text pattern gains.
+     Done in 4d5071f: Rust's native tier matches a literal of up to 7 bytes then one name on a short
+     Text inline (the capture is the text's two words shifted down; a short Text's spare bytes are
+     zero), other patterns go to a helper, and `to_int` of a short Text of digits parses directly; the
+     VM's match no longer allocates. Go binds in place (no closure, no zeroed capture array), compares
+     literals byte by byte, skips recounting ASCII captures, and takes capture objects from a block of
+     64. Day 1 warm (`--repeat 300`, release): Go 0.53 / 0.52 to 0.45 / 0.44 ms, Rust 0.45 / 0.34 to
+     0.28 / 0.15-0.22 ms. What is left: `lines` plus the map loop (~0.12 ms in each), Go's `to_int`
+     call, and part 1's `%` of a negative number in Rust's native tier (part 1 is 0.06-0.12 ms slower
+     than part 2). 2026 day 5 part 2 (Rust, `to_int` in its search) 4.6 to 4.3 ms; other days level.
   2. `scan(xs, init, f)`: the running fold (init then each state). Part 1 would be
      `rotations(input).scan(50, fn(d, r) => (d + r) % 100).count(_ == 0)`; Locus lambdas cannot assign
      captures, so the Rust trick (stateful `filter`) is closed and the loop takes 7 lines. Common in AoC
