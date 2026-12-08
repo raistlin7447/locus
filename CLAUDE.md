@@ -22,7 +22,7 @@ and when they pull apart, ask first what an LLM writing Locus would expect and g
   tools), plus a Cranelift native tier for `run --release`; its only dependencies are the Cranelift
   crates. `spec/DESIGN.md` "Rust implementation" maps each Go file to its Rust counterpart.
 - `scripts/build.ps1 [-Impl go|rust]` builds `bin/<impl>/locus.exe` and runs that implementation's
-  own checks. `scripts/conformance.ps1 [-Locus <exe>] [-Extra ..\AoC2026\locus]` runs the suite
+  own checks. `scripts/conformance.ps1 [-Locus <exe>] [-Extra ..\AoC2026\locus, ..\AoC2025\locus]` runs the suite
   through the binary.
 
 ## Build and test
@@ -30,8 +30,8 @@ and when they pull apart, ask first what an LLM writing Locus would expect and g
 ```
 .\scripts\build.ps1                                   # go build + vet + gofmt check + go test, also -tags locusverify
 .\scripts\build.ps1 -Impl rust                        # cargo build --release + the crate's tests
-.\scripts\conformance.ps1 -Extra ..\AoC2026\locus     # suite + every solved day's example tests, Go binary
-.\scripts\conformance.ps1 -Locus bin\rust\locus.exe -Extra ..\AoC2026\locus   # the same through Rust
+.\scripts\conformance.ps1 -Extra ..\AoC2026\locus, ..\AoC2025\locus   # suite + every solved day's tests, Go
+.\scripts\conformance.ps1 -Locus bin\rust\locus.exe -Extra ..\AoC2026\locus, ..\AoC2025\locus   # Rust
 ```
 
 All four must pass before a commit. In the PowerShell tool, put cargo on PATH first
