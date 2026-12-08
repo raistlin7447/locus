@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- `div_ceil(a, b)`: a / b rounded up, right for every sign (AoC 2025 day 2, where all three solutions
+  needed it and Locus's `(a + b - 1) / b` is wrong for a negative a). Division by zero is
+  `E-RT-DIV-ZERO`; `ceil_div`, `ceildiv` and `div_ceiling` hint at it. `pass/div_ceil.loc`,
+  `fail/rt_div_ceil_zero.loc`, `fail/hint_div_ceil.loc`.
+- STDLIB.md says the "Lists and sequences" functions that read `xs` take any Seq (`ids.sum()` on a
+  Set). `pass/seq_functions.loc`.
+- `locus new` writes the year of the folder (the 2025 of `AoC2025\locus`) in the template's `why`, or
+  none, instead of always 2026.
 - A call to a def that hides a builtin of the same name (`def extend(...)`, then `s.extend(xs)` inside it)
   and does not fit gets a fix on its `E-TYPE-MISMATCH` or `E-ARITY`: "this calls your def `extend`, which
   hides the builtin `extend`: rename your def to reach the builtin". REFERENCE.md says a def hides a

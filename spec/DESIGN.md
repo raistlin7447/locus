@@ -341,6 +341,12 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   empty xs included. `f(acc, x)` in fold's order. `accumulate`, `scanl`, `scan_left`, `running_fold`
   and `cumsum` hint at it. `pass/scan.loc`, `pass/scan_release.loc`, `fail/hint_scan.loc`.
 
+- **`div_ceil(a, b)` is a / b rounded up** (AoC2025 day 2): the lowest block whose multiple reaches a
+  bound is a ceiling division, and every solution needed one. Rust's name (`i64::div_ceil`), since
+  Python has none (`-(-a // b)`) and `ceil_div` is a common guess that hints at it. Right for every
+  sign, where the `(a + b - 1) / b` an LLM writes otherwise is wrong for a negative a. Division by zero
+  aborts like `/`. `pass/div_ceil.loc`, `fail/rt_div_ceil_zero.loc`, `fail/hint_div_ceil.loc`.
+
 ## Grid and Pos (AoC day 3, both implementations)
 
 AoC is full of 2D character maps. Locus code wrote them as `lines(input).map(chars)` (a List of Lists

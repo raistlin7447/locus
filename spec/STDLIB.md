@@ -24,6 +24,9 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `str(x)` / `show(x)` | display text / Locus literal (text quoted); `str(2.0) == "2.0"`, `str(1000000.0) == "1e+06"` |
 
 ## Lists and sequences
+Every function here that reads `xs` (not the **mut** ones) takes any Seq: `ids.sum()` on a Set,
+`(1..n).max()`, `m.count(f)` over a Map's keys, `set.sort()`. The result is a List where a List is shown.
+
 | Function | Result |
 | --- | --- |
 | `length(x)`, `is_empty(x)` | any Text or collection |
@@ -108,7 +111,8 @@ three steps reach.
 `is_ok`, `is_err`, `pair(a, b)`, `Pair { first: a, second: b }`, `x?`.
 
 ## Math
-`abs`, `sign`, `pow(b, e)` (Int, overflow-checked), `gcd`, `lcm`, `isqrt`, `sqrt` (Float),
+`abs`, `sign`, `pow(b, e)` (Int, overflow-checked), `div_ceil(a, b)` (a / b rounded up, any signs), `gcd`,
+`lcm`, `isqrt`, `sqrt` (Float),
 `floor`, `ceil`, `round`, `trunc` (Float or Frac to Int), `to_float`. `to_base(n, b)` is n's digits in base
 b (2 to 36, lowercase letters past 9): `to_base(123, 8) == "173"`; `from_base(t, b)` is the reverse.
 

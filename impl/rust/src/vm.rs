@@ -116,7 +116,7 @@ pub fn mul_int(x: i64, y: i64) -> R<i64> {
 }
 
 #[cold]
-fn overflow(op: &str, x: i64, y: i64) -> Box<RtErr> {
+pub(crate) fn overflow(op: &str, x: i64, y: i64) -> Box<RtErr> {
     rt("E-RT-OVERFLOW", format!("integer overflow: {x} {op} {y}"))
 }
 

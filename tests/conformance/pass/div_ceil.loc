@@ -1,0 +1,21 @@
+// `div_ceil(a, b)` is a / b rounded up (toward +infinity), for every sign of a and b, where Int `/`
+// rounds down.
+
+test rounds_up
+  [div_ceil(7, 2), div_ceil(6, 2), div_ceil(1, 3), div_ceil(0, 5)] == [4, 3, 1, 0]
+end rounds_up
+
+test negative_operands
+  [div_ceil(-7, 2), div_ceil(7, -2), div_ceil(-7, -2), div_ceil(-6, 3)] == [-3, -3, 4, -2]
+end negative_operands
+
+test is_minus_floor_of_minus
+  (-20..20).all(fn(a) => [-7, -3, -1, 1, 2, 5].all(fn(b) => div_ceil(a, b) == -((-a) / b)))
+end is_minus_floor_of_minus
+
+test method_form_and_lowest_block
+  // The smallest x with x * m >= lo.
+  let m = 101
+  let x = 1188.div_ceil(m)
+  x * m >= 1188 and (x - 1) * m < 1188
+end method_form_and_lowest_block

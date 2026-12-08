@@ -583,7 +583,7 @@ const example = \"\"\"
 \"\"\"
 
 def part1(input: Text) -> Int
-  why \"Advent of Code 2026 day {N}, part 1.\"
+  why \"Advent of Code{YEAR} day {N}, part 1.\"
   test part1_example
 body
   let rows = lines(input)
@@ -599,6 +599,30 @@ test part1_example
   part1(example) == 0
 end part1_example
 ";
+
+/// The AoC year a folder path names (the "2025" of `AoC2025\locus`): the first run of exactly four
+/// digits starting "20" in the deepest path component that has one.
+fn year_in(path: &str) -> Option<String> {
+    for part in path.split(['/', '\\']).rev() {
+        let b = part.as_bytes();
+        let mut j = 0;
+        while j < b.len() {
+            if !b[j].is_ascii_digit() {
+                j += 1;
+                continue;
+            }
+            let mut k = j;
+            while k < b.len() && b[k].is_ascii_digit() {
+                k += 1;
+            }
+            if k - j == 4 && b[j] == b'2' && b[j + 1] == b'0' {
+                return Some(part[j..k].to_string());
+            }
+            j = k;
+        }
+    }
+    None
+}
 
 fn new_day(args: &[String]) -> i32 {
     if args.is_empty() || args.len() > 2 {
@@ -624,7 +648,14 @@ fn new_day(args: &[String]) -> i32 {
         eprintln!("{e}");
         return 1;
     }
-    let text = DAY_TEMPLATE.replace("{DD}", &dd).replace("{N}", &n.to_string());
+    let year = std::path::absolute(&dir)
+        .ok()
+        .and_then(|p| year_in(&p.to_string_lossy()));
+    let year = year.map_or(String::new(), |y| format!(" {y}"));
+    let text = DAY_TEMPLATE
+        .replace("{DD}", &dd)
+        .replace("{N}", &n.to_string())
+        .replace("{YEAR}", &year);
     if let Err(e) = std::fs::write(&path, text) {
         eprintln!("{e}");
         return 1;

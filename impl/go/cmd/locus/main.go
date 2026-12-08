@@ -472,7 +472,7 @@ const example = """
 """
 
 def part1(input: Text) -> Int
-  why "Advent of Code 2026 day %[2]d, part 1."
+  why "Advent of Code%[3]s day %[2]d, part 1."
   test part1_example
 body
   let rows = lines(input)
@@ -488,6 +488,30 @@ test part1_example
   part1(example) == 0
 end part1_example
 `
+
+// yearIn returns the AoC year a folder path names (the "2025" of `AoC2025\locus`): the first run of
+// exactly four digits starting "20" in the deepest path component that has one, else "".
+func yearIn(path string) string {
+	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := parts[i]
+		for j := 0; j < len(p); {
+			if p[j] < '0' || p[j] > '9' {
+				j++
+				continue
+			}
+			k := j
+			for k < len(p) && p[k] >= '0' && p[k] <= '9' {
+				k++
+			}
+			if k-j == 4 && strings.HasPrefix(p[j:k], "20") {
+				return p[j:k]
+			}
+			j = k
+		}
+	}
+	return ""
+}
 
 func newDay(args []string) int {
 	if len(args) < 1 || len(args) > 2 {
@@ -514,7 +538,13 @@ func newDay(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	if err := os.WriteFile(path, []byte(fmt.Sprintf(dayTemplate, dd, n)), 0o644); err != nil {
+	year := ""
+	if abs, err := filepath.Abs(dir); err == nil {
+		if y := yearIn(abs); y != "" {
+			year = " " + y
+		}
+	}
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(dayTemplate, dd, n, year)), 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

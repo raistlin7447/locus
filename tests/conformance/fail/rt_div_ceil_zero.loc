@@ -1,0 +1,10 @@
+// expect: E-RT-DIV-ZERO
+// `div_ceil` by zero aborts like Int `/`.
+def blocks(n: Int, size: Int) -> Int
+body
+  div_ceil(n, size)
+end blocks
+
+test no_size
+  blocks(10, 0) == 0
+end no_size

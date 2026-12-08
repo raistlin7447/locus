@@ -1460,6 +1460,20 @@ func registerMath() {
 		}
 		return Int(n)
 	})
+	def("div_ceil", 2, 2, func(vm *VM, a []Value) Value {
+		x, y := argInt("div_ceil", a[0]), argInt("div_ceil", a[1])
+		if y == 0 {
+			panic(rtErr("E-RT-DIV-ZERO", "division by zero: div_ceil(%d, 0)", x))
+		}
+		if x == math.MinInt64 && y == -1 {
+			overflow("/", x, y)
+		}
+		q := x / y
+		if x%y != 0 && (x < 0) == (y < 0) {
+			q++
+		}
+		return Int(q)
+	})
 	def("gcd", 2, 2, func(vm *VM, a []Value) Value { return Int(gcd(argInt("gcd", a[0]), argInt("gcd", a[1]))) })
 	def("lcm", 2, 2, func(vm *VM, a []Value) Value {
 		x, y := argInt("lcm", a[0]), argInt("lcm", a[1])

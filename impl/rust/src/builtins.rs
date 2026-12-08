@@ -251,6 +251,7 @@ pub static BUILTINS: &[Builtin] = &[
     p("pow", 2, 2, b_pow),
     p("to_base", 2, 2, b_to_base),
     p("from_base", 2, 2, b_from_base),
+    p("div_ceil", 2, 2, b_div_ceil),
     p("gcd", 2, 2, |vm, a| {
         Ok(Value::Int(gcd(arg_int(vm, "gcd", &a[0])?, arg_int(vm, "gcd", &a[1])?)))
     }),
@@ -1868,6 +1869,22 @@ fn b_sqrt(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
         Value::Float(f) => Ok(Value::Float(f.sqrt())),
         ref v => Err(type_err(vm, "sqrt", "a Float", v)),
     }
+}
+
+fn b_div_ceil(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let x = arg_int(vm, "div_ceil", &a[0])?;
+    let y = arg_int(vm, "div_ceil", &a[1])?;
+    if y == 0 {
+        return Err(rt("E-RT-DIV-ZERO", format!("division by zero: div_ceil({x}, 0)")));
+    }
+    if x == i64::MIN && y == -1 {
+        return Err(crate::vm::overflow("/", x, y));
+    }
+    let mut q = x / y;
+    if x % y != 0 && ((x < 0) == (y < 0)) {
+        q += 1;
+    }
+    Ok(Value::Int(q))
 }
 
 fn b_isqrt(vm: &mut Vm, a: &mut [Value]) -> R<Value> {

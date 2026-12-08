@@ -1,0 +1,7 @@
+// expect: E-NAME-UNDEFINED
+// fix: use `div_ceil(a, b)`
+// Ceiling division is `div_ceil` in Locus (Rust's spelling), not `ceil_div`.
+def blocks(n: Int, size: Int) -> Int
+body
+  ceil_div(n, size)
+end blocks

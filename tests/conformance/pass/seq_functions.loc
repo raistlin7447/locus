@@ -1,0 +1,15 @@
+// The list functions that read a sequence take any Seq: a Set, a Range, or a Map's keys.
+
+test set_sum_and_sort
+  let ids = set_of([22, 11, 22, 99])
+  ids.sum() == 132 and ids.sort() == [11, 22, 99] and ids.max() == 99
+end set_sum_and_sort
+
+test range_reductions
+  (1..5).max() == 4 and (1..=4).sum() == 10 and (0..10).count(_ % 3 == 0) == 4
+end range_reductions
+
+test map_keys
+  let m = map_of([pair("b", 2), pair("a", 1)])
+  m.count(_ != "a") == 1 and m.sort() == ["a", "b"] and m.min() == "a"
+end map_keys
