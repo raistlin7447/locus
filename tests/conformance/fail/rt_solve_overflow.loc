@@ -1,0 +1,10 @@
+// expect: E-RT-OVERFLOW
+// Eliminating x leaves y's coefficient at MAX * MAX - 1, the determinant, which no Int holds.
+def big_system(m: Int) -> Option[List[Frac]]
+body
+  solve([[m, 1], [1, m]], [1, 0])
+end big_system
+
+test overflows
+  big_system(9_223_372_036_854_775_807) == None
+end overflows

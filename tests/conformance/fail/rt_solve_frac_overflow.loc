@@ -1,0 +1,6 @@
+// expect: E-RT-OVERFLOW
+// Over the common denominator 2^40 * 3^25 * 5^17, each term of the equation passes Int.
+test overflows
+  let a = [[frac(1, 1_099_511_627_776), frac(1, 847_288_609_443)]]
+  solve(a, [frac(1, 762_939_453_125)]) == None
+end overflows

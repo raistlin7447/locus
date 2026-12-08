@@ -279,6 +279,60 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
     `fail/type_frac_float.loc`, `fail/type_frac_to_int.loc`, `fail/rt_frac_*.loc`, `fail/frac_builtin.loc`,
     `fail/hint_fraction.loc`, `fail/hint_numerator.loc`.
 
+- **`solve(a, b)`: exact linear equations** (AoC 2026 days 6 and 7). Day 6 part 2 was a 3x3 affine map,
+  which Locus wrote as 10 lines of integer Cramer's rule and two friends (Perry, Bill) wrote as NumPy's
+  `B @ inv(A)`, where Bill's float result truncated to a wrong answer. Day 7 part 2 was 744 named
+  unknowns with redundant equations and free ones, eliminated by hand over `Map[Text, Frac]` rows (and
+  by Claude's Python over `Fraction` dicts). Both systems had two right-hand sides (x and y) sharing
+  their coefficients. The decisions, from what an LLM that knows `numpy.linalg.solve` and `Fraction`
+  reaches for:
+  - **One name, `solve(a, b)`, NumPy's argument order**: `a` the rows of coefficients, `b` one right-hand
+    side per row. Over Fracs, never Float, so an answer that should be whole is whole (`to_int` aborts
+    if not); Int coefficients and right-hand sides are accepted as they are (no `frac` around each), and
+    every result is a Frac. A user `def solve` still wins over the builtin, as for every builtin name.
+  - **Two row shapes.** A `List` row is the dense matrix row an LLM writes for a small system; a
+    `Map[K, Int|Frac]` row names its unknowns (any key type, a missing key is 0), the shape day 7 and
+    Python's dicts used, so a sparse system needs no numbering and the result is read by name.
+  - **Any number of equations; `None` only for a contradiction, and free unknowns left out.** Puzzle
+    systems are overdetermined (redundant instructions) and partly underdetermined (names that nothing
+    pins down, like the example's `G is +0,-0 from H`), and the question asks for one unknown. So the
+    Map form returns every unknown the equations pin down, and a missing one aborts at `x[name]` with
+    `E-RT-KEY`. A List cannot have holes, so the List form is `None` unless every unknown is pinned:
+    NumPy's square-and-singular error becomes the Option an LLM unwraps. A contradiction is `None` rather
+    than an abort so a search can try candidate systems (the eight orientations on day 6) and keep the
+    consistent one. Least squares is out: an inconsistent puzzle system is a bug.
+  - **One right-hand side per call.** Both days had two; NumPy's matrix `b` (or a `List[List]` `b`)
+    would double the overloads for a saving of one line, and the elimination is cheap.
+  - **Exactness without big integers: fraction-free rows.** Each equation is kept as Ints, its terms
+    over their least common denominator divided by their gcd, and Gauss-Jordan combines two rows as
+    `a*r - b*p` (with `a`, `b` divided by their gcd) then divides the result by its gcd. Every row of
+    the reduced form, so scaled, is a list of minors of the input (Cramer's rule), so nothing grows
+    past what the answer's common denominator needs; each step is exact (Rust: i128, where `a*x - b*y`
+    of Int parts always fits; Go: int64 with a `math/big` fallback), and a row whose reduced form does
+    not fit aborts with `E-RT-OVERFLOW` (`solve: an equation's coefficients passed Int during
+    elimination`), at the same row in both. The first version ran Gauss-Jordan over Frac operations and
+    overflowed on a product `k * p` that the following subtraction would have brought back
+    (`pass/solve.loc`'s `large_coefficients`, a 2x2 with coefficients near 10^9): a fused step is what
+    keeps the boundary at the answer. Simulated on 20,000 random systems (Python, both orders exact
+    with an Int check per step), integer rows succeed wherever Frac operations do and also on 15 to 50%
+    more: square Int systems with coefficients to 1,000 and up to 6 unknowns 82% against 61%, to 10^9
+    in up to 3 unknowns 50% against 0%. The values are `frac(rhs, pivot)` of the pinned rows.
+  - Elimination order is fixed, so both implementations abort or succeed alike: rows in order; each row
+    first has every existing pivot column it holds cleared (ascending), then, unless it is empty, takes
+    its smallest column (a List's index, a Map key's order of first use) as its pivot, is negated if
+    that coefficient is negative, and clears that column from every earlier pivot row that holds it
+    (found through an index from column to the pivot rows holding it: scanning every pivot row made day
+    7 quadratic, 7.7 ms a part in Go; each row's update is independent, so their order changes neither a
+    result nor whether one aborts). An empty row with
+    a non-zero right-hand side is the contradiction. An unknown is pinned when its pivot row has no
+    other column left. Rows are sparse (sorted column, value pairs), so day 7's rows of 1 to 3 terms
+    stay small. Mismatched lengths (`a` and `b`, or List rows of different lengths) are `E-RT-ARG`. A
+    call whose rows are Maps compiles to `__solve_map`, so it gives a Map even with no rows. The builtin
+    is the same in both implementations (Go `linsolve.go`, Rust `linsolve.rs`); the native tier calls
+    it through its builtin slow path. `inv`, `inverse`, `linalg`, `linsolve` and `lstsq` hint at it.
+    `pass/solve.loc`, `pass/solve_release.loc`, `fail/rt_solve_*.loc`, `fail/hint_inv.loc`,
+    `fail/type_solve_float.loc` (a call that takes none of the eight alternatives gets one fix, not the list).
+
 - **`scan(xs, init, f)` returns init, then each state of the fold** (AoC2025 day 1): a running state
   over a sequence otherwise needs `var` + `for`, since lambdas cannot assign captures. Including init
   (length n + 1) is what Haskell's `scanl`, Scala's `scanLeft`, Kotlin's `scan`/`runningFold`, F#'s

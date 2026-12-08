@@ -1,0 +1,5 @@
+// expect: E-RT-ARG
+// Every List row must have one coefficient per unknown.
+test ragged
+  solve([[1, 2], [3]], [1, 2]) == None
+end ragged

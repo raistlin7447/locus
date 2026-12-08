@@ -233,6 +233,9 @@ pub static BUILTINS: &[Builtin] = &[
         let d = if a.len() == 2 { arg_int(vm, "frac", &a[1])? } else { 1 };
         crate::frac::new(arg_int(vm, "frac", &a[0])?, d)
     }),
+    // The compiler calls __solve_map when the rows are Maps, so that no rows still give a Map.
+    p("solve", 2, 2, |vm, a| crate::linsolve::solve(vm, a, false)),
+    p("__solve_map", 2, 2, |vm, a| crate::linsolve::solve(vm, a, true)),
     p("num", 1, 1, |vm, a| Ok(Value::Int(arg_frac(vm, "num", &a[0])?.0))),
     p("den", 1, 1, |vm, a| Ok(Value::Int(arg_frac(vm, "den", &a[0])?.1))),
     p("is_int", 1, 1, |vm, a| {

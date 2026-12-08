@@ -1,0 +1,7 @@
+// expect: E-NAME-UNDEFINED
+// fix: `solve(a, b)`
+// NumPy's `inv(a) @ b` is `solve(a, b)` in Locus, exact over Fracs.
+def coefficients(a: List[List[Int]]) -> List[List[Int]]
+body
+  inv(a)
+end coefficients

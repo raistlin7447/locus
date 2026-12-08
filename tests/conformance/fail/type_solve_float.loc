@@ -1,0 +1,7 @@
+// expect: E-TYPE-OPERAND
+// fix: never Float
+// A port of NumPy's float solve: Locus's solve is exact and takes Int or Frac coefficients.
+def coefficients(a: List[List[Float]], b: List[Float]) -> Option[List[Frac]]
+body
+  solve(a, b)
+end coefficients

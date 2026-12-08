@@ -117,7 +117,7 @@ b (2 to 36, lowercase letters past 9): `to_base(123, 8) == "173"`; `from_base(t,
 take two Fracs or a Frac and an Int (`f * 2`, `1 / f`, `f == 0`), giving a Frac; Int `/` still floors, so
 an exact quotient is `frac(a, b)` or `frac(a) / b`. A Float does not mix: `to_float(f)`. A reduced part
 past Int aborts (overflow), as does dividing by zero. Fracs are map keys and work with `sort`, `min`,
-`max`, `sum`, `product`, `abs`, `sign`; a `Map[Text, Frac]` row is a linear equation to eliminate on.
+`max`, `sum`, `product`, `abs`, `sign`. For linear equations, `solve` (below) eliminates for you.
 
 | Function | Result |
 | --- | --- |
@@ -126,6 +126,18 @@ past Int aborts (overflow), as does dividing by zero. Fracs are map keys and wor
 | `floor(f)`, `ceil(f)`, `round(f)`, `trunc(f)` | `Int`; `round` takes halves away from zero |
 | `to_int(f)`, `is_int(f)` | the exact `Int` (aborts unless whole); whether it is whole |
 | `str(f)`, `show(f)` | `"3/4"` (whole: `"5"`); `"frac(3, 4)"` |
+
+## Linear equations
+`solve(a, b)` solves the equations `a x = b` exactly (fraction-free Gauss-Jordan elimination, never
+Float). Row i of `a` holds equation i's coefficients (Int or Frac) and `b[i]` its right-hand side; there
+may be more equations than unknowns. The result is `None` if the equations contradict each other.
+- List rows (unknown j is column j): `Some` of a `List[Frac]`, or `None` if an unknown is left free.
+  `solve([[2, 1], [1, 3]], [3, 5]) == Some([frac(4, 5), frac(7, 5)])`
+- Map rows (`Map[K, Int]` or `Map[K, Frac]`, a missing key is 0): `Some` of a `Map[K, Frac]` holding the
+  unknowns the equations pin down, in order of first use; the free ones are left out. Build a row with
+  `var row = empty_map(0)` and `row[name] += k`.
+
+Equations with the same coefficients and two right-hand sides (x and y) take one `solve` each.
 
 ## Effects and debugging
 `print(x)` (`console`), `read_file(path)` → `Result[Text, Text]` (`io.fs.read`),

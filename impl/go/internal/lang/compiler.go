@@ -1413,6 +1413,9 @@ func (fs *funcState) call(e *Call) {
 		if name == "bfs" && fs.bfsMany(e) {
 			bi = builtinIndex["__bfs_many"]
 		}
+		if name == "solve" && fs.solveMaps(e) {
+			bi = builtinIndex["__solve_map"]
+		}
 		for i, a := range e.Args {
 			if i == 0 && b.Borrow {
 				fs.borrowOrExpr(a)
@@ -2326,4 +2329,10 @@ func (fs *funcState) bfsMany(e *Call) bool {
 		return false
 	}
 	return !sameType(a, r.args[0])
+}
+
+// solveMaps reports whether a solve call's rows are Maps: its result is an Option of a Map.
+func (fs *funcState) solveMaps(e *Call) bool {
+	r := fs.tyAt(e)
+	return r != nil && r.name == "Option" && len(r.args) == 1 && r.args[0].prune().name == "Map"
 }

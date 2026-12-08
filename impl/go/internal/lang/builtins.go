@@ -219,6 +219,7 @@ func init() {
 	registerList()
 	registerCollections()
 	registerMath()
+	registerSolve()
 	registerGrid()
 }
 

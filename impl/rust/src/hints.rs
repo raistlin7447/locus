@@ -118,7 +118,33 @@ const FOREIGN_NAMES: &[(&str, &str)] = &[
     ("numerator", "use `num(f)`"),
     ("denominator", "use `den(f)`"),
     ("is_integer", "use `is_int(f)`"),
+    (
+        "inv",
+        "there is no matrix inverse: `solve(a, b)` gives x with a x = b, exactly (Fracs)",
+    ),
+    (
+        "inverse",
+        "there is no matrix inverse: `solve(a, b)` gives x with a x = b, exactly (Fracs)",
+    ),
+    ("linalg", "use `solve(a, b)`: x with a x = b, exactly (Fracs)"),
+    ("linsolve", "use `solve(a, b)`: x with a x = b, exactly (Fracs)"),
+    (
+        "lstsq",
+        "use `solve(a, b)`: x with a x = b, exactly (Fracs); `None` if no x fits",
+    ),
 ];
+
+/// Fixes for a builtin whose alternatives are too many to list well, called with arguments it does not
+/// take.
+pub fn arg_hint(name: &str) -> &'static str {
+    match name {
+        "solve" => concat!(
+            "`solve(a, b)` is exact, never Float: rows of Int or Frac coefficients ",
+            "(`List[List[Int]]`, `List[Map[K, Frac]]`), `b` a `List` of Int or Frac; `frac(n, d)` for a fraction"
+        ),
+        _ => "",
+    }
+}
 
 /// Fixes for a builtin called on a Grid that it does not take.
 pub fn grid_hint(name: &str) -> &'static str {

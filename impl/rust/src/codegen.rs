@@ -1664,6 +1664,9 @@ impl<'a, 'm> Gen<'a, 'm> {
             if name == "bfs" && self.bfs_many(e, &args[0]) {
                 bi = builtins::lookup("__bfs_many").unwrap();
             }
+            if name == "solve" && self.solve_maps(e) {
+                bi = builtins::lookup("__solve_map").unwrap();
+            }
             let refs: Vec<&Expr> = args.iter().collect();
             let ops = self.operands(&refs);
             let mut a = [NO_REG; 3];
@@ -1701,6 +1704,15 @@ impl<'a, 'm> Gen<'a, 'm> {
             return false;
         }
         !self.c.ty.same(a, self.c.ty.arg(r, 0))
+    }
+
+    /// Whether a `solve` call's rows are Maps: its result is an Option of a Map.
+    fn solve_maps(&self, e: &Expr) -> bool {
+        let Some(r) = self.c.ty_at(e) else {
+            return false;
+        };
+        let ty = &self.c.ty;
+        ty.name(r) == "Option" && ty.nargs(r) == 1 && ty.name(ty.arg(r, 0)) == "Map"
     }
 
     /// `x == None` (either way round): equality with a constructor without fields is a tag test.

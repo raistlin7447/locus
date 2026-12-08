@@ -1,0 +1,97 @@
+// solve(a, b): exact linear equations over Fracs, with List rows (unknowns by column) or Map rows
+// (unknowns by name).
+
+test square
+  solve([[2, 1], [1, 3]], [3, 5]) == Some([frac(4, 5), frac(7, 5)])
+    and solve([[2, 1, -1], [-3, -1, 2], [-2, 1, 2]], [8, -11, -3]) == Some([frac(2), frac(3), frac(-1)])
+end square
+
+test zero_leading_coefficient
+  solve([[0, 2], [3, 4]], [1, 2]) == Some([frac(0), frac(1, 2)])
+end zero_leading_coefficient
+
+test fracs_and_ints_mix
+  solve([[frac(1, 2), frac(0)], [frac(0), frac(1, 3)]], [1, 1]) == Some([frac(2), frac(3)])
+    and solve([[1, 1], [1, -1]], [frac(1, 2), frac(1, 2)]) == Some([frac(1, 2), frac(0)])
+    and solve([[frac(1), frac(2)], [frac(3), frac(4)]], [frac(5), frac(6)]) == Some([frac(-4), frac(9, 2)])
+end fracs_and_ints_mix
+
+test more_equations_than_unknowns
+  solve([[1, 0], [0, 1], [1, 1]], [2, 3, 5]) == Some([frac(2), frac(3)])
+end more_equations_than_unknowns
+
+test contradiction_is_none
+  solve([[1, 1], [1, 1]], [1, 2]) == None and solve([[1, 0], [0, 1], [1, 1]], [2, 3, 6]) == None
+end contradiction_is_none
+
+test free_unknown_is_none_for_lists
+  solve([[1, 1]], [2]) == None and solve([[1, 0], [2, 0]], [1, 2]) == None
+end free_unknown_is_none_for_lists
+
+// Intermediates pass Int (the determinant's products) while every reduced part fits.
+test large_coefficients
+  let det = 1_000_000_007 * 1_000_000_009 - 1
+  solve([[1_000_000_007, 1], [1, 1_000_000_009]], [1, 1]) == Some([frac(1_000_000_008, det), frac(1_000_000_006, det)])
+end large_coefficients
+
+def row(terms: List[Pair[Text, Int]]) -> Map[Text, Int]
+body
+  var r = empty_map(0)
+  for Pair(n, k) in terms do r[n] += k end for
+  r
+end row
+
+// A at 10, B is A + 3, X is between A and B, and G is H: G and H are free, so they are left out.
+test named_unknowns
+  let rows = [row([pair("A", 1)]), row([pair("B", 1), pair("A", -1)]), row([pair("X", 2), pair("A", -1), pair("B", -1)]),
+    row([pair("G", 1), pair("H", -1)])]
+  let s = solve(rows, [10, 3, 0, 0]).unwrap()
+  s.keys() == ["A", "B", "X"] and s["X"] == frac(23, 2) and s["B"] == 13 and not s.contains("G")
+end named_unknowns
+
+// No row has one unknown: B and X pin each other down.
+test named_loop
+  let rows = [row([pair("A", 1)]), row([pair("B", 2), pair("A", -1), pair("X", -1)]), row([pair("X", 1), pair("B", -1)])]
+  solve(rows, [10, 0, 6]) == Some(map_of([pair("A", frac(10)), pair("B", frac(16)), pair("X", frac(22))]))
+end named_loop
+
+// A term that cancels (A - A) leaves a zero coefficient, which counts as missing.
+test named_zero_coefficient
+  let rows = [row([pair("A", 1), pair("A", -1), pair("B", 2)])]
+  solve(rows, [frac(1, 3)]) == Some(map_of([pair("B", frac(1, 6))]))
+end named_zero_coefficient
+
+test named_contradiction
+  solve([row([pair("A", 1)]), row([pair("A", 2)])], [1, 3]) == None
+end named_contradiction
+
+test named_frac_rows_and_other_keys
+  let rows = [map_of([pair(Pos(0, 1), frac(1, 2))]), map_of([pair(Pos(0, 1), frac(1)), pair(Pos(2, 2), frac(-1))])]
+  solve(rows, [1, 1]) == Some(map_of([pair(Pos(0, 1), frac(2)), pair(Pos(2, 2), frac(1))]))
+    and solve([map_of([pair(7, 3)])], [frac(1, 2)]) == Some(map_of([pair(7, frac(1, 6))]))
+end named_frac_rows_and_other_keys
+
+def named(rows: List[Map[Text, Int]], rhs: List[Int]) -> Option[Map[Text, Frac]]
+body
+  solve(rows, rhs)
+end named
+
+test no_rows
+  named([], []) == Some(empty_map()) and named([], []).unwrap().is_empty()
+end no_rows
+
+// Two right-hand sides with the same coefficients take one solve each; `?` passes a None on.
+def place(a: List[List[Int]], xs: List[Int], ys: List[Int]) -> Option[Pair[List[Frac], List[Frac]]]
+body
+  Some(pair(solve(a, xs)?, solve(a, ys)?))
+end place
+
+test two_right_hand_sides
+  place([[1, 1], [1, -1]], [4, 2], [0, 2]) == Some(pair([frac(3), frac(1)], [frac(1), frac(-1)]))
+    and place([[1, 1], [2, 2]], [1, 2], [1, 3]) == None
+end two_right_hand_sides
+
+test answers_are_whole
+  let s = solve([[1, 2], [3, 4]], [5, 6]).unwrap()
+  s.map(is_int) == [true, false] and to_int(s[0]) == -4
+end answers_are_whole

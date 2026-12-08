@@ -66,7 +66,7 @@ Every code here except E-RENAME-INTERNAL has a case in `tests/conformance/tools/
 ## Runtime
 | Code | Meaning |
 | --- | --- |
-| E-RT-OVERFLOW † | Int overflow in arithmetic, `abs`, `pow`, conversions; a Frac whose reduced parts do not fit in Int |
+| E-RT-OVERFLOW † | Int overflow in arithmetic, `abs`, `pow`, conversions; a Frac whose reduced parts do not fit in Int, a `solve` equation that passes Int |
 | E-RT-DIV-ZERO † | Division or modulo by zero, `frac(n, 0)` |
 | E-RT-INDEX † | List index out of range, or `g[p]` outside a Grid |
 | E-RT-KEY † | Map key missing for `m[k]` |
@@ -77,6 +77,6 @@ Every code here except E-RENAME-INTERNAL has a case in `tests/conformance/tools/
 | E-RT-UNWRAP | `unwrap` of `None` or `Err` |
 | E-RT-EMPTY | `first`, `last`, `min`, `max`, `pop` on an empty collection |
 | E-RT-PARSE | `to_int` / `to_float` / `from_base` on malformed text |
-| E-RT-ARG †, E-RT-ARITY, E-RT-FIELD, E-RT-RANGE | Bad builtin argument (`grid` rows of different lengths, `to_int` of a Frac that is not whole), call arity, field, or huge range |
+| E-RT-ARG †, E-RT-ARITY, E-RT-FIELD, E-RT-RANGE | Bad builtin argument (`grid` or `solve` rows of different lengths, `to_int` of a Frac that is not whole), call arity, field, or huge range |
 | E-RT-ASSERT, E-RT-FAIL | `assert` failed / `fail(msg)` called |
 | E-RT-CONST-CYCLE | A constant depends on itself |

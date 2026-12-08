@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- `solve(a, b)`: exact linear equations, in both implementations (AoC 2026 days 6 and 7). Rows of
+  Int or Frac coefficients, one right-hand side each, any number of equations; never Float. List rows
+  give `Option[List[Frac]]` (`None` unless every unknown is pinned down); Map rows (`Map[K, Int]` or
+  `Map[K, Frac]`, a missing key is 0) give `Option[Map[K, Frac]]` of the unknowns the equations pin
+  down. `None` when they contradict each other. Fraction-free Gauss-Jordan on Int rows divided by their
+  gcd, each step exact (Rust i128, Go int64 with a math/big fallback), so it aborts (`E-RT-OVERFLOW`)
+  only when a reduced equation passes Int; ragged rows or a length mismatch are `E-RT-ARG`. `inv`,
+  `inverse`, `linalg`, `linsolve` and `lstsq` hint at it, and a call with Floats gets a fix that says
+  why. `pass/solve.loc`, `pass/solve_release.loc`, `fail/rt_solve_overflow.loc`,
+  `fail/rt_solve_frac_overflow.loc`, `fail/rt_solve_lengths.loc`, `fail/hint_inv.loc`,
+  `fail/type_solve_float.loc`.
 - `to_int(x)` on a Float (`E-TYPE-OPERAND`) now has a fix that leads with `round(x)`: a whole number
   computed in Float can land just below it (a friend's day 6 NumPy solve gave 42.99999999999997, which
   Python's `int()` truncated to a wrong answer). It names `trunc`/`floor`/`ceil` for the other directions

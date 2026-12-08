@@ -136,6 +136,15 @@ var builtinSigSrc = map[string][]string{
 	"ceil":      {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
 	"round":     {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
 	"trunc":     {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
+
+	"solve": {"(List[List[Int]], List[Int]) -> Option[List[Frac]]",
+		"(List[List[Int]], List[Frac]) -> Option[List[Frac]]",
+		"(List[List[Frac]], List[Int]) -> Option[List[Frac]]",
+		"(List[List[Frac]], List[Frac]) -> Option[List[Frac]]",
+		"(List[Map[K, Int]], List[Int]) -> Option[Map[K, Frac]]",
+		"(List[Map[K, Int]], List[Frac]) -> Option[Map[K, Frac]]",
+		"(List[Map[K, Frac]], List[Int]) -> Option[Map[K, Frac]]",
+		"(List[Map[K, Frac]], List[Frac]) -> Option[Map[K, Frac]]"},
 }
 
 // Builtins whose argument is a sequence of sequences are typed by code (see check.go), since `Seq`
