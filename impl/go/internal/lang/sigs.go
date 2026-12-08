@@ -65,6 +65,7 @@ var builtinSigSrc = map[string][]string{
 	"map":          {"(Seq[T], Fn(T) -> U) -> List[U]"},
 	"filter":       {"(Seq[T], Fn(T) -> Bool) -> List[T]"},
 	"fold":         {"(Seq[T], A, Fn(A, T) -> A) -> A"},
+	"scan":         {"(Seq[T], A, Fn(A, T) -> A) -> List[A]"},
 	"any":          {"(Seq[T], Fn(T) -> Bool) -> Bool"},
 	"all":          {"(Seq[T], Fn(T) -> Bool) -> Bool"},
 	"count":        {"(Seq[T], Fn(T) -> Bool) -> Int", "(Grid[T], Fn(T) -> Bool) -> Int", "(Grid[T], T) -> Int"},

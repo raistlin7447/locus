@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- `scan(xs, init, f)`, the running fold: a List of init, then the state after each element
+  (`[3, 1].scan(0, fn(a, x) => a + x) == [0, 3, 4]`), in both implementations. `accumulate`, `scanl`,
+  `scan_left`, `running_fold` and `cumsum` hint at it. `pass/scan.loc`, `pass/scan_release.loc`,
+  `fail/hint_scan.loc`.
 - Constraints on type parameters: `def total[T: Num](xs: List[T]) -> T` may use `+ - * / %`, unary
   `-`, `sum` and `abs` on T, which is then Int, Float or Frac. `Num` is the only constraint (`==`, `<`
   and hashing already work on every type). In such a def an Int literal takes type T where it meets one,

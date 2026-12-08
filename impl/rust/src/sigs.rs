@@ -91,6 +91,7 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
     ("map", &["(Seq[T], Fn(T) -> U) -> List[U]"]),
     ("filter", &["(Seq[T], Fn(T) -> Bool) -> List[T]"]),
     ("fold", &["(Seq[T], A, Fn(A, T) -> A) -> A"]),
+    ("scan", &["(Seq[T], A, Fn(A, T) -> A) -> List[A]"]),
     ("any", &["(Seq[T], Fn(T) -> Bool) -> Bool"]),
     ("all", &["(Seq[T], Fn(T) -> Bool) -> Bool"]),
     (

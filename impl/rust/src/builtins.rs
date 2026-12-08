@@ -155,6 +155,7 @@ pub static BUILTINS: &[Builtin] = &[
     p("flat_map", 2, 2, b_flat_map),
     p("filter", 2, 2, b_filter),
     p("fold", 3, 3, b_fold),
+    p("scan", 3, 3, b_scan),
     p("any", 2, 2, b_any),
     p("all", 2, 2, b_all),
     p("count", 2, 2, b_count),
@@ -1083,6 +1084,20 @@ fn b_fold(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
         acc = vm.call2(&f, acc, x)?;
     }
     Ok(acc)
+}
+
+fn b_scan(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    arg_fn(vm, "scan", &a[2])?;
+    let f = a[2].clone();
+    let mut acc = std::mem::take(&mut a[1]);
+    let xs = seq(vm, "scan", &a[0])?.into_owned();
+    let mut out = Vec::with_capacity(xs.len() + 1);
+    for x in xs {
+        out.push(acc.clone());
+        acc = vm.call2(&f, acc, x)?;
+    }
+    out.push(acc);
+    Ok(Value::list(out))
 }
 
 fn b_any(vm: &mut Vm, a: &mut [Value]) -> R<Value> {

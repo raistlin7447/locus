@@ -1,0 +1,7 @@
+// expect: E-NAME-UNDEFINED
+// fix: use `scan(xs, init, fn(acc, x) => ...)`
+// Python's `accumulate` and Haskell's `scanl` are spelled `scan` in Locus.
+def running(xs: List[Int]) -> List[Int]
+body
+  accumulate(xs)
+end running

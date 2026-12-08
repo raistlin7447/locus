@@ -32,6 +32,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `first(xs)`, `last(xs)` | abort if empty |
 | `slice(xs, a, b)`, `take(xs, n)`, `drop(xs, n)`, `reverse(xs)` | `List` |
 | `map(xs, f)`, `filter(xs, f)`, `flat_map(xs, f)`, `fold(xs, init, f)` | as usual; `f(acc, x)` for fold |
+| `scan(xs, init, f)` | `List`: init, then each state of the fold: `[3, 1].scan(0, fn(a, x) => a + x) == [0, 3, 4]` |
 | `any(xs, f)`, `all(xs, f)`, `count(xs, f)`, `find(xs, f)` | `Bool`, `Bool`, `Int`, `Option` |
 | `contains(xs, x)`, `index_of(xs, x)` | `Bool`, `Option[Int]` |
 | `sum(xs)`, `product(xs)` | Int (overflow-checked) or Float sum |

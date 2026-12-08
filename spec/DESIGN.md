@@ -279,6 +279,14 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
     `fail/type_frac_float.loc`, `fail/type_frac_to_int.loc`, `fail/rt_frac_*.loc`, `fail/frac_builtin.loc`,
     `fail/hint_fraction.loc`, `fail/hint_numerator.loc`.
 
+- **`scan(xs, init, f)` returns init, then each state of the fold** (AoC2025 day 1): a running state
+  over a sequence otherwise needs `var` + `for`, since lambdas cannot assign captures. Including init
+  (length n + 1) is what Haskell's `scanl`, Scala's `scanLeft`, Kotlin's `scan`/`runningFold`, F#'s
+  `List.scan` and Python's `accumulate(xs, f, initial=init)` do, so it is the first guess; Rust's
+  stateful `Iterator::scan` is the outlier. It also keeps `scan(xs, i, f).last() == fold(xs, i, f)`,
+  empty xs included. `f(acc, x)` in fold's order. `accumulate`, `scanl`, `scan_left`, `running_fold`
+  and `cumsum` hint at it. `pass/scan.loc`, `pass/scan_release.loc`, `fail/hint_scan.loc`.
+
 ## Grid and Pos (AoC day 3, both implementations)
 
 AoC is full of 2D character maps. Locus code wrote them as `lines(input).map(chars)` (a List of Lists

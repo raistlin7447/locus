@@ -676,6 +676,18 @@ func registerList() {
 		}
 		return acc
 	}).borrow()
+	def("scan", 3, 3, func(vm *VM, a []Value) Value {
+		f := argFn("scan", a[2])
+		acc := a[1]
+		xs := seq("scan", a[0])
+		out := make([]Value, 0, len(xs)+1)
+		out = append(out, acc)
+		for _, x := range xs {
+			acc = vm.call2(f, share(acc), share(x))
+			out = append(out, acc)
+		}
+		return NewList(out)
+	}).borrow()
 	def("any", 2, 2, func(vm *VM, a []Value) Value {
 		f := argFn("any", a[1])
 		for _, x := range seq("any", a[0]) {

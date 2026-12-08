@@ -1,0 +1,35 @@
+// `scan(xs, init, f)` is the running fold: init, then the state after each element, so the result
+// is one longer than xs and its last element is `fold(xs, init, f)`.
+
+test running_sums_start_with_init
+  [3, 1, 4].scan(0, fn(acc, x) => acc + x) == [0, 3, 4, 8] and scan([], 7, fn(acc, x) => acc + x) == [7]
+end running_sums_start_with_init
+
+test last_state_is_fold
+  let xs = [5, -2, 9, 1]
+  let f = fn(acc, x) => acc * 2 + x
+  xs.scan(1, f).last() == xs.fold(1, f)
+end last_state_is_fold
+
+test dial_positions
+  let turns = [-68, -30, 48, -5, 60, -55, -1, -99, 14, -82]
+  turns.scan(50, fn(d, r) => (d + r) % 100).count(_ == 0) == 3
+end dial_positions
+
+test builtin_as_step
+  [2, 7, 1, 8].scan(0, max) == [0, 2, 7, 7, 8]
+end builtin_as_step
+
+test state_of_another_type
+  let ys: List[Text] = ["a", "b", "c"].scan("", fn(acc, x) => acc ++ x)
+  ys == ["", "a", "ab", "abc"] and (1..4).scan(pair(0, 1), fn(p, i) => pair(p.second, p.first + p.second * i)).length() == 4
+end state_of_another_type
+
+test earlier_states_keep_their_values
+  let prefixes = [1, 2, 3].scan([], fn(acc, x) => acc ++ [x])
+  prefixes == [[], [1], [1, 2], [1, 2, 3]]
+end earlier_states_keep_their_values
+
+test sets_and_maps
+  set_of([4]).scan(1, fn(acc, x) => acc + x) == [1, 5] and map_of([pair("k", 1)]).scan("", fn(acc, k) => acc ++ k) == ["", "k"]
+end sets_and_maps
