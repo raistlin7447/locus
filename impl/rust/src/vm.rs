@@ -954,19 +954,9 @@ impl<'p> Vm<'p> {
                     r!(dst).set_bool(v);
                 }
                 Op::TextPat { r, pat, t } => {
-                    let tp = &proto.text_pats[pat as usize];
-                    let caps: Option<Vec<Value>> = tp
-                        .split(r!(r).str())
-                        .map(|cs| cs.into_iter().map(Value::text).collect());
-                    match caps {
-                        None => ip = t as usize,
-                        Some(cs) => {
-                            for (i, c) in cs.into_iter().enumerate() {
-                                if tp.slots[i] != NO_REG {
-                                    r!(tp.slots[i]).set(c);
-                                }
-                            }
-                        }
+                    let x = r!(r).clone();
+                    if !proto.text_pats[pat as usize].bind(x.str(), |s, c| r!(s).set(Value::text(c))) {
+                        ip = t as usize;
                     }
                 }
                 Op::JmpRelease { t } => {
@@ -1640,19 +1630,9 @@ impl<'p> Vm<'p> {
                 r!(dst).set_bool(v);
             }
             Op::TextPat { r, pat, .. } => {
-                let tp = &proto.text_pats[pat as usize];
-                let caps: Option<Vec<Value>> = tp
-                    .split(r!(r).str())
-                    .map(|cs| cs.into_iter().map(Value::text).collect());
-                match caps {
-                    None => return Ok(true),
-                    Some(cs) => {
-                        for (i, c) in cs.into_iter().enumerate() {
-                            if tp.slots[i] != NO_REG {
-                                r!(tp.slots[i]).set(c);
-                            }
-                        }
-                    }
+                let x = r!(r).clone();
+                if !proto.text_pats[pat as usize].bind(x.str(), |s, c| r!(s).set(Value::text(c))) {
+                    return Ok(true);
                 }
             }
             Op::List { dst, start, n } => {

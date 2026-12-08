@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Faster text patterns, in both implementations (2025 day 1 parses each line with
+  `"L" ++ n -> -to_int(n)`). Rust's native tier matches a literal of up to 7 bytes then one name on a
+  short Text inline (the capture is the text's words shifted down), sends other patterns to a helper
+  instead of `Vm::step`, and parses `to_int` of a short Text of digits directly; the VM's match no
+  longer allocates its capture lists. Go's match binds in place without a closure, compares literals
+  byte by byte, does not recount an ASCII capture's code points, and takes captures' Text objects from
+  a block of 64. Day 1 warm in release: Go 0.53 / 0.52 to 0.45 / 0.44 ms, Rust 0.45 / 0.34 to 0.28 /
+  0.15-0.22 ms; 2026 day 5 part 2 (Rust, `to_int` in its search) 4.6 to 4.3 ms. `pass/text_patterns_release.loc`.
 - `scan(xs, init, f)`, the running fold: a List of init, then the state after each element
   (`[3, 1].scan(0, fn(a, x) => a + x) == [0, 3, 4]`), in both implementations. `accumulate`, `scanl`,
   `scan_left`, `running_fold` and `cumsum` hint at it. `pass/scan.loc`, `pass/scan_release.loc`,

@@ -570,30 +570,45 @@ pub struct TextPat {
 }
 
 impl TextPat {
-    /// Splits t by the pattern: a name ends at the first occurrence of the literal after it; the last
-    /// literal must end t. Returns the captures, or None.
-    pub fn split<'t>(&self, t: &'t str) -> Option<Vec<&'t str>> {
+    /// Matches t: a name ends at the first occurrence of the literal after it; the last literal must
+    /// end t. On a match, calls bind with each name's register and capture (not for `_`) and returns
+    /// true; on a miss, binds nothing.
+    pub fn bind<'t>(&self, t: &'t str, mut bind: impl FnMut(Reg, &'t str)) -> bool {
         let k = self.slots.len();
-        if !t.starts_with(self.lits[0].as_str()) {
-            return None;
+        if k == 0 {
+            return t == self.lits[0];
         }
-        let pos0 = self.lits[0].len();
-        if t.len() < self.lits[k].len() || !t.ends_with(self.lits[k].as_str()) {
-            return None;
+        let (first, last) = (self.lits[0].as_str(), self.lits[k].as_str());
+        if t.len() < first.len() + last.len() || !t.starts_with(first) || !t.ends_with(last) {
+            return false;
         }
-        let end = t.len() - self.lits[k].len();
-        if end < pos0 {
-            return None;
-        }
-        let mut pos = pos0;
-        let mut caps = Vec::with_capacity(k);
-        for lit in &self.lits[1..k] {
-            let j = t[pos..end].find(lit.as_str())?;
-            caps.push(&t[pos..pos + j]);
+        let end = t.len() - last.len();
+        let mut pos = first.len();
+        // The captures before the last, without allocating for the usual few names.
+        let mut small = [""; 8];
+        let mut big = Vec::new();
+        let caps: &mut [&str] = if k <= 9 {
+            &mut small[..k - 1]
+        } else {
+            big.resize(k - 1, "");
+            &mut big
+        };
+        for (c, lit) in caps.iter_mut().zip(&self.lits[1..k]) {
+            let Some(j) = t[pos..end].find(lit.as_str()) else {
+                return false;
+            };
+            *c = &t[pos..pos + j];
             pos += j + lit.len();
         }
-        caps.push(&t[pos..end]);
-        Some(caps)
+        for (&c, &s) in caps.iter().zip(&self.slots) {
+            if s != NO_REG {
+                bind(s, c);
+            }
+        }
+        if self.slots[k - 1] != NO_REG {
+            bind(self.slots[k - 1], &t[pos..end]);
+        }
+        true
     }
 }
 

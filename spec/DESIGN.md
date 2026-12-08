@@ -797,7 +797,11 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   `m[k]` (with its default) and a List's, `m[k] = v` and `m[k] op= x` (the VM's `set_index`, so
   copy-on-write is the VM's), `for` over a Map's keys or entries and a Set's elements (compacting holes at
   step 0, as the VM), Pair patterns in `for Pair(a, b) in xs` over records with objects, list literals,
-  empty Lists from `map`/`filter`, and constructors of more than two fields. Each helper is the one call
+  empty Lists from `map`/`filter`, constructors of more than two fields, text patterns, and `to_int` of a
+  short Text of digits (14 cannot overflow; anything else is the builtin). A text pattern of one literal
+  of up to 7 bytes then one name, on a short Text, runs inline: the capture is the text's words shifted
+  down by the literal's length, which works because a short Text's bytes past its length are zero (day 1
+  of 2025, `"L" ++ n -> -to_int(n)` per line: 0.40 to 0.20 ms a part). Each helper is the one call
   the instruction already made (to `Vm::step`) and runs the VM's handler itself for any other case, so
   errors stay the VM's. Two rules came from measuring: a second call on a cold path in a loop body costs
   the hot path (Cranelift's register allocator weighs by loop depth, not by how often a block runs: day 4's

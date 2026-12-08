@@ -227,32 +227,54 @@ type textPat struct {
 	slots []int32
 }
 
-// match binds each name of tp in t (writing through bind) and reports whether t fits. A name ends at
-// the first occurrence of the literal after it; the last literal must end t.
-func (tp *textPat) match(t string, bind func(slot int32, s string)) bool {
+// match binds each name of tp in the Text t to its slot of frame and reports whether t fits; it binds
+// nothing when t does not fit. A name ends at the first occurrence of the literal after it; the last
+// literal must end t.
+func (tp *textPat) match(vm *VM, t Value, frame []Value) bool {
+	s := t.S()
 	k := len(tp.slots)
-	if !strings.HasPrefix(t, tp.lits[0]) {
+	if k == 0 {
+		return s == tp.lits[0]
+	}
+	first, last := tp.lits[0], tp.lits[k]
+	if len(s) < len(first)+len(last) || !litAt(s, 0, first) || !litAt(s, len(s)-len(last), last) {
 		return false
 	}
-	end := len(t) - len(tp.lits[k])
-	pos := len(tp.lits[0])
-	if end < pos || !strings.HasSuffix(t, tp.lits[k]) {
-		return false
-	}
-	var parts [8]string
-	caps := parts[:0]
-	for i := 1; i < k; i++ {
-		j := strings.Index(t[pos:end], tp.lits[i])
-		if j < 0 {
-			return false
+	ascii := t.N == int64(len(s)) // then every capture is ASCII too, and its length is its byte count
+	end := len(s) - len(last)
+	pos := len(first)
+	if k > 1 {
+		// Where the captures before the last end, found before anything is bound.
+		var buf [8]int32
+		ends := buf[:0]
+		p := pos
+		for i := 1; i < k; i++ {
+			j := strings.Index(s[p:end], tp.lits[i])
+			if j < 0 {
+				return false
+			}
+			ends = append(ends, int32(p+j))
+			p += j + len(tp.lits[i])
 		}
-		caps = append(caps, t[pos:pos+j])
-		pos += j + len(tp.lits[i])
+		for i, e := range ends {
+			if tp.slots[i] >= 0 {
+				frame[tp.slots[i]] = vm.subText(s[pos:e], ascii)
+			}
+			pos = int(e) + len(tp.lits[i+1])
+		}
 	}
-	caps = append(caps, t[pos:end])
-	for i, c := range caps {
-		if tp.slots[i] >= 0 {
-			bind(tp.slots[i], c)
+	if sl := tp.slots[k-1]; sl >= 0 {
+		frame[sl] = vm.subText(s[pos:end], ascii)
+	}
+	return true
+}
+
+// litAt reports whether s has lit at byte i, which leaves room for it: a loop, since pattern literals are
+// short and memequal's call costs more than comparing a few bytes.
+func litAt(s string, i int, lit string) bool {
+	for j := 0; j < len(lit); j++ {
+		if s[i+j] != lit[j] {
+			return false
 		}
 	}
 	return true

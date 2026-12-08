@@ -75,6 +75,7 @@ type VM struct {
 	lastTestEq string
 	Steps      int64
 	spare      []*ListObj // dead Lists for repeat to reuse (see recycle)
+	texts      []textObj  // unused Text objects for text patterns' captures (see subText)
 }
 
 func NewVM(prog *Program) *VM {
@@ -951,11 +952,7 @@ func (vm *VM) cold(in Instr, fr *frame, base int) (jump int) {
 			jump = int(in.A)
 		}
 	case OpTextPat:
-		b := base // a copy: the closure must not capture the loop's base
-		ok := fr.proto.TextPats[in.C].match(vm.stack[b+int(in.B)].S(), func(slot int32, s string) {
-			vm.stack[b+int(slot)] = Text(s)
-		})
-		if !ok {
+		if !fr.proto.TextPats[in.C].match(vm, vm.stack[base+int(in.B)], vm.stack[base:]) {
 			jump = int(in.A)
 		}
 	case OpClosure:

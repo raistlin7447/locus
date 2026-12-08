@@ -534,6 +534,53 @@ extern "sysv64" fn h_quick(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut V
     }
 }
 
+/// The index of `to_int` in BUILTINS.
+static TO_INT: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("to_int").expect("to_int is a builtin"));
+
+/// `to_int` of a short Text of decimal digits, with an optional leading `-`, as an Int's words (14
+/// digits cannot overflow); MISS for anything else, which the builtin handles.
+extern "sysv64" fn h_to_int(lo: u64, hi: u64) -> W {
+    let miss = W { lo: MISS, hi: 0 };
+    if lo & 0xFF != T_STEXT as u64 {
+        return miss;
+    }
+    let mut buf = [0u8; 16];
+    buf[..8].copy_from_slice(&lo.to_le_bytes());
+    buf[8..].copy_from_slice(&hi.to_le_bytes());
+    let s = &buf[2..2 + buf[1] as usize];
+    let (neg, digits) = match s {
+        [b'-', rest @ ..] => (true, rest),
+        _ => (false, s),
+    };
+    if digits.is_empty() {
+        return miss;
+    }
+    let mut n: i64 = 0;
+    for &c in digits {
+        if !c.is_ascii_digit() {
+            return miss;
+        }
+        n = n * 10 + (c - b'0') as i64;
+    }
+    W {
+        lo: T_INT as u64,
+        hi: (if neg { -n } else { n }) as u64,
+    }
+}
+
+/// `Op::TextPat` past its inline case: the VM's match without its dispatch; 1 when the pattern misses.
+extern "sysv64" fn h_text_pat(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> u64 {
+    // SAFETY: native code passes h_step's arguments.
+    let (op, prog, rs) = unsafe { frame(vm, pid, ip, regs) };
+    let Op::TextPat { r, pat, .. } = op else {
+        return h_step(vm, pid, ip, regs, caps);
+    };
+    let x = rs.r(r).clone();
+    let tp = &prog.protos[pid as usize].text_pats[pat as usize];
+    u64::from(!tp.bind(x.str(), |s, c| rs.r(s).set(Value::text(c))))
+}
+
 /// An empty List with room for as many elements as the List or Text in like has, or none when like
 /// is null (`Op::ListNew`).
 extern "sysv64" fn h_list_new(like: *const Value) -> W {
@@ -2384,26 +2431,28 @@ impl Lower<'_> {
                 return true;
             }
             Op::CallDef { dst, proto, start } => self.call_def(i, dst, proto, start),
-            Op::CallB { dst, b, n, a } => {
-                // The arguments go to the scratch values past the registers.
-                let base = self.p.nregs as i32 * 16;
-                for (j, &x) in a[..n as usize].iter().enumerate() {
-                    let (lo, hi) = self.get(x);
-                    self.b.ins().store(self.m_slot, lo, self.sp, base + j as i32 * 16);
-                    self.b.ins().store(self.m_slot, hi, self.sp, base + j as i32 * 16 + 8);
+            Op::CallB { dst, b, n: 1, a } if b as usize == *TO_INT => {
+                // to_int of a short Text of digits parses in h_to_int; anything else is the call below.
+                let x = a[0];
+                let (lo, hi) = self.rd(x);
+                let r = self.helper(h_to_int as *const (), self.sigs.w2, &[lo, hi]);
+                let t = self.tag(r[0]);
+                let miss = self.b.ins().icmp_imm_s(IntCC::Equal, t, MISS as i64);
+                let (slow, done) = (self.b.create_block(), self.b.create_block());
+                let ok = self.b.create_block();
+                self.brif(miss, slow, ok);
+                self.goto(ok);
+                if x & TAKE != 0 {
+                    self.def_unit(x);
                 }
-                let f = self.ic(h_callb as *const () as i64);
-                let bi = self.ic(b as i64);
-                let ni = self.ic(n as i64);
-                let at = self.b.ins().iadd_imm_s(self.sp, base as i64);
-                let call = self.b.ins().call_indirect(self.sigs.callb, f, &[self.vm, bi, ni, at]);
-                let (rlo, rhi) = {
-                    let rs = self.b.inst_results(call);
-                    (rs[0], rs[1])
-                };
-                self.check_err(i, rlo);
-                self.set(dst, rlo, rhi);
+                self.set_int(dst, r[1]);
+                self.jump(done);
+                self.goto(slow);
+                self.call_b(i, dst, b, 1, a);
+                self.jump(done);
+                self.goto(done);
             }
+            Op::CallB { dst, b, n, a } => self.call_b(i, dst, b, n, a),
             Op::Global { dst, g } => {
                 // A constant already computed is read in place; the first read computes it in the VM.
                 let slow = self.b.create_block();
@@ -2545,7 +2594,11 @@ impl Lower<'_> {
                 self.iter_step(i, src, idx, a, b, top, exit);
                 return true;
             }
-            Op::JmpCmp { t, .. } | Op::TextPat { t, .. } | Op::Try { t, .. } => {
+            Op::TextPat { r: x, pat, t } => {
+                self.text_pat(i, x, pat, t);
+                return true;
+            }
+            Op::JmpCmp { t, .. } | Op::Try { t, .. } => {
                 let st = self.step(i);
                 let (bt, bn) = (self.blk(t as usize), self.next(i));
                 self.brif(st, bt, bn);
@@ -2556,6 +2609,75 @@ impl Lower<'_> {
             }
         }
         false
+    }
+
+    /// `Op::CallB` through h_callb.
+    fn call_b(&mut self, i: usize, dst: Reg, b: u16, n: u8, a: [Reg; 3]) {
+        // The arguments go to the scratch values past the registers.
+        let base = self.p.nregs as i32 * 16;
+        for (j, &x) in a[..n as usize].iter().enumerate() {
+            let (lo, hi) = self.get(x);
+            self.b.ins().store(self.m_slot, lo, self.sp, base + j as i32 * 16);
+            self.b.ins().store(self.m_slot, hi, self.sp, base + j as i32 * 16 + 8);
+        }
+        let f = self.ic(h_callb as *const () as i64);
+        let bi = self.ic(b as i64);
+        let ni = self.ic(n as i64);
+        let at = self.b.ins().iadd_imm_s(self.sp, base as i64);
+        let call = self.b.ins().call_indirect(self.sigs.callb, f, &[self.vm, bi, ni, at]);
+        let (rlo, rhi) = {
+            let rs = self.b.inst_results(call);
+            (rs[0], rs[1])
+        };
+        self.check_err(i, rlo);
+        self.set(dst, rlo, rhi);
+    }
+
+    /// `Op::TextPat`. A literal of 1 to 7 bytes and then one name, on a short Text, matches inline: the
+    /// capture is the text's bytes shifted down by the literal's length (an SText's bytes past its
+    /// length are zero, so the shifted words are the capture's). Anything else goes to h_text_pat.
+    fn text_pat(&mut self, i: usize, x: Reg, pat: u32, t: u32) {
+        let tp = &self.p.text_pats[pat as usize];
+        let (bt, bn) = (self.blk(t as usize), self.next(i));
+        let lit = tp.lits[0].as_bytes();
+        if tp.slots.len() != 1 || !tp.lits[1].is_empty() || !(1..=7).contains(&lit.len()) {
+            let st = self.step_via(i, h_text_pat as *const ());
+            self.brif(st, bt, bn);
+            return;
+        }
+        let (n, slot) = (lit.len() as i64, tp.slots[0]);
+        let want = lit.iter().rev().fold(0i64, |w, &c| (w << 8) | c as i64);
+        let slow = self.b.create_block();
+        let (lo, hi) = self.rd(x);
+        let c = self.is_tag(lo, T_STEXT);
+        self.guard(c, slow);
+        // The text's first 8 bytes: lo holds bytes 0-5 after its tag and length bytes, hi the rest.
+        let a = self.b.ins().ushr_imm_s(lo, 16);
+        let b = self.b.ins().ishl_imm_s(hi, 48);
+        let head = self.b.ins().bor(a, b);
+        let head = self.b.ins().band_imm_s(head, (1i64 << (8 * n)) - 1);
+        let same = self.b.ins().icmp_imm_s(IntCC::Equal, head, want);
+        let len = self.b.ins().ushr_imm_s(lo, 8);
+        let len = self.b.ins().band_imm_s(len, 0xFF);
+        let long = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, len, n);
+        let ok = self.b.ins().band(same, long);
+        let bind = self.b.create_block();
+        self.brif(ok, bind, bt);
+        self.goto(bind);
+        if slot != NO_REG {
+            let a = self.b.ins().ushr_imm_s(lo, 8 * n);
+            let b = self.b.ins().ishl_imm_s(hi, 64 - 8 * n);
+            let wlo = self.b.ins().bor(a, b);
+            let whi = self.b.ins().ushr_imm_s(hi, 8 * n);
+            let wlo = self.b.ins().band_imm_s(wlo, !0xFFFF);
+            let nlen = self.b.ins().iadd_imm_s(len, -n);
+            let nlen = self.b.ins().ishl_imm_s(nlen, 8);
+            let nlo = self.b.ins().bor_imm_s(nlen, T_STEXT);
+            let nlo = self.b.ins().bor(wlo, nlo);
+            self.set(slot, nlo, whi);
+        }
+        self.jump(bn);
+        self.slow_branch_via(i, h_text_pat as *const (), slow, bt, bn);
     }
 
     /// Whether the Rc at p is neither shared nor weakly referenced, so Rc::make_mut changes it in place.

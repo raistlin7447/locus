@@ -126,6 +126,29 @@ func Text(s string) Value {
 	return Value{p: unsafe.Pointer(&textObj{hdr{kind: KText}, s}), N: int64(utf8.RuneCountInString(s))}
 }
 
+// subText is Text(s) for a part of a Text; ascii says that Text was ASCII, so s needs no counting.
+// The objects come from a block of textSlab, allocated at once: a loop that matches a pattern on each
+// line allocates once per textSlab captures instead of once per capture (a live capture keeps its
+// block alive).
+func (vm *VM) subText(s string, ascii bool) Value {
+	if len(s) <= 1 && (len(s) == 0 || s[0] < utf8.RuneSelf) {
+		return Text(s)
+	}
+	n := len(s)
+	if !ascii {
+		n = utf8.RuneCountInString(s)
+	}
+	if len(vm.texts) == 0 {
+		vm.texts = make([]textObj, textSlab)
+	}
+	o := &vm.texts[0]
+	vm.texts = vm.texts[1:]
+	o.kind, o.s = KText, s
+	return Value{p: unsafe.Pointer(o), N: int64(n)}
+}
+
+const textSlab = 64
+
 // smallText is a textObj with room for its bytes, so a short text is one allocation instead of two
 // (the string's bytes and the object). Its s points into buf.
 type smallText struct {

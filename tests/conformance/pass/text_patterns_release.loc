@@ -1,0 +1,79 @@
+// flags: --release
+// Text patterns and to_int in --release mode, where the Rust native tier matches a short literal then
+// one name on a short text inline and parses short digit texts directly (with LOCUS_NATIVE=all, every
+// function compiles): every literal length, short and long texts, code points, empty and `_` names.
+
+def after(word: Text) -> Text
+body
+  match word
+    "a" ++ x -> "1:" ++ x
+    "bc" ++ x -> "2:" ++ x
+    "def" ++ x -> "3:" ++ x
+    "ghij" ++ x -> "4:" ++ x
+    "klmno" ++ x -> "5:" ++ x
+    "pqrstu" ++ x -> "6:" ++ x
+    "vwxyzAB" ++ x -> "7:" ++ x
+    "CDEFGHIJ" ++ x -> "8:" ++ x
+    "é" ++ x -> "é:" ++ x
+    "L" ++ _ -> "L"
+    _ -> "?"
+  end match
+end after
+
+def signed(line: Text) -> Int
+body
+  match line
+    "L" ++ n -> -to_int(n)
+    "R" ++ n -> to_int(n)
+    _ -> 0
+  end match
+end signed
+
+def tail_len(line: Text) -> Int
+body
+  match line
+    "x" ++ rest -> length(rest)
+    _ -> -1
+  end match
+end tail_len
+
+test every_literal_length
+  ["a7", "bcde", "deff", "ghijk", "klmnop", "pqrstuv", "vwxyzABC", "CDEFGHIJK"].map(after)
+    == ["1:7", "2:de", "3:f", "4:k", "5:p", "6:v", "7:C", "8:K"]
+end every_literal_length
+
+test misses_fall_through
+  ["", "b", "de", "dex", "ghi", "vwxyzA", "CDEFGHI", "Lx", "zzz"].map(after)
+    == ["?", "?", "?", "?", "?", "?", "?", "L", "?"]
+end misses_fall_through
+
+test empty_names
+  after("a") == "1:" and after("vwxyzAB") == "7:" and after("a") ++ "x" == "1:x"
+end empty_names
+
+test captures_equal_texts_built_elsewhere
+  let cs = ["a1234567890123", "a12345678901234", "a123456789012345"].map(fn(w) => match w
+    "a" ++ x -> x
+    _ -> ""
+  end match)
+  cs == ["1234567890123", "12345678901234", "123456789012345"]
+    and cs.map(length) == [13, 14, 15]
+end captures_equal_texts_built_elsewhere
+
+test code_points
+  after("éa") == "é:a" and after("aé") == "1:é" and tail_len("xé") == 1 and tail_len("xñandú") == 5
+end code_points
+
+test lengths
+  ["x", "xy", "x1234567890123", "x12345678901234", "y"].map(tail_len) == [0, 1, 13, 14, -1]
+end lengths
+
+test to_int_of_captures
+  ["L68", "R48", "L0", "R007", "L-5", "R+5", "R 12 ", "R12345678901234", "L123456789012345"].map(signed)
+    == [-68, 48, 0, 7, 5, 5, 12, 12345678901234, -123456789012345]
+end to_int_of_captures
+
+test to_int_bounds
+  to_int("-9223372036854775808") == -9223372036854775807 - 1 and to_int("9223372036854775807") > 0
+    and to_int("-0") == 0
+end to_int_bounds
