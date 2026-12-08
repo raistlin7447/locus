@@ -537,6 +537,33 @@ takes 1.5 to 2.5 ms to be reaped, more with a bigger heap. The rest is Windows c
 and Go's runtime starting (still about 1.3 ms more than Rust's, for its threads, heap and DLLs).
 So Locus stays about 2 ms behind a compiled Rust binary on a day whose parts take no time.
 
+A second pass (both implementations) timed processes with a small spawning harness, which is steadier
+than a PowerShell Stopwatch, and had each child print the performance counter at `main` and before it
+exits. `locus version` (Go 7.0 ms, Rust 5.3) now costs the same as a hello-world in its own language
+(Go 7.1, Rust 5.6): package init is under 0.1 ms. Go's runtime costs about 1 ms more than Rust's
+before `main` and 0.6 ms more after `os.Exit`:
+
+- **It loads `powrprof.dll` in every program** (`monitorSuspendResume` in `runtime/os_windows.go`,
+  to wake timers after the machine sleeps), which brings in `RPCRT4`, `UMPDC` and `ucrtbase`. A Rust
+  hello-world that loads it gets 0.55 ms slower to `main` and 0.1 ms slower to exit. Nothing in a
+  program avoids it: Go 1.27.4 still does it (and was no faster), and `go build -overlay` refuses to
+  replace a file of a toolchain that lives in the module cache, where the `go` command puts the one
+  `go.mod` asks for. The rest of the gap is the runtime's threads and heap.
+- No difference: `GOMAXPROCS=1` (fewer threads to tear down) and `TerminateProcess` instead of
+  `ExitProcess`.
+
+Our own part of a light day is about what Rust's is (Go day 2: read the source 0.10 ms, parse 0.15,
+check and compile 0.23, read the input 0.09, parts and output 0.21). A file open costs 0.04 ms even
+when warm, in both languages. Run twice in one process, parse and check take half as long the second
+time; the first takes a fresh heap page (0.4 µs each here) or a cold code page about 300 times. The
+one cheap win was the lexer, which both implementations had written the same way: it tried each of 37
+punctuators in turn, moved through every byte with a line and column update, and grew its token list
+from empty (182 KB allocated for day 7's 3.7 KB). It now matches punctuators by a switch, skips spans
+without a newline in one step and sizes the token list from the source: day 7 lexes in 20 µs instead
+of 56 (Go), and a whole `check` is 0.05 ms faster in each implementation. Not done: Go's first
+`json.Marshal` costs 0.05 ms cold (0.025 even for a lone string and float), but matching its escaping
+by hand would duplicate `encoding/json` for that.
+
 ### Fused reductions and first-call cost (AoC day 6)
 
 `sum`, `product`, `min` and `max` of an inlined `map`/`filter` chain with pure lambdas now run in the

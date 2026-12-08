@@ -68,10 +68,11 @@
     they cost one pointer comparison and still guard `locus run` and checker bugs.
 - Text interpolation, if puzzles make `++ str(x)` painful.
 - Review `DRAFTS.md` after each day: a code that recurs means a missing hint or a language trap.
-- Speed, where TIMINGS.md shows another implementation ahead. Rust solutions are now timed as whole
-  processes, and Go's start-up alone (`locus version`: 10.9 ms here, Rust's whole day 2: 7 ms) loses
-  every day; look at package init (about 3 ms, `lang` builds 4,400 objects) and whether `locus run`
-  can start less. In the VM: ranges as list-free sources for inlined loops (they still use an
+- Speed, where TIMINGS.md shows another implementation ahead. Rust solutions are timed as whole
+  processes; Go's `locus version` now costs what a Go hello-world does, about 1.7 ms more than Rust's
+  (DESIGN.md "Start-up"). Most of that is Go's runtime (0.55 ms of it loading `powrprof.dll`), so the
+  Rust binary is the one to time against other Rust; a light day's own work is about 0.7 ms in both.
+  In the VM: ranges as list-free sources for inlined loops (they still use an
   iterator object); not sharing values whose static type holds no collection; more three-address
   forms where profiles show stack traffic.
 - Structural queries and edits, later steps: more checked edits (`replace_def`, moving a def,
@@ -183,6 +184,14 @@
   11.8 to 9.3 ms against Rust's 7.1). What remains is Go's runtime start and process teardown (about
   2 ms more than Rust's), and on days 3 to 5 the parts themselves. Lesson: measure a hello-world in
   the host language before optimising a CLI's start-up; most of ours was outside our code.
+- Start-up, second pass (both implementations, no change to any solution): `locus version` already
+  cost what a hello-world does (Go 7.0 against 7.1 ms, Rust 5.3 against 5.6); the 10.9 ms in "Next"
+  predated the first pass. Go's runtime is about 1.7 ms behind Rust's, 0.55 ms of
+  it loading `powrprof.dll`, which no program can avoid (DESIGN.md "Start-up"). The lexers, alike in
+  both, tried 37 punctuators per token and grew their token list from empty: now a switch and a sized
+  list, day 7 lexed in 20 µs instead of 56 and `check` 0.05 ms faster, inside run-to-run noise for a
+  whole run. Lesson: time start-up with interleaved A/B runs of the old and new binary; a 5-run
+  timings.ps1 pass moved by up to 1 ms with the machine's load while neither binary changed.
 - Day 6 (graph of wires `7-8,6`): I took `ints("7-8")` to give `[7, -8]`, because STDLIB.md said only
   "with `-` signs", and parsed each line with a text pattern instead. `ints` already reads a `-` after a
   digit as a separator; STDLIB.md now says so with an example, and the solution uses `ints`. Lesson: a

@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Faster lexing, in both implementations: punctuators match by a switch instead of trying all 37 in
+  turn, spans without a newline advance in one step, and the token list is sized from the source.
+  Tokens, comments, positions and diagnostics are unchanged (checked against the old lexers on every
+  conformance and AoC file and their truncations). Day 7 lexes in 20 µs instead of 56 (Go); `check`
+  is 0.05 ms faster per run in each. Start-up otherwise measured and left: `locus version` costs what
+  a hello-world does in each language, and Go's 1.7 ms gap to Rust is its runtime (DESIGN.md
+  "Start-up").
 - Faster Maps and Sets keyed by Text, in both implementations (AoC day 7 keys every Map by a location
   name). Go keys a text of up to 7 bytes by one word (its bytes and length) in the table Int keys use,
   and a longer one by its string, instead of hashing a 4-field struct; Rust hashes a text of up to 14

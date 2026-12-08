@@ -81,11 +81,18 @@ pub fn is_keyword(s: &str) -> bool {
 /// Other languages' text literal prefixes: f"..." (Python), r"..." (raw), b"..." (bytes).
 const TEXT_PREFIXES: &[&str] = &["f", "r", "b", "fr", "rf", "br", "rb"];
 
-/// Longest punctuators first.
-const PUNCTS: &[&str] = &[
-    "++=", "..=", "...", "->", "=>", "++", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=", "(", ")", "[",
-    "]", "{", "}", ",", ":", ".", "+", "-", "*", "/", "%", "<", ">", "=", "?", "|",
-];
+/// The longest punctuator `s` starts with.
+fn punct(s: &str) -> Option<&str> {
+    if let Some(p @ ("++=" | "..=" | "...")) = s.get(..3) {
+        return Some(p);
+    }
+    if let Some(p @ ("->" | "=>" | "++" | "==" | "!=" | "<=" | ">=" | ".." | "+=" | "-=" | "*=" | "/=" | "%=")) =
+        s.get(..2)
+    {
+        return Some(p);
+    }
+    s.get(..1).filter(|p| "()[]{},:.+-*/%<>=?|".contains(*p))
+}
 
 /// Strips a UTF-8 byte-order mark, which Windows tools often write.
 pub fn strip_bom(src: &str) -> &str {
@@ -100,29 +107,27 @@ pub fn lex(file: &str, src: &str) -> Result<Vec<Token>, Diag> {
 pub fn lex_all(file: &str, src: &str) -> Result<(Vec<Token>, Vec<Comment>), Diag> {
     let src = strip_bom(src);
     let b = src.as_bytes();
-    let mut toks = Vec::new();
+    // Programs run about one token per 5 bytes; growing the Vec from empty copied each token ~2 times.
+    let mut toks = Vec::with_capacity(src.len() / 4 + 16);
     let mut comments = Vec::new();
     let (mut line, mut col) = (1u32, 1u32);
     let mut i = 0usize;
     let mut nl = true;
+    // Moves past n bytes containing no newline; only """ text spans lines.
     macro_rules! adv {
-        ($n:expr) => {
-            for _ in 0..$n {
-                if b[i] == b'\n' {
-                    line += 1;
-                    col = 1;
-                } else {
-                    col += 1;
-                }
-                i += 1;
-            }
-        };
+        ($n:expr) => {{
+            let n = $n;
+            i += n;
+            col += n as u32;
+        }};
     }
     while i < b.len() {
         let c = b[i];
         if c == b'\n' {
             nl = true;
-            adv!(1);
+            i += 1;
+            line += 1;
+            col = 1;
             continue;
         }
         if c == b' ' || c == b'\t' || c == b'\r' {
@@ -131,9 +136,7 @@ pub fn lex_all(file: &str, src: &str) -> Result<(Vec<Token>, Vec<Comment>), Diag
         }
         if c == b'/' && i + 1 < b.len() && b[i + 1] == b'/' {
             let off = i;
-            while i < b.len() && b[i] != b'\n' {
-                adv!(1);
-            }
+            adv!(src[i..].find('\n').unwrap_or(b.len() - i));
             comments.push(Comment { off, end: i });
             continue;
         }
@@ -221,7 +224,13 @@ pub fn lex_all(file: &str, src: &str) -> Result<(Vec<Token>, Vec<Comment>), Diag
                 let raw = &src[i + 3..i + 3 + end];
                 tok.kind = TokKind::Text;
                 tok.text = dedent(raw);
-                adv!(end + 6);
+                if let Some(k) = raw.rfind('\n') {
+                    line += raw.matches('\n').count() as u32;
+                    col = (raw.len() - k + 3) as u32; // the closing quotes follow the last line
+                    i += end + 6;
+                } else {
+                    adv!(end + 6);
+                }
             } else {
                 let mut sb: Vec<u8> = Vec::new();
                 let mut j = i + 1;
@@ -274,8 +283,7 @@ pub fn lex_all(file: &str, src: &str) -> Result<(Vec<Token>, Vec<Comment>), Diag
             }
         } else {
             let rest = &src[i..];
-            let matched = PUNCTS.iter().find(|p| rest.starts_with(**p)).copied();
-            match matched {
+            match punct(rest) {
                 Some(p) if p != "..." => {
                     tok.kind = TokKind::Punct;
                     tok.text = p.to_string();

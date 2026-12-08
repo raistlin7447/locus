@@ -3,7 +3,6 @@ package lang
 import (
 	"fmt"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -53,13 +52,27 @@ var keywords = map[string]bool{
 	"const": true, "unit": true,
 }
 
-// Longest punctuators first.
 // textPrefixes are other languages' text literal prefixes: f"..." (Python), r"..." (raw), b"..." (bytes).
 var textPrefixes = map[string]bool{"f": true, "r": true, "b": true, "fr": true, "rf": true, "br": true, "rb": true}
 
-var puncts = []string{
-	"++=", "..=", "...", "->", "=>", "++", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=",
-	"(", ")", "[", "]", "{", "}", ",", ":", ".", "+", "-", "*", "/", "%", "<", ">", "=", "?", "|",
+// punct returns the longest punctuator s starts with, or "".
+func punct(s string) string {
+	if len(s) >= 3 {
+		switch p := s[:3]; p {
+		case "++=", "..=", "...":
+			return p
+		}
+	}
+	if len(s) >= 2 {
+		switch p := s[:2]; p {
+		case "->", "=>", "++", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=":
+			return p
+		}
+	}
+	if strings.IndexByte("()[]{},:.+-*/%<>=?|", s[0]) >= 0 {
+		return s[:1]
+	}
+	return ""
 }
 
 func Lex(file, src string) ([]Token, *Diag) {
@@ -69,28 +82,25 @@ func Lex(file, src string) ([]Token, *Diag) {
 
 // LexAll is Lex that also returns the comments, which tools need and the parser does not.
 func LexAll(file, src string) ([]Token, []Comment, *Diag) {
-	var toks []Token
+	src = strings.TrimPrefix(src, "\xef\xbb\xbf") // Windows tools often write a UTF-8 byte-order mark
+	// Programs run about one token per 5 bytes; growing the slice from empty copied each token ~2 times.
+	toks := make([]Token, 0, len(src)/4+16)
 	var comments []Comment
 	line, col := 1, 1
 	i := 0
-	src = strings.TrimPrefix(src, "\xef\xbb\xbf") // Windows tools often write a UTF-8 byte-order mark
 	nl := true
+	// adv moves past n bytes containing no newline; only """ text spans lines.
 	adv := func(n int) {
-		for k := 0; k < n; k++ {
-			if src[i] == '\n' {
-				line++
-				col = 1
-			} else {
-				col++
-			}
-			i++
-		}
+		i += n
+		col += n
 	}
 	for i < len(src) {
 		c := src[i]
 		if c == '\n' {
 			nl = true
-			adv(1)
+			i++
+			line++
+			col = 1
 			continue
 		}
 		if c == ' ' || c == '\t' || c == '\r' {
@@ -99,9 +109,11 @@ func LexAll(file, src string) ([]Token, []Comment, *Diag) {
 		}
 		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
 			cm := Comment{Pos: Pos{line, col}, Off: i}
-			for i < len(src) && src[i] != '\n' {
-				adv(1)
+			n := strings.IndexByte(src[i:], '\n')
+			if n < 0 {
+				n = len(src) - i
 			}
+			adv(n)
 			cm.End = i
 			comments = append(comments, cm)
 			continue
@@ -169,7 +181,13 @@ func LexAll(file, src string) ([]Token, []Comment, *Diag) {
 				}
 				raw := src[i+3 : i+3+end]
 				tok.Kind, tok.Text = TText, dedent(raw)
-				adv(end + 6)
+				if k := strings.LastIndexByte(raw, '\n'); k >= 0 {
+					line += strings.Count(raw, "\n")
+					col = len(raw) - k + 3 // the closing quotes follow the last line
+					i += end + 6
+				} else {
+					adv(end + 6)
+				}
 			} else {
 				var sb strings.Builder
 				j := i + 1
@@ -214,13 +232,7 @@ func LexAll(file, src string) ([]Token, []Comment, *Diag) {
 				adv(j - i)
 			}
 		default:
-			matched := ""
-			for _, p := range puncts {
-				if strings.HasPrefix(src[i:], p) {
-					matched = p
-					break
-				}
-			}
+			matched := punct(src[i:])
 			if matched == "" || matched == "..." {
 				r, _ := utf8.DecodeRuneInString(src[i:])
 				return nil, nil, &Diag{Code: "E-LEX-CHAR", Pos: pos, File: file,
@@ -236,7 +248,7 @@ func LexAll(file, src string) ([]Token, []Comment, *Diag) {
 	return toks, comments, nil
 }
 
-func isIdentStart(c byte) bool { return c == '_' || unicode.IsLetter(rune(c)) && c < 128 }
+func isIdentStart(c byte) bool { return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 func isIdentChar(c byte) bool  { return isIdentStart(c) || isDigit(c) }
 func isDigit(c byte) bool      { return c >= '0' && c <= '9' }
 
