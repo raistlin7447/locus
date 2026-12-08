@@ -628,6 +628,44 @@ Notes for the next change to the dispatch loops: in Go, any edit to `run` moves 
 code, and day 3 part 1 moved by 5% with handlers it does not run; in Rust, adding cases to `run` changed
 which decoded operands stay in registers. Time every part of every day after such an edit.
 
+### Text map keys (AoC day 7, both implementations)
+
+Day 7 keys every Map by a location name of 1 to 6 capital letters, and most AoC days key something by
+a name. In Go a Text key went to the key index's generic `map[hkey]int`, whose hash covers a 4-field
+struct (kind, a 32-bit field, an Int and the string): 14% of day 7 part 2 was that hash and 30% Map
+get and set. Rust already keeps texts of up to 14 bytes inside the Value (`SText`) but hashed them
+byte by byte, one multiply per byte.
+
+- **Go: short texts are words.** A text of up to 7 bytes is keyed in its own `intTable` (the one Int
+  keys use) by `shortKey`: its bytes, first byte lowest, under its length in the top byte, read with
+  two overlapping 4-byte loads. The word is the text, so equal texts share a key however they were
+  built (a literal, `split`, `slice`, `++`, a text pattern) and different ones never do, NUL bytes
+  included. Longer texts go to a `map[string]int`, Go's string-keyed fast path. `table` stays small
+  enough to inline, so Int and packed-record keys run exactly as before; texts are checked after it.
+- **Rust: an SText hashes as its two words.** A SmallStr is 15 bytes whose bytes past its length are
+  zero, so its two overlapping 8-byte words (the ones `==` already compares) are the whole text:
+  `mix(w0 * K ^ w7)`. `key_eq` compares two STexts before its other cases. Long Texts keep the byte
+  loop; no day has a key longer than 14 bytes yet.
+
+Measured and not taken: one `map[string]int` for every Go text (no packing) is 5.9 ms on a Text-keyed
+microbenchmark (3000 names, 180,000 gets and sets) against 5.1 ms packed, and day 7 part 2 10.3 against
+9.8 ms warm. Caching the hash in the Text object helps neither: Go's map cannot take a precomputed hash,
+a word more on every `textObj` costs every Text built, and Rust's short texts have no object to keep it
+in. Interning texts would move the hash to every text read from the input, which is where day 7's keys
+come from. Insertion order, value semantics, equality and `show` are untouched: only the index from a
+key to its position changed. `pass/text_keys.loc` finds texts built at run time with literals at every
+length around both limits (7 and 14 bytes), with non-ASCII text, NUL bytes, removal and copies.
+
+| Warm (`--repeat`), release | Go | Rust |
+|---|---|---|
+| Microbenchmark, Text keys (Int keys) | 11.0 to 5.1 ms (4.4) | 5.7 to 4.6 ms (3.2) |
+| Day 7 part 1 | 1.66 to 1.35 ms | 1.25 to 1.10 ms |
+| Day 7 part 2 | 12.0 to 9.8 ms | 8.06 to 7.35 ms |
+
+In fresh runs (`timings.ps1`, 11 runs, release) day 7 is 1.97 / 13.89 to 1.63 / 11.38 ms in Go and
+1.59 / 9.95 to 1.53 / 9.81 ms in Rust, where compiling to native code dominates part 2. Every other day
+is level in both, warm A/B and fresh.
+
 ## Rust implementation
 
 `impl/rust/` is a second implementation of the whole language: front end, checker, bytecode VM,

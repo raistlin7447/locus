@@ -26,11 +26,23 @@ pub struct SmallStr {
 impl PartialEq for SmallStr {
     #[inline(always)]
     fn eq(&self, o: &SmallStr) -> bool {
+        self.word(0) == o.word(0) && self.word(7) == o.word(7)
+    }
+}
+
+impl SmallStr {
+    /// The 8 bytes at `at` (0 or 7) of the 15 that make up a SmallStr, its length byte first.
+    #[inline(always)]
+    fn word(&self, at: usize) -> u64 {
+        debug_assert!(at <= 7);
         // SAFETY: a SmallStr is 15 initialized bytes, so reads at 0..8 and 7..15 stay inside it.
-        let w = |s: &SmallStr, at: usize| unsafe {
-            std::ptr::read_unaligned((s as *const SmallStr as *const u8).add(at) as *const u64)
-        };
-        w(self, 0) == w(o, 0) && w(self, 7) == w(o, 7)
+        unsafe { std::ptr::read_unaligned((self as *const SmallStr as *const u8).add(at) as *const u64) }
+    }
+
+    /// Hash as a map key: its two words, which hold every byte (the ones past `len` are zero).
+    #[inline(always)]
+    fn key_hash(&self) -> u64 {
+        mix(self.word(0).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.word(7))
     }
 }
 
@@ -1114,7 +1126,8 @@ pub fn key_hash(v: &Value) -> u64 {
         Value::Unit => 0x51,
         Value::Bool(b) => mix(*b as u64 + 0x77),
         Value::Float(f) => mix(f.to_bits() ^ 0xF10A7),
-        Value::SText(_) | Value::Text(_) => {
+        Value::SText(s) => s.key_hash(),
+        Value::Text(_) => {
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
             let s = v.str().as_bytes();
             let (chunks, rest) = s.as_chunks::<8>();
@@ -1173,6 +1186,7 @@ pub fn key_hash(v: &Value) -> u64 {
 pub fn key_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::SText(x), Value::SText(y)) => x == y,
         (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
         (Value::Data(x), Value::Data(y)) => {
             x.ctor == y.ctor && x.fields().iter().zip(y.fields()).all(|(p, q)| key_eq(p, q))

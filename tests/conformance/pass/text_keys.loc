@@ -1,0 +1,93 @@
+// Sets and Maps keyed by Text: a text built at run time (slice, split, ++, join, from_char_code) finds
+// the same key as a literal, at every length (the implementations keep short and long texts apart),
+// with non-ASCII text, NUL bytes, removal, re-adding, copies and keys inside other values.
+
+const words_line = "a ab abc abcd abcde abcdef abcdefg abcdefgh abcdefghijklmn abcdefghijklmno abcdefghijklmnopqrstu"
+
+test runtime_texts_find_literals
+  var m = empty_map()
+  for w in words(words_line) do
+    m[w] = length(w)
+  end for
+  let built = "abcdefghijklmnopqrstuvwxyz"
+  var found = true
+  for n in [1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 21] do
+    found = found and m[slice(built, 0, n)] == n and m.contains(built.slice(0, n))
+  end for
+  found and m["abcdefg"] == 7 and m["abcdefgh"] == 8 and m["abcdefghijklmn"] == 14
+    and m["abcdefghijklmno"] == 15 and m["abcdefghijklmnopqrstu"] == 21
+    and not m.contains("abcdefghi") and not m.contains("b") and not m.contains("")
+    and m.keys() == words(words_line)
+end runtime_texts_find_literals
+
+test lengths_and_prefixes_differ
+  var s = empty_set()
+  for n in 0..20 do
+    s.add(repeat("x", n))
+  end for
+  let nul = from_char_code(0)
+  s.add("a")
+  s.add("a" ++ nul)
+  s.add(nul)
+  s.add(nul ++ nul)
+  length(s) == 24 and s.contains("") and s.contains("xxxxxxx") and s.contains("xxxxxxxx")
+    and s.contains("a") and s.contains("a" ++ nul) and s.contains(nul ++ nul) and not s.contains(nul ++ "a")
+    and not s.contains(repeat("x", 20))
+end lengths_and_prefixes_differ
+
+test non_ascii
+  var m = empty_map(0)
+  for c in chars("日本語日本é日e") do
+    m[c] += 1
+  end for
+  m["日"] += 10
+  m["日本"] = 7
+  m["日本語"] = 9
+  m["日"] == 13 and m["本"] == 2 and m["é"] == 1 and m["e"] == 1 and m["日本"] == 7
+    and m["日本" ++ "語"] == 9 and m.keys() == ["日", "本", "語", "é", "e", "日本", "日本語"]
+end non_ascii
+
+test remove_readd_and_copies
+  var m = map_of([pair("SHOVEL", 1), pair("A", 2), pair("averyverylongname", 3), pair("B", 4)])
+  let before = m
+  m.remove("A")
+  m.remove("averyverylong" ++ "name")
+  m["A"] = 5
+  m["SHOV" ++ "EL"] += 10
+  m.keys() == ["SHOVEL", "B", "A"] and m.values() == [11, 4, 5]
+    and show(m) == "map_of([Pair { first: \"SHOVEL\", second: 11 }, Pair { first: \"B\", second: 4 }, "
+      ++ "Pair { first: \"A\", second: 5 }])"
+    and before.keys() == ["SHOVEL", "A", "averyverylongname", "B"] and before["averyverylongname"] == 3 and m.get("averyverylongname") == None and m == map_of(
+      [pair("SHOVEL", 11), pair("B", 4), pair("A", 5)])
+end remove_readd_and_copies
+
+test texts_inside_keys
+  let o = set_of([Some("ab"), None, Some("a" ++ "b"), Some("abcdefghijklmnop")])
+  let p = set_of([pair("ab", 1), pair(slice("xab", 1, 3), 1), pair("ab", 2)])
+  length(o) == 3 and o.contains(Some("abcdefghijkl" ++ "mnop")) and length(p) == 2
+    and p.contains(pair("a" ++ "b", 2))
+end texts_inside_keys
+
+// Many keys of mixed lengths: a pseudo-random mix of adds and removes agrees with a list of flags.
+test random_mix
+  var s = empty_set()
+  var flags = repeat(false, 3000)
+  var x = 4242
+  var agree = true
+  for step in 0..30_000 do
+    x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+    let k = x % 3000
+    let key = repeat("Z", k % 17) ++ str(k)
+    if x % 3 == 0 then
+      s.remove(key)
+      flags[k] = false
+    else
+      s.add(key)
+      flags[k] = true
+    end if
+    if step % 997 == 0 then
+      agree = agree and length(s) == flags.count(_ == true)
+    end if
+  end for
+  agree and (0..3000).all(fn(k) => s.contains(repeat("Z", k % 17) ++ str(k)) == flags[k])
+end random_mix

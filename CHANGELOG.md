@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Faster Maps and Sets keyed by Text, in both implementations (AoC day 7 keys every Map by a location
+  name). Go keys a text of up to 7 bytes by one word (its bytes and length) in the table Int keys use,
+  and a longer one by its string, instead of hashing a 4-field struct; Rust hashes a text of up to 14
+  bytes as the two words it is stored in instead of byte by byte. Order, equality, value semantics and
+  `show` are unchanged. Day 7 warm in release: Go 1.66 / 12.0 to 1.35 / 9.8 ms, Rust 1.25 / 8.06 to
+  1.10 / 7.35 ms; a Text-keyed microbenchmark Go 11.0 to 5.1 ms, Rust 5.7 to 4.6 ms. No day slower.
+  `pass/text_keys.loc`.
 - Rust native tier: more instructions stay out of `Vm::step` (AoC day 7's `combine` and `position` read
   Maps out of records and loop over them). A field of any record or Pair (a Map, a List, a Text, an Int
   of a record with more than two fields), `m[k]` on a Map (with its default) or a List, `m[k] = v` and

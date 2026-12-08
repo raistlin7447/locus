@@ -281,16 +281,19 @@ func keepWhere(xs []Value, keep []bool) []Value {
 
 // keyIndex maps a key to its position in a Map's or Set's slice. Int keys, the common case, live in
 // an intTable, which hashes a word instead of hkey's string-bearing struct; so do the packed values of
-// one constructor (the first one added), keyed by their N.
+// one constructor (the first one added), keyed by their N, and texts of up to 7 bytes, keyed by their
+// bytes and length (shortKey). Longer texts live in a map keyed by the string itself.
 type keyIndex struct {
-	ints  intTable
-	pk    unsafe.Pointer // the packed header whose values live in packs
-	packs intTable
-	other map[hkey]int
+	ints   intTable
+	pk     unsafe.Pointer // the packed header whose values live in packs
+	packs  intTable
+	shorts intTable
+	texts  map[string]int
+	other  map[hkey]int
 }
 
-// table is the intTable that holds v and v's key in it, or nil for other. With put, a packed v claims
-// packs if no constructor has.
+// table is the intTable that holds v and v's key in it, or nil for texts and other. With put, a packed
+// v claims packs if no constructor has.
 func (x *keyIndex) table(v Value, put bool) (*intTable, int64) {
 	if v.IsInt() {
 		return &x.ints, v.N
@@ -306,9 +309,50 @@ func (x *keyIndex) table(v Value, put bool) (*intTable, int64) {
 	return nil, 0
 }
 
+// text reports whether v is a text and, for one of up to 7 bytes, returns shorts and its key in it; a
+// longer text lives in texts. It is apart from table so that table stays small enough to inline.
+func (x *keyIndex) text(v Value) (*intTable, int64, bool) {
+	if v.p == nil || (*hdr)(v.p).kind != KText || uint64(v.N) >= someStep {
+		return nil, 0, false
+	}
+	if s := v.S(); len(s) <= 7 {
+		return &x.shorts, shortKey(s), true
+	}
+	return nil, 0, true
+}
+
+// shortKey is a text of up to 7 bytes as one word: its bytes, first byte lowest, under its length in
+// the top byte. Overlapping loads read each byte once or twice, never past the end.
+func shortKey(s string) int64 {
+	n := len(s)
+	var w uint64
+	switch {
+	case n >= 4:
+		w = uint64(le32(s[:4])) | uint64(le32(s[n-4:]))<<((n-4)*8)
+	case n >= 2:
+		w = uint64(s[0]) | uint64(s[1])<<8 | uint64(s[n-1])<<((n-1)*8)
+	case n == 1:
+		w = uint64(s[0])
+	}
+	return int64(w | uint64(n)<<56)
+}
+
+// le32 is the first 4 bytes of s, first byte lowest (the compiler makes it one load).
+func le32(s string) uint32 {
+	_ = s[3]
+	return uint32(s[0]) | uint32(s[1])<<8 | uint32(s[2])<<16 | uint32(s[3])<<24
+}
+
 func (x *keyIndex) get(v Value) (int, bool) {
 	if t, k := x.table(v, false); t != nil {
 		return t.get(k)
+	}
+	if t, k, ok := x.text(v); ok {
+		if t != nil {
+			return t.get(k)
+		}
+		i, ok := x.texts[v.S()]
+		return i, ok
 	}
 	i, ok := x.other[keyOf(v)]
 	return i, ok
@@ -318,6 +362,20 @@ func (x *keyIndex) get(v Value) (int, bool) {
 func (x *keyIndex) getOrPut(v Value, at int) (int, bool) {
 	if t, k := x.table(v, true); t != nil {
 		return t.getOrPut(k, at)
+	}
+	if t, k, ok := x.text(v); ok {
+		if t != nil {
+			return t.getOrPut(k, at)
+		}
+		if x.texts == nil {
+			x.texts = map[string]int{}
+		}
+		s := v.S()
+		if i, ok := x.texts[s]; ok {
+			return i, true
+		}
+		x.texts[s] = at
+		return 0, false
 	}
 	if x.other == nil {
 		x.other = map[hkey]int{}
@@ -335,6 +393,17 @@ func (x *keyIndex) put(v Value, i int) {
 		t.put(k, i)
 		return
 	}
+	if t, k, ok := x.text(v); ok {
+		if t != nil {
+			t.put(k, i)
+			return
+		}
+		if x.texts == nil {
+			x.texts = map[string]int{}
+		}
+		x.texts[v.S()] = i
+		return
+	}
 	if x.other == nil {
 		x.other = map[hkey]int{}
 	}
@@ -346,11 +415,20 @@ func (x *keyIndex) del(v Value) {
 		t.del(k)
 		return
 	}
+	if t, k, ok := x.text(v); ok {
+		if t != nil {
+			t.del(k)
+		} else {
+			delete(x.texts, v.S())
+		}
+		return
+	}
 	delete(x.other, keyOf(v))
 }
 
 func (x *keyIndex) clone() keyIndex {
-	return keyIndex{ints: x.ints.clone(), pk: x.pk, packs: x.packs.clone(), other: maps.Clone(x.other)}
+	return keyIndex{ints: x.ints.clone(), pk: x.pk, packs: x.packs.clone(), shorts: x.shorts.clone(),
+		texts: maps.Clone(x.texts), other: maps.Clone(x.other)}
 }
 
 type HeapObj struct {
@@ -805,7 +883,6 @@ type hkey struct {
 const (
 	hkInt uint8 = iota + 1
 	hkBool
-	hkText
 	hkFloat
 	hkUnit
 	hkData1
@@ -820,8 +897,6 @@ func keyOf(v Value) hkey {
 		return hkey{k: hkInt, n: v.N}
 	case KBool:
 		return hkey{k: hkBool, n: v.N}
-	case KText:
-		return hkey{k: hkText, s: v.S()}
 	case KFloat:
 		return hkey{k: hkFloat, n: v.N}
 	case KUnit:
