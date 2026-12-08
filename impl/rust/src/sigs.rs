@@ -328,8 +328,8 @@ fn expand_seq(ts: Vec<TypeExpr>, fresh: usize) -> Vec<Vec<TypeExpr>> {
     for k in kinds {
         out.extend(expand_seq(replace_at(&ts, at, &path, k), fresh + 1));
     }
-    if is_tvar_te(&x) {
-        // A Range yields Ints: the element variable becomes Int everywhere.
+    if is_tvar_te(&x) || (x.args.is_empty() && x.name == "Int") {
+        // A Range yields Ints: the element variable becomes Int everywhere, and Seq[Int] takes one too.
         let r = replace_at(&ts, at, &path, TypeExpr::named("Range"));
         let r: Vec<TypeExpr> = r.iter().map(|t| subst(t, &x.name, &TypeExpr::named("Int"))).collect();
         out.extend(expand_seq(r, fresh + 1));

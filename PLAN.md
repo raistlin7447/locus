@@ -415,10 +415,15 @@
      is not said that they take a Set (`ids.sum()` worked; I guessed). Say "Seq" in those rows. Doc only.
      Done in 6c2ce34: one sentence above the table, `pass/seq_functions.loc`. Probing every row found one
      gap: `product` of a Range is `E-TYPE-OPERAND` in both (`sum` of one works); handed on with item 4.
+     Done in COMMIT: a Range fits `Seq[Int]` as it fits `Seq[N]`; `product` was the only such signature.
   4. Speed, Rust native tier: a brute-force part 2 like the user's (`contains(slice(s ++ s, 1, -1), s)`
      per ID) runs every Text `++` on the slow path (`ConcatT`, 2.78M slow-path calls); part 2 takes
      320 ms against part 1's 215 (slices and `==` native). Lower `ConcatT` of short texts natively.
      Brute force in Locus is already 2-3x the user's Python (Go 214 / 281 ms in-part, Python 672 / 517).
+     Done in COMMIT: two short Texts whose bytes fit one join inline, a longer result calls the
+     concatenation directly (no slow path left). Brute force, Rust --release: part 2 284 to 254 ms (part 1
+     211, unchanged); no day of 2025 or 2026 moved. The rest of the gap to part 1 is `slice` of the long
+     doubled text (~85 ms of 2.8M builtin calls that allocate), not `++`.
   5. No change: my solution looped l over 2..=10 for every range where Python and Rust used the digit
      counts of the bounds (`length(str(r[0]))..=length(str(r[1]))` works in Locus). With that, Go 0.16 /
      0.19 to 0.13 / 0.11 ms, Rust VM 0.10 / 0.065, level with Claude's Python (0.08 / 0.12 in-process).

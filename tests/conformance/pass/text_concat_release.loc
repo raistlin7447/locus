@@ -1,0 +1,52 @@
+// flags: --release
+// Text ++ Text in --release mode, where the Rust native tier joins two short texts whose bytes fit one
+// short text inline (with LOCUS_NATIVE=all, every function compiles): empty sides, results of up to and
+// past 14 bytes, long operands, code points, and a register joined with itself or into itself.
+
+def join(a: Text, b: Text) -> Text
+body
+  a ++ b
+end join
+
+def doubled(s: Text) -> Text
+body
+  s ++ s
+end doubled
+
+def grow(n: Int) -> Text
+body
+  var s = ""
+  for i in 0..n do
+    s = s ++ str(i % 10)
+  end for
+  s
+end grow
+
+test short_joins
+  join("ab", "cd") == "abcd" and join("", "xy") == "xy" and join("xy", "") == "xy" and join("", "") == ""
+end short_joins
+
+test lengths_around_fourteen
+  join("abcdefg", "hijklmn") == "abcdefghijklmn" and length(join("abcdefg", "hijklmn")) == 14
+    and join("abcdefgh", "ijklmno") == "abcdefghijklmno" and length(join("abcdefgh", "ijklmno")) == 15
+    and join("a", "bcdefghijklmn") == "abcdefghijklmn" and join("abcdefghijklm", "n") == "abcdefghijklmn"
+end lengths_around_fourteen
+
+test long_operands
+  join("abcdefghijklmnop", "q") == "abcdefghijklmnopq" and join("q", "abcdefghijklmnop") == "qabcdefghijklmnop"
+    and join("abcdefghijklmnop", "") == "abcdefghijklmnop"
+end long_operands
+
+test code_points
+  join("é", "ü") == "éü" and length(join("é", "ü")) == 2 and join("ééééééé", "x") == "éééééééx"
+    and length(join("ééééééé", "x")) == 8
+end code_points
+
+test joined_with_itself
+  doubled("1234567") == "12345671234567" and doubled("12345678") == "1234567812345678"
+    and contains(slice(doubled("123123"), 1, -1), "123123") and not contains(slice(doubled("1234"), 1, -1), "1234")
+end joined_with_itself
+
+test joined_into_itself
+  grow(20) == "01234567890123456789" and length(grow(14)) == 14 and grow(3) == "012"
+end joined_into_itself

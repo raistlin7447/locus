@@ -7,6 +7,7 @@ end set_sum_and_sort
 
 test range_reductions
   (1..5).max() == 4 and (1..=4).sum() == 10 and (0..10).count(_ % 3 == 0) == 4
+    and (1..5).product() == 24 and product(1..=5) == 120 and (3..3).product() == 1
 end range_reductions
 
 test map_keys

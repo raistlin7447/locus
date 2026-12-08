@@ -256,8 +256,8 @@ func expandSeq(ts []*TypeExpr, fresh int) [][]*TypeExpr {
 	for _, k := range kinds {
 		out = append(out, expandSeq(replaceAt(ts, at, path, k), fresh+1)...)
 	}
-	if len(x.Args) == 0 && isTypeVar(x.Name) {
-		// A Range yields Ints: the element variable becomes Int everywhere.
+	if len(x.Args) == 0 && (isTypeVar(x.Name) || x.Name == "Int") {
+		// A Range yields Ints: the element variable becomes Int everywhere, and Seq[Int] takes one too.
 		r := replaceAt(ts, at, path, &TypeExpr{Name: "Range"})
 		for i := range r {
 			r[i] = substTE(r[i], x.Name, &TypeExpr{Name: "Int"})

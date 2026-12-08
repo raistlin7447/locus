@@ -581,6 +581,12 @@ extern "sysv64" fn h_text_pat(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mu
     u64::from(!tp.bind(x.str(), |s, c| rs.r(s).set(Value::text(c))))
 }
 
+/// `Op::ConcatT` past its inline case: the VM's concatenation of registers a and b, which it reads.
+extern "sysv64" fn h_concat_t(a: *const Value, b: *const Value) -> W {
+    // SAFETY: native code passes two registers of its spill area.
+    give(crate::vm::concat_text(unsafe { &*a }, unsafe { &*b }))
+}
+
 /// An empty List with room for one more element than the List or Text in like has, or none when like
 /// is null (`Op::ListNew`).
 extern "sysv64" fn h_list_new(like: *const Value) -> W {
@@ -2399,6 +2405,7 @@ impl Lower<'_> {
                 self.jump(done);
                 self.goto(done);
             }
+            Op::ConcatT { dst, a, b } => self.concat_t(dst, a, b),
             Op::ListNew { dst, like } => {
                 let lp = if like == NO_REG {
                     self.ic(0)
@@ -2678,6 +2685,50 @@ impl Lower<'_> {
         }
         self.jump(bn);
         self.slow_branch_via(i, h_text_pat as *const (), slow, bt, bn);
+    }
+
+    /// `Op::ConcatT`. Two short Texts whose bytes fit one join inline: b's bytes shifted up past a's
+    /// (an SText's bytes past its length are zero). Anything else calls h_concat_t, which cannot fail.
+    fn concat_t(&mut self, dst: Reg, a: Reg, b: Reg) {
+        let (alo, ahi) = self.rd(a);
+        let (blo, bhi) = self.rd(b);
+        let short = self.b.create_block();
+        let long = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I64);
+        self.b.append_block_param(done, I64);
+        let sa = self.is_tag(alo, T_STEXT);
+        let sb = self.is_tag(blo, T_STEXT);
+        let both = self.b.ins().band(sa, sb);
+        let la = self.b.ins().ushr_imm_s(alo, 8);
+        let la = self.b.ins().band_imm_s(la, 0xFF);
+        let lb = self.b.ins().ushr_imm_s(blo, 8);
+        let lb = self.b.ins().band_imm_s(lb, 0xFF);
+        let n = self.b.ins().iadd(la, lb);
+        let fits = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, n, SMALL as i64);
+        let ok = self.b.ins().band(both, fits);
+        self.brif(ok, short, long);
+        self.goto(short);
+        let alo = self.b.ins().band_imm_s(alo, !0xFFFF);
+        let blo = self.b.ins().band_imm_s(blo, !0xFFFF);
+        let wa = self.b.ins().iconcat(alo, ahi);
+        let wb = self.b.ins().iconcat(blo, bhi);
+        let sh = self.b.ins().ishl_imm_s(la, 3);
+        let wb = self.b.ins().ishl(wb, sh);
+        let w = self.b.ins().bor(wa, wb);
+        let (lo, hi) = self.b.ins().isplit(w);
+        let len = self.b.ins().ishl_imm_s(n, 8);
+        let lo = self.b.ins().bor(lo, len);
+        let lo = self.b.ins().bor_imm_s(lo, T_STEXT);
+        self.b.ins().jump(done, &[BlockArg::Value(lo), BlockArg::Value(hi)]);
+        self.goto(long);
+        let pa = self.slot_addr(a);
+        let pb = self.slot_addr(b);
+        let r = self.helper(h_concat_t as *const (), self.sigs.w2, &[pa, pb]);
+        self.b.ins().jump(done, &[BlockArg::Value(r[0]), BlockArg::Value(r[1])]);
+        self.goto(done);
+        let (lo, hi) = (self.b.block_params(done)[0], self.b.block_params(done)[1]);
+        self.set(dst, lo, hi);
     }
 
     /// Whether the Rc at p is neither shared nor weakly referenced, so Rc::make_mut changes it in place.

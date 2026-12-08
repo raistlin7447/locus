@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Faster `++` on Texts in Rust's native tier: two short Texts whose bytes fit one (14) join inline, and a
+  longer result calls the concatenation directly instead of the VM's step (AoC 2025 day 2 by brute force,
+  `contains(slice(s ++ s, 1, -1), s)` over 2.8M IDs: part 2 284 to 254 ms). `pass/text_concat_release.loc`.
+- A Range fits a builtin's `Seq[Int]` parameter, as it fits `Seq[N]`: `(1..5).product()` was
+  `E-TYPE-OPERAND` in both implementations (`product` is the only such signature).
+  `pass/seq_functions.loc`.
 - `div_ceil(a, b)`: a / b rounded up, right for every sign (AoC 2025 day 2, where all three solutions
   needed it and Locus's `(a + b - 1) / b` is wrong for a negative a). Division by zero is
   `E-RT-DIV-ZERO`; `ceil_div`, `ceildiv` and `div_ceiling` hint at it. `pass/div_ceil.loc`,

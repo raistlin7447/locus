@@ -868,7 +868,10 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   short Text of digits (14 cannot overflow; anything else is the builtin). A text pattern of one literal
   of up to 7 bytes then one name, on a short Text, runs inline: the capture is the text's words shifted
   down by the literal's length, which works because a short Text's bytes past its length are zero (day 1
-  of 2025, `"L" ++ n -> -to_int(n)` per line: 0.40 to 0.20 ms a part). Each helper is the one call
+  of 2025, `"L" ++ n -> -to_int(n)` per line: 0.40 to 0.20 ms a part). `++` of two short Texts whose
+  bytes fit one runs inline the same way: b's words shifted up past a's bytes, or'd in; a longer result
+  calls the VM's concatenation directly, which cannot fail, instead of `Vm::step` (2025 day 2 by brute
+  force, `contains(slice(s ++ s, 1, -1), s)` per ID: part 2 284 to 254 ms). Each helper is the one call
   the instruction already made (to `Vm::step`) and runs the VM's handler itself for any other case, so
   errors stay the VM's. Two rules came from measuring: a second call on a cold path in a loop body costs
   the hot path (Cranelift's register allocator weighs by loop depth, not by how often a block runs: day 4's
