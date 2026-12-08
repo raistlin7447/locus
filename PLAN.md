@@ -252,6 +252,21 @@
   2. A matrix solve stays out: two friends took NumPy for a 3x3 on day 6 and day 7 needed elimination,
      but Locus's Cramer took 10 lines and Frac now makes elimination exact. Revisit on a third day of
      linear algebra, and then make it exact over Frac, never Float.
+     Done in 278cba0, before a third day, since the user expects more linear algebra: `solve(a, b)` over
+     List rows (`Option[List[Frac]]`) or Map rows (`Option[Map[K, Frac]]` of the pinned unknowns), Int or
+     Frac, never Float; `None` on a contradiction. Fraction-free Gauss-Jordan on gcd-reduced Int rows:
+     the first version, over Frac operations, overflowed on a 2x2 with coefficients near 10^9, and on
+     20,000 simulated systems Int rows succeed wherever Frac operations do and on 15-50% more. Day 6's
+     `place` is Bill's affine map, solved exactly (1245 to 1119 characters; part 2 release Go 1.70 to
+     1.75 ms, Rust 1.05 to 1.07, within noise: part 1, unchanged, moved +0.03 ms); day 7's elimination
+     is two `solve` calls (1549 to 861 characters, Python 1667; release Go 3.62 + 3.46 to 2.69 + 2.56 ms,
+     Rust 2.26 + 2.04 to 1.64 + 1.42). Scanning every pivot row for the new pivot's column first made
+     day 7 7.7 ms a part in Go; an index from column to pivot rows fixed it.
+     Friction seen while writing the tests: `[frac(1, 2), 0]` is `E-TYPE-MISMATCH` (list elements unify;
+     the fix says `frac(n)`), so a Frac matrix with a literal 0 costs a round trip. Int rows sidestep it
+     (`solve` takes Ints), but a mixed literal row is what an LLM writes for a Frac system. Consider
+     letting an Int literal take type Frac in a list whose other elements are Fracs, as a `T: Num` def
+     already does for literals.
 
 - Day 7 (location instructions `B is +17,-161 from A`, `D is between E and B`; part 2 solves the
   instructions as linear equations, since names repeat and some unknowns only close in loops). Three
