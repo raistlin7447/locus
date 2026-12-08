@@ -2810,6 +2810,34 @@ impl<'a, 'm> Gen<'a, 'm> {
         Some((name, &params[0], body, &args[0]))
     }
 
+    /// When e calls `fold` or `scan` with a two-parameter lambda written in place whose body can run in
+    /// the caller's frame: the builtin's name, the accumulator and element parameters, the body, the
+    /// initial value and the source.
+    #[allow(clippy::type_complexity)]
+    fn inline_fold<'e>(
+        &self,
+        e: &'e Expr,
+    ) -> Option<(&'static str, &'e Param, &'e Param, &'e Expr, &'e Expr, &'e Expr)> {
+        let ExprKind::Call { func, args, .. } = &e.kind else {
+            return None;
+        };
+        let name: &'static str = match func.ident()? {
+            "fold" => "fold",
+            "scan" => "scan",
+            _ => return None,
+        };
+        if !self.calls_builtin(e, name, 3) {
+            return None;
+        }
+        let ExprKind::Lambda { params, body } = &args[2].kind else {
+            return None;
+        };
+        if params.len() != 2 || !inlineable(body) {
+            return None;
+        }
+        Some((name, &params[0], &params[1], body, &args[1], &args[0]))
+    }
+
     /// xs when e is the builtin `enumerate(xs)` over a List or `chars(t)`, which a fused loop walks by
     /// index, and Pair is the built-in record.
     fn enumerate_arg<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
@@ -2874,9 +2902,16 @@ impl<'a, 'm> Gen<'a, 'm> {
         let mut src: &Expr;
         let mut sink: &'static str;
         let sink_lam: Option<(&Param, &Expr)>;
+        // fold and scan: the accumulator's parameter and initial value.
+        let mut fold: Option<(&Param, &Expr)> = None;
         if let Some((n, p, body, s)) = self.inline_lambda(e) {
             sink = n;
             sink_lam = Some((p, body));
+            src = s;
+        } else if let Some((n, ap, xp, body, init, s)) = self.inline_fold(e) {
+            sink = n;
+            sink_lam = Some((xp, body));
+            fold = Some((ap, init));
             src = s;
         } else {
             // sum, product, min and max of an inlined map or filter with a pure lambda.
@@ -2949,7 +2984,7 @@ impl<'a, 'm> Gen<'a, 'm> {
         let idx = self.alloc_n(2); // for chars: the byte offset, then the count of characters
         let count = if chars { idx + 1 } else { idx };
         let acc = self.alloc();
-        let have = self.alloc();
+        let have = self.alloc(); // min and max: whether acc holds an element yet; scan: the states
         // One register per stage parameter, then one for the value that reaches the sink.
         let vals = self.alloc_n(stages.len() as u32 + 1);
         let m = self.mark();
@@ -2981,6 +3016,16 @@ impl<'a, 'm> Gen<'a, 'm> {
             }
             "min" | "max" => {
                 self.emit(pos, Op::Bool { dst: have, v: false });
+            }
+            "fold" | "scan" => {
+                // The initial value is evaluated after the source, as the builtin's arguments are.
+                let m = self.mark();
+                self.expr_to(fold.unwrap().1, acc);
+                self.reset(m);
+                if sink == "scan" {
+                    let like = if chars || is_list { src_reg } else { NO_REG };
+                    self.emit(pos, Op::ListNew { dst: have, like });
+                }
             }
             _ => {}
         }
@@ -3050,6 +3095,26 @@ impl<'a, 'm> Gen<'a, 'm> {
                         next.extend(skip);
                     }
                 }
+            }
+            "fold" | "scan" => {
+                // scan keeps each state before the step, and the last one after the loop.
+                if sink == "scan" {
+                    self.emit(pos, Op::Append { list: have, x: acc });
+                }
+                let (p, body) = sink_lam.unwrap();
+                let ma = self.bind_param(fold.unwrap().0, acc, None);
+                let mx = self.bind_param(p, cur, if whole { Some(count) } else { None });
+                let t = self.alloc();
+                self.expr_to(body, t);
+                self.pop(mx);
+                self.pop(ma);
+                self.emit(
+                    pos,
+                    Op::Move {
+                        dst: acc,
+                        src: t | TAKE,
+                    },
+                );
             }
             "sum" | "product" => {
                 // acc + x: Int + and * commute, overflow included.
@@ -3161,12 +3226,22 @@ impl<'a, 'm> Gen<'a, 'm> {
                 let k = self.const_tag(crate::compiler::NONE_ID);
                 self.emit(pos, Op::Const { dst: acc, k });
             }
+            "scan" => {
+                self.emit(
+                    pos,
+                    Op::Append {
+                        list: have,
+                        x: acc | TAKE,
+                    },
+                );
+            }
             _ => {}
         }
         for j in found {
             self.patch(j);
         }
-        self.emit(pos, Op::Move { dst, src: acc | TAKE });
+        let res = if sink == "scan" { have } else { acc };
+        self.emit(pos, Op::Move { dst, src: res | TAKE });
         self.emit(pos, Op::Clear { r: src_reg });
         self.pop(outer);
         true

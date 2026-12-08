@@ -512,6 +512,10 @@ func (vm *VM) run(stopAt int) Value {
 			if t := vm.stack[base+int(in.A)].tag() - sw.lo; t >= 0 && t < len(sw.pcs) && sw.pcs[t] >= 0 {
 				ip = int(sw.pcs[t])
 			}
+		case OpTextPat:
+			if !fr.proto.TextPats[in.C].match(vm, vm.stack[base+int(in.B)], vm.stack[base:]) {
+				ip = int(in.A)
+			}
 		case OpListCap:
 			vm.push(listVal(newListCap(int(vm.stack[base+int(in.A)].N))))
 		case OpAppend:
@@ -771,6 +775,14 @@ func (vm *VM) run(stopAt int) Value {
 			if textEq(vm.stack[base+int(in.C)], vm.stack[base+int(in.D)]) != (in.B == 0) {
 				ip = int(in.A)
 			}
+		case OpToIntL:
+			if x := vm.stack[base+int(in.A)]; x.K() == KText {
+				if n, ok := fastInt(x.S()); ok {
+					vm.push(Int(n))
+					break
+				}
+			}
+			vm.push(builtinList[builtinIndex["to_int"]].Fn(vm, []Value{share(vm.stack[base+int(in.A)])}))
 		case OpSomeL:
 			x := share(vm.stack[base+int(in.A)])
 			if h := (*hdr)(x.p); h != nil && h.kind >= KText && h.someOf == 0 && uint64(x.N) < 255*someStep {
@@ -949,10 +961,6 @@ func (vm *VM) cold(in Instr, fr *frame, base int) (jump int) {
 		a, b := vm.stack[vm.sp-2], vm.stack[vm.sp-1]
 		vm.sp -= 2
 		if !ordered(in.Op-OpJmpFLt+OpLt, a, b) {
-			jump = int(in.A)
-		}
-	case OpTextPat:
-		if !fr.proto.TextPats[in.C].match(vm, vm.stack[base+int(in.B)], vm.stack[base:]) {
 			jump = int(in.A)
 		}
 	case OpClosure:

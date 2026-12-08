@@ -299,21 +299,20 @@ func registerCore() {
 
 func registerText() {
 	def("lines", 1, 1, func(vm *VM, a []Value) Value {
-		s := strings.ReplaceAll(argText("lines", a[0]), "\r\n", "\n")
-		s = strings.TrimSuffix(s, "\n")
-		if s == "" {
-			return NewList(nil)
-		}
-		return textList(strings.Split(s, "\n"))
+		s := argText("lines", a[0])
+		return textLines(s, a[0].N == int64(len(s)))
 	})
 	def("split", 2, 2, func(vm *VM, a []Value) Value {
 		s, sep := argText("split", a[0]), argText("split", a[1])
 		if sep == "" {
 			panic(rtErr("E-RT-ARG", "split separator is empty; use chars(t)"))
 		}
-		return textList(strings.Split(s, sep))
+		return textList(strings.Split(s, sep), a[0].N == int64(len(s)))
 	})
-	def("words", 1, 1, func(vm *VM, a []Value) Value { return textList(strings.Fields(argText("words", a[0]))) })
+	def("words", 1, 1, func(vm *VM, a []Value) Value {
+		s := argText("words", a[0])
+		return textList(strings.Fields(s), a[0].N == int64(len(s)))
+	})
 	def("trim", 1, 1, func(vm *VM, a []Value) Value { return Text(strings.TrimSpace(argText("trim", a[0]))) })
 	def("chars", 1, 1, func(vm *VM, a []Value) Value {
 		s := argText("chars", a[0])
@@ -447,12 +446,59 @@ func registerText() {
 	})
 }
 
-func textList(parts []string) Value {
+// textList is the parts of a Text as a List of Texts; ascii says that Text was ASCII.
+func textList(parts []string, ascii bool) Value {
+	b := textBlock{objs: make([]textObj, len(parts)), ascii: ascii}
 	out := make([]Value, len(parts))
 	for i, p := range parts {
-		out[i] = Text(p)
+		out[i] = b.text(p)
 	}
 	return NewList(out)
+}
+
+// textLines is `lines(s)`: s split at "\n", dropping a "\r" before each "\n" and one final line
+// break, in one pass and with the Text objects in one block. ascii says that s is ASCII.
+func textLines(s string, ascii bool) Value {
+	if strings.HasSuffix(s, "\n") {
+		s = strings.TrimSuffix(s[:len(s)-1], "\r")
+	}
+	if s == "" {
+		return NewList(nil)
+	}
+	n := strings.Count(s, "\n") + 1
+	b := textBlock{objs: make([]textObj, n), ascii: ascii}
+	out := make([]Value, n)
+	for i := range n - 1 {
+		j := strings.IndexByte(s, '\n')
+		line := s[:j]
+		if j > 0 && line[j-1] == '\r' {
+			line = line[:j-1]
+		}
+		out[i] = b.text(line)
+		s = s[j+1:]
+	}
+	out[n-1] = b.text(s)
+	return NewList(out)
+}
+
+// textBlock hands out Texts whose objects come from one allocation (a live Text keeps the block).
+type textBlock struct {
+	objs  []textObj
+	ascii bool
+}
+
+func (b *textBlock) text(s string) Value {
+	if len(s) == 1 && s[0] < utf8.RuneSelf {
+		return asciiText[s[0]]
+	}
+	n := len(s)
+	if !b.ascii {
+		n = utf8.RuneCountInString(s)
+	}
+	o := &b.objs[0]
+	b.objs = b.objs[1:]
+	o.kind, o.s = KText, s
+	return Value{p: unsafe.Pointer(o), N: int64(n)}
 }
 
 func clampSlice(n, a, b int64) (int, int) {

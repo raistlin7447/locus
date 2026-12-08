@@ -1,0 +1,58 @@
+// fold and scan with a two-parameter lambda written in place compile to loops in the caller, after
+// any map and filter chain before them. Results must match the builtins exactly.
+
+def sum_with(xs: List[Int], k: Int) -> Int
+body
+  xs.fold(0, fn(acc, x) => acc + x * k)
+end sum_with
+
+test lists
+  let xs = [3, 1, 4, 1, 5]
+  xs.fold(0, fn(acc, x) => acc + x) == 14 and xs.scan(0, fn(acc, x) => acc + x) == [0, 3, 4, 8, 9, 14]
+    and [].fold(7, fn(acc, x) => acc + x) == 7 and [].scan(7, fn(acc, x) => acc + x) == [7]
+    and sum_with(xs, 2) == 28
+end lists
+
+test after_a_chain
+  let xs = 1..=6
+  xs.map(_ * 2).filter(_ % 3 != 0).fold(0, fn(acc, x) => acc + x) == 24
+    and xs.filter(_ % 2 == 1).scan(1, fn(acc, x) => acc * x) == [1, 1, 3, 15]
+end after_a_chain
+
+test other_sequences
+  let s = set_of([5, 6, 7])
+  s.fold(0, fn(acc, x) => acc + x) == 18 and (0..4).scan(10, fn(acc, i) => acc - i) == [10, 10, 9, 7, 4]
+    and chars("abc").fold("", fn(acc, c) => c ++ acc) == "cba"
+    and chars("ab").scan("", fn(acc, c) => acc ++ c) == ["", "a", "ab"]
+    and map_of([pair("k", 1)]).fold("", fn(acc, k) => acc ++ k) == "k"
+end other_sequences
+
+test enumerated
+  let xs = [10, 20, 30]
+  enumerate(xs).fold(0, fn(acc, p) => acc + p.first * p.second) == 80
+    and enumerate(xs).scan(pair(0, 0), fn(acc, p) => p).last() == pair(2, 30)
+end enumerated
+
+test captures_and_shadowing
+  let acc = 100
+  let x = 1000
+  let k = 3
+  let xs = [1, 2, 3]
+  xs.fold(0, fn(acc, x) => acc + x * k) == 18 and acc == 100 and x == 1000
+    and xs.fold(0, fn(a, x) => a + xs.filter(_ < x).length()) == 3
+    and xs.scan(0, fn(a, y) => a + xs.fold(0, fn(b, z) => b + z * y)) == [0, 6, 18, 36]
+    and xs.fold([], fn(a, x) => a ++ [fn(y) => x + y]).map(fn(f) => f(10)) == [11, 12, 13]
+end captures_and_shadowing
+
+test states_are_values
+  var ys = [1, 2, 3].scan([], fn(acc, x) => acc ++ [x])
+  let first = ys[1]
+  ys[1] = [9]
+  first == [1] and ys == [[], [9], [1, 2], [1, 2, 3]]
+    and [[1], [2]].fold([0], fn(acc, x) => acc ++ x) == [0, 1, 2]
+end states_are_values
+
+test state_of_another_type
+  ["a", "bb", "ccc"].fold(0, fn(n, t) => n + length(t)) == 6
+    and [1, 2, 3].scan("", fn(t, n) => t ++ str(n)) == ["", "1", "12", "123"]
+end state_of_another_type

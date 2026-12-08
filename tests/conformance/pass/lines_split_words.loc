@@ -1,0 +1,23 @@
+// lines(t) splits on "\n" and "\r\n" and drops one final line break; split and words cut the text
+// the same way whatever the parts' lengths (empty, one character, short, long, non-ASCII).
+
+test lines_and_line_breaks
+  lines("a\nbb\nccc") == ["a", "bb", "ccc"] and lines("a\nb\n") == ["a", "b"]
+    and lines("a\r\nb\r\n") == ["a", "b"] and lines("a\r\nb") == ["a", "b"]
+    and lines("") == [] and lines("\n") == [] and lines("\r\n") == [] and lines("\n\n") == ["", ""]
+    and lines("a\n\nb") == ["a", "", "b"] and lines("a\r") == ["a\r"] and lines("a\r\r\nb") == ["a\r", "b"]
+    and lines("x\ny\n\n") == ["x", "y", ""]
+end lines_and_line_breaks
+
+test lines_of_every_length
+  let long = "a line that is longer than fourteen bytes"
+  let ls = lines("é\n" ++ long ++ "\nabcdefghijklmn\nabcdefghijklmno\nüñí\nq")
+  ls == ["é", long, "abcdefghijklmn", "abcdefghijklmno", "üñí", "q"]
+    and ls.map(length) == [1, 41, 14, 15, 3, 1] and ls[4] ++ "!" == "üñí!" and ls[2].chars().last() == "n"
+end lines_of_every_length
+
+test split_and_words
+  split("a,,bb,ccc", ",") == ["a", "", "bb", "ccc"] and split("x", ",") == ["x"] and split("", ",") == [""]
+    and split("1 -> 22 -> 333", " -> ").map(to_int) == [1, 22, 333]
+    and words("  one two\tthree\n ü  ") == ["one", "two", "three", "ü"] and words("") == []
+end split_and_words

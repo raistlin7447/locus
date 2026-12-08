@@ -96,7 +96,8 @@ pub static BUILTINS: &[Builtin] = &[
     p("lines", 1, 1, b_lines),
     p("split", 2, 2, b_split),
     p("words", 1, 1, |vm, a| {
-        Ok(text_list(arg_text(vm, "words", &a[0])?.split_ascii_whitespace_go()))
+        let s = arg_text(vm, "words", &a[0])?;
+        Ok(text_list(s, s.split_ascii_whitespace_go()))
     }),
     p("trim", 1, 1, |vm, a| {
         Ok(Value::text(arg_text(vm, "trim", &a[0])?.trim()))
@@ -355,8 +356,29 @@ pub fn seq<'v>(vm: &Vm, f: &str, v: &'v Value) -> R<Cow<'v, [Value]>> {
     }
 }
 
-fn text_list<'s>(parts: impl Iterator<Item = &'s str>) -> Value {
-    Value::list(parts.map(text_of).collect())
+/// The parts, slices of whole, as a List of Texts.
+fn text_list<'s>(whole: &str, parts: impl Iterator<Item = &'s str>) -> Value {
+    Value::list(parts.map(|p| text_in(whole, p)).collect())
+}
+
+/// part, a slice of whole, as a Text.
+#[inline(always)]
+fn text_in(whole: &str, part: &str) -> Value {
+    let i = part.as_ptr() as usize - whole.as_ptr() as usize;
+    text_at(whole.as_bytes(), i, i + part.len())
+}
+
+/// Bytes i..j of all, cut at character boundaries, as a Text. A short one with 16 bytes of all from
+/// its start is read as one 16-byte word with the bytes past it cleared, instead of copied.
+#[inline(always)]
+fn text_at(all: &[u8], i: usize, j: usize) -> Value {
+    let len = j - i;
+    if len <= SMALL && i + 16 <= all.len() {
+        let w = u128::from_le_bytes(all[i..i + 16].try_into().unwrap());
+        return Value::small_text(len, w & ((1u128 << (8 * len)) - 1));
+    }
+    // SAFETY: the caller cuts at character boundaries.
+    text_of(unsafe { std::str::from_utf8_unchecked(&all[i..j]) })
 }
 
 fn text_of(s: &str) -> Value {
@@ -611,20 +633,36 @@ fn near(vm: &mut Vm, f: &str, a: &mut [Value], offs: &[(i64, i64)]) -> R<Value> 
 
 // ---- text ----
 
+/// The lines of a text: split at "\n", dropping a "\r" before each "\n" and one final line break, in
+/// one pass into a List counted beforehand.
 fn b_lines(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     let s = arg_text(vm, "lines", &a[0])?;
-    let owned;
-    let mut s = if s.contains("\r\n") {
-        owned = s.replace("\r\n", "\n");
-        owned.as_str()
-    } else {
-        s
-    };
-    s = s.strip_suffix('\n').unwrap_or(s);
-    if s.is_empty() {
+    let b = s.as_bytes();
+    let mut end = b.len();
+    if end > 0 && b[end - 1] == b'\n' {
+        end -= 1;
+        if end > 0 && b[end - 1] == b'\r' {
+            end -= 1;
+        }
+    }
+    let b = &b[..end];
+    if b.is_empty() {
         return Ok(Value::list(vec![]));
     }
-    Ok(text_list(s.split('\n')))
+    let n = b.iter().filter(|&&c| c == b'\n').count() + 1;
+    let mut out = Vec::with_capacity(n);
+    let mut start = 0;
+    let all = s.as_bytes();
+    // Every cut is at a newline or a carriage return, a character boundary.
+    let mut push = |i: usize, j: usize| out.push(text_at(all, i, j));
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'\n' {
+            push(start, if i > start && b[i - 1] == b'\r' { i - 1 } else { i });
+            start = i + 1;
+        }
+    }
+    push(start, b.len());
+    Ok(Value::list(out))
 }
 
 fn b_split(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
@@ -633,7 +671,7 @@ fn b_split(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     if sep.is_empty() {
         return Err(rt("E-RT-ARG", "split separator is empty; use chars(t)".into()));
     }
-    Ok(text_list(s.split(sep)))
+    Ok(text_list(s, s.split(sep)))
 }
 
 fn b_chars(vm: &mut Vm, a: &mut [Value]) -> R<Value> {

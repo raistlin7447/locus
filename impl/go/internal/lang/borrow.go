@@ -58,7 +58,7 @@ var borrowClasses = func() [len(opNames)]borrowClass {
 	set(slotsSafe, OpLoad, OpLoadB, OpStore, OpIterInit, OpIterNext, OpForRange, OpIncr, OpMark, OpReset,
 		OpJmpNotTag, OpCheckTag, OpFieldStore, OpIndexLL, OpIndexSL, OpTextPat, OpListCap, OpSwitchTag,
 		OpListNext, OpRangeNext, OpFieldLL, OpIndexLLS, OpMove, OpConstS, OpFieldStore2, OpJmpFEqTLL, OpSomeL,
-		OpCharsNext, OpListNextPair, OpGridAt, OpGridGetOr, OpGridHas)
+		OpCharsNext, OpListNextPair, OpGridAt, OpGridGetOr, OpGridHas, OpToIntL)
 	for _, r := range [][2]Op{{OpAddLL, OpModSL}, {OpJmpFLtLL, OpJmpFNeLK}, {OpAddLLS, OpModLKS}} {
 		for op := r[0]; op <= r[1]; op++ {
 			t[op] = slotsSafe

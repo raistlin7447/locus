@@ -90,6 +90,9 @@ func fuse(p *Proto) {
 			out = Instr{Op: OpFieldStore2, A: in.A, B: in.C, C: b.C}
 		case in.Op == OpLoad && b.Op == OpData && b.A == someID:
 			out = Instr{Op: OpSomeL, A: in.A}
+		case (in.Op == OpLoad || in.Op == OpLoadB) && b.Op == OpCallBuiltin && int(b.A) == builtinIndex["to_int"] &&
+			b.B == 1:
+			out = Instr{Op: OpToIntL, A: in.A}
 		default:
 			continue
 		}

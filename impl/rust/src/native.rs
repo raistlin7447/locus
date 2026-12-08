@@ -581,14 +581,14 @@ extern "sysv64" fn h_text_pat(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mu
     u64::from(!tp.bind(x.str(), |s, c| rs.r(s).set(Value::text(c))))
 }
 
-/// An empty List with room for as many elements as the List or Text in like has, or none when like
+/// An empty List with room for one more element than the List or Text in like has, or none when like
 /// is null (`Op::ListNew`).
 extern "sysv64" fn h_list_new(like: *const Value) -> W {
     // SAFETY: native code passes a register of its spill area, or null.
     let cap = match unsafe { like.as_ref() } {
         None => 0,
-        Some(Value::List(l)) => l.len(),
-        Some(v) => v.text_len(),
+        Some(Value::List(l)) => l.len() + 1,
+        Some(v) => v.text_len() + 1,
     };
     give(Value::list(Vec::with_capacity(cap)))
 }

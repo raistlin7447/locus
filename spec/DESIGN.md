@@ -454,6 +454,10 @@ a profile put a quarter of the time in allocation. The changes, each measured:
   are not inlined. Chains of `map`/`filter` share one loop, but only when the bodies are pure (no
   effectful call, no `trace`, no nested lambda) and the chain ends in a sink that visits every
   element, so fusing cannot be observed: `xs.map(f).any(p)` still runs `f` on every element first.
+  `fold` and `scan` with a two-parameter lambda written in place are sinks of the same loop: the
+  accumulator is a local, set from the initial value after the source is evaluated, and `scan` appends
+  each state to a List sized for n + 1 (2025 day 1: `scan` calling its lambda per element cost 0.06 to
+  0.12 ms of 0.26 in the Rust native tier, which could only call the lambda through `call2`).
 - **Cheaper calls**: builtins call lambdas without a heap-allocated argument slice (`call1`/`call2`),
   a def without `ensures` returns in one `RET_CHECK` instead of store/check/load/return, a jump to a
   return is the return, and a passing `requires` clause is one compare-and-jump to an out-of-line stub.
@@ -762,7 +766,10 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   carved from 256 KB chunks. The Windows heap took about 55 ns to allocate and free a `Some`; this takes
   a few. Freed blocks are reused but never returned to the system, which suits a process that runs one
   program. mimalloc was tried first: it helped less on these benchmarks and its C build adds 19 s to a
-  clean build.
+  clean build. Blocks from 256 bytes to 4 MB are rounded to a size class (four per power of two) and a
+  freed one is kept for reuse while the kept ones total at most 32 MB: the process heap decommits a
+  freed block of that size, so a 73 KB List of 4577 lines page-faulted back in each time it was built
+  (2025 day 1: `lines` plus `map` 0.155 to 0.100 ms from this alone).
 - **Inlined higher-order builtins** (`inline_ho` in `codegen.rs`) are Go's `inline.go` on registers:
   the same rules for what is inlined and fused, so the same programs produce the same errors and stack
   traces.

@@ -63,7 +63,8 @@ pub enum Op {
         dst: Reg,
         b: u32,
     },
-    /// An empty List with room for as many elements as the List or Text in `like` has (NO_REG: none).
+    /// An empty List with room for one more element than the List or Text in `like` has (NO_REG: none),
+    /// which fits a `scan` (its initial state, then one per element).
     ListNew {
         dst: Reg,
         like: Reg,

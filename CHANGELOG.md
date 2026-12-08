@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- Faster `lines`, `scan` and `fold`, in both implementations (2025 day 1). `fold` and `scan` with a
+  two-parameter lambda written in place compile to a loop in the caller, as `map` and `count` do, after
+  any `map`/`filter` chain before them; a failure in the body is traced to the caller, as for `map`.
+  `lines` splits in one pass into a List counted beforehand (Go: Text objects from one block; Rust: a
+  short line read as one 16-byte word, as `split` and `words` now do too). Rust's allocator keeps freed
+  blocks of 256 bytes to 4 MB for reuse (up to 32 MB) instead of letting the process heap decommit them.
+  Go fuses `to_int` of a local into one instruction that parses a Text of digits in place, and runs
+  `TEXT_PAT` in the VM's main loop. Day 1 warm in release: Go 0.45 / 0.44 to 0.29 / 0.34 ms, Rust 0.26 / 0.20
+  to 0.12 / 0.12 ms. `pass/inline_fold_scan.loc`, `pass/lines_split_words.loc`.
 - Faster text patterns, in both implementations (2025 day 1 parses each line with
   `"L" ++ n -> -to_int(n)`). Rust's native tier matches a literal of up to 7 bytes then one name on a
   short Text inline (the capture is the text's words shifted down), sends other patterns to a helper

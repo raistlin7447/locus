@@ -375,6 +375,14 @@ impl Value {
         Value::Text(Rc::new(TextObj { n, s }))
     }
 
+    /// A short Text of len bytes (at most SMALL), the low bytes of w, whose other bytes are zero.
+    #[inline]
+    pub fn small_text(len: usize, w: u128) -> Value {
+        let mut buf = [0u8; SMALL];
+        buf.copy_from_slice(&w.to_le_bytes()[..SMALL]);
+        Value::SText(SmallStr { len: len as u8, buf })
+    }
+
     pub fn ascii(c: u8) -> Value {
         let mut buf = [0u8; SMALL];
         buf[0] = c;

@@ -1294,8 +1294,8 @@ impl<'p> Vm<'p> {
                         0
                     } else {
                         match &*r!(like) {
-                            Value::List(l) => l.len(),
-                            v => v.text_len(),
+                            Value::List(l) => l.len() + 1,
+                            v => v.text_len() + 1,
                         }
                     };
                     r!(dst).set(Value::list(Vec::with_capacity(cap)));
@@ -1864,8 +1864,8 @@ impl<'p> Vm<'p> {
                     0
                 } else {
                     match &*r!(like) {
-                        Value::List(l) => l.len(),
-                        v => v.text_len(),
+                        Value::List(l) => l.len() + 1,
+                        v => v.text_len() + 1,
                     }
                 };
                 r!(dst).set(Value::list(Vec::with_capacity(cap)));

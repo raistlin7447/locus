@@ -184,6 +184,8 @@ const (
 	OpGridGetOr // pop d, p (Pos), g (Grid); push g[p], or d outside the grid
 	OpGridHas   // pop p (Pos), g (Grid); push whether p is inside the grid
 
+	OpToIntL // A=slot; push to_int(A), parsing a Text of digits in place (LOAD; CALL_BUILTIN to_int 1)
+
 	// OpLoadArg loads a local as argument C of a call to the def whose proto is B. Codegen emits it;
 	// borrow.go then turns it into LOAD_B when that parameter only reads its argument, else into LOAD.
 	// The VM never sees it.
@@ -203,7 +205,7 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"ADD_LLS", "SUB_LLS", "MUL_LLS", "DIV_LLS", "MOD_LLS", "ADD_LKS", "SUB_LKS", "MUL_LKS", "DIV_LKS", "MOD_LKS",
 	"INDEX_LLS", "MOVE", "CONST_S", "FIELD_STORE2", "JMP_F_EQ_T_LL", "SOME_L", "SET_INDEX_L", "CHARS_NEXT",
 	"LIST_NEXT_PAIR", "POS_ARITH", "GRID_AT", "GRID_GET_OR", "GRID_HAS",
-	"LOAD_ARG"}
+	"TO_INT_L", "LOAD_ARG"}
 
 func (o Op) String() string { return opNames[o] }
 

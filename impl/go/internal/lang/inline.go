@@ -42,11 +42,40 @@ func (fs *funcState) inlineLambda(e Expr) (string, *Lambda, bool) {
 	return id.Name, lam, true
 }
 
+// inlineFold returns call e's lambda argument and initial value when e calls `fold` or `scan` with a
+// two-parameter lambda written in place whose body can run in the caller's frame.
+func (fs *funcState) inlineFold(e Expr) (string, *Lambda, Expr, bool) {
+	c, ok := e.(*Call)
+	if !ok || len(c.Args) != 3 {
+		return "", nil, nil, false
+	}
+	id, ok := c.Fn.(*Ident)
+	if !ok || (id.Name != "fold" && id.Name != "scan") || !fs.callsBuiltin(c, id.Name, 3) {
+		return "", nil, nil, false
+	}
+	lam, ok := c.Args[2].(*Lambda)
+	if !ok || len(lam.Params) != 2 || !inlineable(lam.Body) {
+		return "", nil, nil, false
+	}
+	return id.Name, lam, c.Args[1], true
+}
+
 // inlineHO compiles call e to builtin name inline and reports whether it did. A chain of inlined
 // `map` and `filter` calls under it (`xs.map(f).filter(g).count(h)`) joins the same loop, so no
 // intermediate list is built.
 func (fs *funcState) inlineHO(e *Call, name string) bool {
 	sink, lam, ok := fs.inlineLambda(e)
+	var init Expr // fold and scan: the initial value; lam's first parameter is the accumulator
+	if !ok {
+		sink, lam, init, ok = fs.inlineFold(e)
+	}
+	// elem is a lambda's element parameter: the second of fold's and scan's.
+	elem := func(l *Lambda) Param {
+		if init != nil && l == lam {
+			return l.Params[1]
+		}
+		return l.Params[0]
+	}
 	var stages []stage
 	if ok {
 		stages = []stage{{sink, lam}}
@@ -110,10 +139,14 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 			count = fs.newSlot() // CHARS_NEXT keeps the byte offset in i and the count in i+1
 		}
 		fs.emit(pos, OpStore, srcSlot)
-		if collect {
+		if collect || sink == "scan" {
 			n = fs.newSlot()
 			fs.emit(pos, OpLoadB, srcSlot)
 			fs.emit(pos, OpCallBuiltin, builtinIndex["length"], 1)
+			if sink == "scan" { // the initial state, then one per element
+				fs.emit(pos, OpConst, fs.constIdx(Int(1)))
+				fs.emit(pos, OpAdd)
+			}
 			fs.emit(pos, OpStore, n)
 		}
 		fs.emit(pos, OpConst, fs.constIdx(Int(0)))
@@ -153,6 +186,22 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		fs.emit(pos, OpConst, fs.constIdx(start))
 		fs.emit(pos, OpStore, acc)
 	}
+	states := -1 // scan: the List of states
+	if init != nil {
+		// The initial value is evaluated after the source, as the builtin's arguments are.
+		acc = fs.newSlot()
+		fs.expr(init)
+		fs.emit(pos, OpStore, acc)
+		if sink == "scan" {
+			states = fs.newSlot()
+			if isList {
+				fs.emit(pos, OpListCap, n)
+			} else {
+				fs.emit(pos, OpList, 0)
+			}
+			fs.emit(pos, OpStore, states)
+		}
+	}
 	have := -1 // min and max: whether acc holds an element yet
 	if sink == "min" || sink == "max" {
 		acc, have = fs.newSlot(), fs.newSlot()
@@ -160,9 +209,9 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		fs.emit(pos, OpStore, have)
 	}
 	// Each stage's parameter is its own local; the element enters as the first stage's (or the sink's).
-	x := fs.declare(firstLam.Params[0].Pos, firstLam.Params[0].Name, false)
+	x := fs.declare(elem(firstLam).Pos, elem(firstLam).Name, false)
 	if enum {
-		fs.lookupLocal(firstLam.Params[0].Name).enumOf = count
+		fs.lookupLocal(elem(firstLam).Name).enumOf = count
 	}
 	loadCur := func(cur int) {
 		if cur == x && enum {
@@ -202,7 +251,7 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		if to == nil {
 			break
 		}
-		cur = fs.declare(to.Params[0].Pos, to.Params[0].Name, false)
+		cur = fs.declare(elem(to).Pos, elem(to).Name, false)
 		fs.emit(pos, OpStore, cur)
 	}
 	var found []int // jumps out of the loop with the answer on the stack
@@ -230,6 +279,19 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		fs.emit(pos, OpFalse)
 		found = append(found, fs.emit(pos, OpJmp, 0))
 		next = append(next, skip...)
+	case "fold", "scan":
+		// scan keeps each state before the step, and the last one after the loop.
+		if sink == "scan" {
+			fs.emit(pos, OpLoad, acc)
+			fs.emit(pos, OpAppend, states)
+		}
+		// The accumulator's name, unless the element's is the same (the later parameter wins).
+		if a := lam.Params[0]; a.Name != lam.Params[1].Name {
+			fs.c.checkSnake(a.Pos, fs.owner, "variable", a.Name)
+			fs.scopes[len(fs.scopes)-1][a.Name] = &local{slot: acc, enumOf: -1}
+		}
+		fs.expr(lam.Body)
+		fs.emit(pos, OpStore, acc)
 	case "sum", "product":
 		// acc + x: Int + and * commute, overflow included, and so does Float + (the builtin adds in order).
 		fs.emit(pos, OpLoad, acc)
@@ -285,8 +347,12 @@ func (fs *funcState) inlineHO(e *Call, name string) bool {
 		fs.patch(exit)
 	}
 	switch sink {
-	case "list", "count", "sum", "product":
+	case "list", "count", "sum", "product", "fold":
 		fs.emit(pos, OpLoadMove, acc)
+	case "scan":
+		fs.emit(pos, OpLoadMove, acc)
+		fs.emit(pos, OpAppend, states)
+		fs.emit(pos, OpLoadMove, states)
 	case "min", "max":
 		// No element: the builtin on an empty List fails as `min(xs)` would.
 		fs.emit(pos, OpLoad, have)
