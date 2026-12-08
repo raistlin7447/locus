@@ -406,11 +406,15 @@
   ms a whole run. Ranked:
   1. `locus new` still writes "Advent of Code 2026" in the `why` (2025 day 1 item 3, not yet done):
      seen again. Take the year from the folder (AoC2025) or drop it. Trivial, both implementations.
+     Done in 6c2ce34: the year is the first `20xx` in the deepest folder name that has one, else none.
   2. Ceiling division: all three needed it for the lowest block in range. Rust wrote `lo.div_ceil(m)`,
      Python `-(-lo // m)`, Locus `(a + m - 1) / m`, which is wrong for a negative a. A `div_ceil(a, b)`
      (with hints for `ceil_div`, `ceildiv`) says it directly and is right for every sign. Small, both.
+     Done in 6c2ce34, with `div_ceiling` hinting too.
   3. STDLIB: `sum`, `min`, `max`, `count`, `any` sit in the "Lists and sequences" table with `xs`, so it
      is not said that they take a Set (`ids.sum()` worked; I guessed). Say "Seq" in those rows. Doc only.
+     Done in 6c2ce34: one sentence above the table, `pass/seq_functions.loc`. Probing every row found one
+     gap: `product` of a Range is `E-TYPE-OPERAND` in both (`sum` of one works); handed on with item 4.
   4. Speed, Rust native tier: a brute-force part 2 like the user's (`contains(slice(s ++ s, 1, -1), s)`
      per ID) runs every Text `++` on the slow path (`ConcatT`, 2.78M slow-path calls); part 2 takes
      320 ms against part 1's 215 (slices and `==` native). Lower `ConcatT` of short texts natively.
