@@ -396,6 +396,29 @@
      is wrong. Take the year from the folder or drop it. Trivial.
   4. Whole run: Go 9.7 ms, Rust VM 7.2, Claude's Rust 6.3 (process start-up dominates); the user's
      Python 28 ms a part. Nothing day-specific.
+- 2025 day 2 (sum the IDs in ranges made of a digit block repeated: twice, then two or more times).
+  No friction: 4 commands, 0 mistakes in all three languages (Locus 0:53 to both answers, Python 0:32,
+  Rust 0:37). All three Claude solutions skip brute force: a p-digit block x repeated to length l is
+  x * (10^l - 1) / (10^p - 1), so each range takes the x between two bounds, collected in a set (222222
+  is 2 x6, 22 x3 and 222 x2). `ints("11-22,...").chunks(2)` parsed the ranges in one line, exactly as
+  STDLIB says (a `-` after a digit separates). Size 563 chars (Python 674, Rust 1044). The user's Python
+  brute-forces 2.8M IDs with `str` (part 2 with the `(s + s).find(s, 1, -1)` rotation trick): 713 / 562
+  ms a whole run. Ranked:
+  1. `locus new` still writes "Advent of Code 2026" in the `why` (2025 day 1 item 3, not yet done):
+     seen again. Take the year from the folder (AoC2025) or drop it. Trivial, both implementations.
+  2. Ceiling division: all three needed it for the lowest block in range. Rust wrote `lo.div_ceil(m)`,
+     Python `-(-lo // m)`, Locus `(a + m - 1) / m`, which is wrong for a negative a. A `div_ceil(a, b)`
+     (with hints for `ceil_div`, `ceildiv`) says it directly and is right for every sign. Small, both.
+  3. STDLIB: `sum`, `min`, `max`, `count`, `any` sit in the "Lists and sequences" table with `xs`, so it
+     is not said that they take a Set (`ids.sum()` worked; I guessed). Say "Seq" in those rows. Doc only.
+  4. Speed, Rust native tier: a brute-force part 2 like the user's (`contains(slice(s ++ s, 1, -1), s)`
+     per ID) runs every Text `++` on the slow path (`ConcatT`, 2.78M slow-path calls); part 2 takes
+     320 ms against part 1's 215 (slices and `==` native). Lower `ConcatT` of short texts natively.
+     Brute force in Locus is already 2-3x the user's Python (Go 214 / 281 ms in-part, Python 672 / 517).
+  5. No change: my solution looped l over 2..=10 for every range where Python and Rust used the digit
+     counts of the bounds (`length(str(r[0]))..=length(str(r[1]))` works in Locus). With that, Go 0.16 /
+     0.19 to 0.13 / 0.11 ms, Rust VM 0.10 / 0.065, level with Claude's Python (0.08 / 0.12 in-process).
+     A solution choice, and a magic bound that would miss 11-digit IDs; nothing for the language.
 - Day 8 (a seed grows by steps: step k appends the k letters from the k-th, reversed; part 2 reads 16
   letters 10^14 in, so each index walks back through the copies to the seed). One mistake, two compile
   errors: I named the builder `extend` and called the builtin as `s.extend(...)` inside it. Method form
