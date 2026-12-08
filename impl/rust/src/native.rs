@@ -6,9 +6,10 @@
 //! the common case (Ints, Bools, Floats, short Texts, packed records, Lists, Grids) run inline; anything
 //! else, and every error, goes to a slow path that stores the instruction's registers to a spill area
 //! on the stack and runs the VM's own handler for that one instruction (`Vm::step`), so semantics,
-//! messages and codes are the VM's by construction. A forward analysis of each register's kind (Int,
-//! Bool, Float, no reference count, or anything) drops type checks and reference-count traffic it
-//! proves unneeded.
+//! messages and codes are the VM's by construction. Records with objects, Maps and Sets go through
+//! small runtime helpers that do the common case and run that handler for the rest. A forward analysis
+//! of each register's kind (Int, Bool, Float, no reference count, or anything) drops type checks and
+//! reference-count traffic it proves unneeded.
 //!
 //! Native code owns the values in its variables as the VM's registers own theirs: a copy increments a
 //! reference count, an overwrite releases the old value, and `Ret` releases every register. Frames
@@ -335,6 +336,232 @@ extern "sysv64" fn h_unwind(vm: *mut Vm<'static>, pid: u64, ip: u64) {
 extern "sysv64" fn h_drop(lo: u64, hi: u64) {
     // SAFETY: native code passes words it owns.
     drop(unsafe { val(W { lo, hi }) });
+}
+
+// Helpers for instructions on objects whose layout native code does not read (records with objects,
+// Maps, Sets). Each does what the VM's handler does in the common case, and otherwise runs that handler
+// (h_step), which also reports every error. Each is one call where native code had one call to h_step:
+// a second call site in a loop body costs Cranelift's register allocation in the hot path (day 4's loop
+// over packed values, whose object cases never run, was 3% slower with one).
+
+/// A helper's first word when the VM's handler ran the instruction instead.
+const MISS: u64 = ERR;
+
+/// The words of v, which the caller now owns.
+fn give(v: Value) -> W {
+    let w = bits_ref(&v);
+    std::mem::forget(v);
+    w
+}
+
+/// Runs the instruction through the VM's handler: MISS, and h_step's answer.
+fn by_vm(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> W {
+    W {
+        lo: MISS,
+        hi: h_step(vm, pid, ip, regs, caps),
+    }
+}
+
+/// The instruction at ip of proto pid, and register access to its frame.
+///
+/// # Safety
+/// As h_step's: vm is the running Vm and regs its frame's spill area.
+unsafe fn frame<'a>(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value) -> (Op, &'a Program, Regs) {
+    // SAFETY: the caller's contract.
+    let prog: &'a Program = unsafe { (*vm).prog };
+    (prog.protos[pid as usize].code[ip as usize], prog, Regs(regs))
+}
+
+/// A frame's registers in the spill area.
+struct Regs(*mut Value);
+
+impl Regs {
+    #[allow(clippy::mut_from_ref)]
+    fn r(&self, x: Reg) -> &mut Value {
+        // SAFETY: frame's contract; x is a register of the frame.
+        unsafe { &mut *self.0.add((x & !TAKE) as usize) }
+    }
+
+    /// The value of x, moved out with TAKE (the VM's get!).
+    fn get(&self, x: Reg) -> Value {
+        if x & TAKE != 0 {
+            std::mem::take(self.r(x))
+        } else {
+            self.r(x).clone()
+        }
+    }
+}
+
+/// `Op::FieldAt` of a record with an object: the field, cloned, for native code to write.
+extern "sysv64" fn h_field_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> W {
+    // SAFETY: native code passes h_step's arguments.
+    let (op, _, rs) = unsafe { frame(vm, pid, ip, regs) };
+    if let Op::FieldAt { x, i, .. } = op
+        && let Value::Data(d) = rs.r(x)
+        && let Some(v) = d.fields().get(i as usize)
+    {
+        return give(v.clone());
+    }
+    by_vm(vm, pid, ip, regs, caps)
+}
+
+/// `Op::FieldAt` that the checker typed Int, of a record with an object: writes the Int to the frame,
+/// with h_step's protocol, so native code's slow path is the one it had (a different one, even with one
+/// call, made day 3's loop of packed Pos reads 2% slower).
+extern "sysv64" fn h_int_field_at(
+    vm: *mut Vm<'static>,
+    pid: u64,
+    ip: u64,
+    regs: *mut Value,
+    caps: *const Closure,
+) -> u64 {
+    // SAFETY: native code passes h_step's arguments.
+    let (op, _, rs) = unsafe { frame(vm, pid, ip, regs) };
+    if let Op::FieldAt { dst, x, i } = op
+        && let Value::Data(d) = rs.r(x)
+        && let Some(&Value::Int(n)) = d.fields().get(i as usize)
+    {
+        rs.r(dst).set_int(n);
+        return 0;
+    }
+    h_step(vm, pid, ip, regs, caps)
+}
+
+/// `Op::Index` of a Map (the value at the key, or the map's default) or a List (the element at an Int
+/// inside it), cloned, for native code to write.
+extern "sysv64" fn h_index_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> W {
+    // SAFETY: native code passes h_step's arguments.
+    let (op, _, rs) = unsafe { frame(vm, pid, ip, regs) };
+    if let Op::Index { x, i, .. } = op {
+        let v = match (&*rs.r(x), &*rs.r(i)) {
+            (Value::Map(m), k) => m.get(k).or(m.dflt.as_ref()),
+            (Value::List(l), Value::Int(n)) if *n >= 0 => l.get(*n as usize),
+            _ => None,
+        };
+        if let Some(v) = v {
+            return give(v.clone());
+        }
+    }
+    by_vm(vm, pid, ip, regs, caps)
+}
+
+/// `Op::Mut` of `__set_index` without a path on a Map (`m[k] = v`, `m[k] op= x`): the VM's order (the
+/// key, then the value, taken or cloned), then Rc::make_mut, so copy-on-write is the VM's. Its result is
+/// Unit, for native code to write.
+extern "sysv64" fn h_map_set_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> W {
+    // SAFETY: native code passes h_step's arguments, for a Mut that is_map_set accepted.
+    let (op, prog, rs) = unsafe { frame(vm, pid, ip, regs) };
+    if let Op::Mut { spec, .. } = op {
+        let s = &prog.protos[pid as usize].muts[spec as usize];
+        if matches!(rs.r(s.root), Value::Map(_)) {
+            let k = rs.get(s.args[0]);
+            let v = rs.get(s.args[1]);
+            // The VM's own write (m_set_index's), which cannot fail on a Map.
+            let _ = crate::vm::set_index(prog, rs.r(s.root), k, v);
+            return W { lo: 0, hi: 0 };
+        }
+    }
+    by_vm(vm, pid, ip, regs, caps)
+}
+
+/// The slow path of `Op::SetIndex`, `Op::IterStep` and `Op::ListPairStep`, whose inline code reads
+/// Lists, Ranges and packed records: their Map, Set and object cases here, on the frame's registers,
+/// with h_step's answer (1 when the loop goes on); anything else through h_step.
+extern "sysv64" fn h_quick(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> u64 {
+    // SAFETY: native code passes h_step's arguments.
+    let (op, prog, rs) = unsafe { frame(vm, pid, ip, regs) };
+    match op {
+        Op::SetIndex { root, i, v } if matches!(rs.r(root), Value::Map(_)) => {
+            // The VM's order: the value, then the key.
+            let val = rs.get(v);
+            let k = rs.r(i).clone();
+            let _ = crate::vm::set_index(prog, rs.r(root), k, val);
+            0
+        }
+        Op::IterStep { src, idx, a, b, .. } if matches!(rs.r(src), Value::Map(_) | Value::Set(_)) => {
+            let Value::Int(i) = *rs.r(idx) else {
+                return h_step(vm, pid, ip, regs, caps);
+            };
+            let i = i as usize;
+            let two = b != NO_REG;
+            if i == 0 {
+                // The loop's own copy drops removed keys' holes first, as in the VM.
+                let compact = match &*rs.r(src) {
+                    Value::Set(s) if s.has_holes() => Some(Value::Set(Rc::new(s.compacted()))),
+                    Value::Map(m) if m.has_holes() => Some(Value::Map(Rc::new(m.compacted()))),
+                    _ => None,
+                };
+                if let Some(c) = compact {
+                    rs.r(src).set(c);
+                }
+            }
+            let next = match &*rs.r(src) {
+                Value::Map(m) if i < m.slots() => Some(if two {
+                    (m.key_at(i).clone(), m.val_at(i).clone())
+                } else {
+                    (Value::Unit, m.key_at(i).clone())
+                }),
+                Value::Set(s) if i < s.slots() => Some((Value::Int(i as i64), s.item_at(i).clone())),
+                _ => None,
+            };
+            let Some((k, x)) = next else { return 0 };
+            if two {
+                rs.r(a).set(k);
+                rs.r(b).set(x);
+            } else {
+                rs.r(a).set(x);
+            }
+            rs.r(idx).set_int(i as i64 + 1);
+            1
+        }
+        Op::ListPairStep { src, idx, a, .. } => {
+            let (Value::List(l), Value::Int(i)) = (&*rs.r(src), &*rs.r(idx)) else {
+                return h_step(vm, pid, ip, regs, caps);
+            };
+            let i = *i;
+            match l.get(i as usize) {
+                Some(Value::Data(d)) if i >= 0 && d.fields().len() >= 2 => {
+                    let (p, q) = (d.fields()[0].clone(), d.fields()[1].clone());
+                    rs.r(a).set(p);
+                    rs.r(a + 1).set(q);
+                    rs.r(idx).set_int(i + 1);
+                    1
+                }
+                _ => h_step(vm, pid, ip, regs, caps),
+            }
+        }
+        _ => h_step(vm, pid, ip, regs, caps),
+    }
+}
+
+/// An empty List with room for as many elements as the List or Text in like has, or none when like
+/// is null (`Op::ListNew`).
+extern "sysv64" fn h_list_new(like: *const Value) -> W {
+    // SAFETY: native code passes a register of its spill area, or null.
+    let cap = match unsafe { like.as_ref() } {
+        None => 0,
+        Some(Value::List(l)) => l.len(),
+        Some(v) => v.text_len(),
+    };
+    give(Value::list(Vec::with_capacity(cap)))
+}
+
+/// A List of the n values from start, which it moves out (`Op::List`).
+extern "sysv64" fn h_list(start: *mut Value, n: u64) -> W {
+    // SAFETY: native code passes n registers of its spill area.
+    let items = (0..n as usize)
+        .map(|j| unsafe { std::mem::take(&mut *start.add(j)) })
+        .collect();
+    give(Value::list(items))
+}
+
+/// Constructor ctor of more than two fields, the n values from start, which it moves out (`Op::Data`;
+/// those of two or fewer, which pack, stay in the VM: calling Value::rec2 from here too changed how it
+/// inlines into the VM, which made day 1's VM 5% slower).
+extern "sysv64" fn h_data(ctor: u64, start: *mut Value, n: u64) -> W {
+    // SAFETY: native code passes n registers of its spill area.
+    let take = |j: usize| unsafe { std::mem::take(&mut *start.add(j)) };
+    give(Value::data(ctor as u32, (0..n as usize).map(take).collect()))
 }
 
 /// Enters native code f, which `Jit::compile` made, with the frame's registers at regs (moved out).
@@ -1144,6 +1371,10 @@ impl Compiler {
                 unwind: b.import_signature(sig(&[I64; 3], &[])),
                 drop: b.import_signature(sig(&[I64; 2], &[])),
                 callb: b.import_signature(sig(&[I64; 4], &[I64, I64])),
+                w1: b.import_signature(sig(&[I64; 1], &[I64, I64])),
+                w2: b.import_signature(sig(&[I64; 2], &[I64, I64])),
+                w3: b.import_signature(sig(&[I64; 3], &[I64, I64])),
+                quick: b.import_signature(sig(&[I64; 5], &[I64, I64])),
             };
             let nregs = p.nregs as usize;
             let var: Vec<Variable> = (0..nregs).map(|_| b.declare_var(I64)).collect();
@@ -1340,6 +1571,12 @@ struct Sigs {
     unwind: SigRef,
     drop: SigRef,
     callb: SigRef,
+    /// Helpers: one argument and a value (h_list_new), two (h_list), three (h_data).
+    w1: SigRef,
+    w2: SigRef,
+    w3: SigRef,
+    /// h_step's arguments, and a value or MISS (h_field_at, h_index_at, h_map_set_at).
+    quick: SigRef,
 }
 
 struct Lower<'a> {
@@ -1644,8 +1881,13 @@ impl Lower<'_> {
     /// Runs instruction i through the VM (`Vm::step`) on the spill area; the result is 0, or 1 when it
     /// jumps. An error goes to the error exit.
     fn step(&mut self, i: usize) -> V {
+        self.step_via(i, h_step as *const ())
+    }
+
+    /// `step` through h, h_step or a function with its arguments and result (h_quick).
+    fn step_via(&mut self, i: usize, h: *const ()) -> V {
         let w = rw(&self.p.code[i], self.p, self.prog);
-        let f = self.ic(h_step as *const () as i64);
+        let f = self.ic(h as i64);
         let pid = self.ic(self.pid as i64);
         let ip = self.ic(i as i64);
         let a = self.slot_addr(0);
@@ -1670,20 +1912,60 @@ impl Lower<'_> {
         st
     }
 
+    /// Calls h, a helper with h_step's arguments, for instruction i: continues with the value it
+    /// returns, or, when the VM's handler ran the instruction instead, finishes as `step` does and
+    /// jumps to done.
+    fn value_or_vm(&mut self, i: usize, h: *const (), done: Block) -> (V, V) {
+        let w = rw(&self.p.code[i], self.p, self.prog);
+        let pid = self.ic(self.pid as i64);
+        let ip = self.ic(i as i64);
+        let a = self.slot_addr(0);
+        let r = self.helper(h, self.sigs.quick, &[self.vm, pid, ip, a, self.caps]);
+        let t = self.tag(r[0]);
+        let by_vm = self.b.ins().icmp_imm_s(IntCC::Equal, t, MISS as i64);
+        let vm_b = self.b.create_block();
+        let ok = self.b.create_block();
+        self.brif(by_vm, vm_b, ok);
+        self.goto(vm_b);
+        let bad = self.b.ins().icmp_imm_s(IntCC::Equal, r[1], 2);
+        let vm_ok = self.b.create_block();
+        self.brif(bad, self.fail, vm_ok);
+        self.goto(vm_ok);
+        for &q in &w.outs {
+            self.recache(q);
+        }
+        for &q in &w.reads {
+            if !matches!(self.k[q as usize], K::Int | K::Float | K::Bool) && !w.outs.contains(&q) {
+                self.recache(q);
+            }
+        }
+        self.jump(done);
+        self.goto(ok);
+        (r[0], r[1])
+    }
+
     /// Ends an inline path that falls through: slow, if used, runs the instruction through the VM.
     fn join(&mut self, i: usize, slow: Block) {
+        self.join_via(i, h_step as *const (), slow);
+    }
+
+    fn join_via(&mut self, i: usize, h: *const (), slow: Block) {
         let done = self.b.create_block();
         self.jump(done);
         self.goto(slow);
-        self.step(i);
+        self.step_via(i, h);
         self.jump(done);
         self.goto(done);
     }
 
     /// The slow path of a branch: jumps to t when the VM's step jumps, else to f.
     fn slow_branch(&mut self, i: usize, slow: Block, t: Block, f: Block) {
+        self.slow_branch_via(i, h_step as *const (), slow, t, f);
+    }
+
+    fn slow_branch_via(&mut self, i: usize, h: *const (), slow: Block, t: Block, f: Block) {
         self.goto(slow);
-        let st = self.step(i);
+        let st = self.step_via(i, h);
         self.brif(st, t, f);
     }
 
@@ -2036,6 +2318,14 @@ impl Lower<'_> {
                 self.set(dst, elo, ehi);
                 self.join(i, slow);
             }
+            Op::Index { dst, .. } => {
+                // A Map's value or its default, a List's element; Grids and every error through the VM.
+                let done = self.b.create_block();
+                let (lo, hi) = self.value_or_vm(i, h_index_at as *const (), done);
+                self.set(dst, lo, hi);
+                self.jump(done);
+                self.goto(done);
+            }
             Op::Grid { f, dst, a, b, c, d } => self.grid(i, f, dst, a, b, c, d),
             Op::SetIndex { root, i: ix, v } => {
                 let slow = self.b.create_block();
@@ -2052,7 +2342,46 @@ impl Lower<'_> {
                 self.store(vlo, addr, 0);
                 self.store(vhi, addr, 8);
                 self.release_bits(olo, ohi);
-                self.join(i, slow);
+                self.join_via(i, h_quick as *const (), slow);
+            }
+            Op::Mut { dst, spec } if self.is_map_set(spec) => {
+                // `m[k] = v` and `m[k] op= x` on a Map (the builtin __set_index without a path).
+                let done = self.b.create_block();
+                let (lo, hi) = self.value_or_vm(i, h_map_set_at as *const (), done);
+                self.set(dst, lo, hi);
+                self.jump(done);
+                self.goto(done);
+            }
+            Op::ListNew { dst, like } => {
+                let lp = if like == NO_REG {
+                    self.ic(0)
+                } else {
+                    self.slot_addr(like)
+                };
+                let r = self.helper(h_list_new as *const (), self.sigs.w1, &[lp]);
+                self.set(dst, r[0], r[1]);
+            }
+            Op::List { dst, start, n } => {
+                let sa = self.slot_addr(start);
+                let nn = self.ic(n as i64);
+                let r = self.helper(h_list as *const (), self.sigs.w2, &[sa, nn]);
+                self.set(dst, r[0], r[1]);
+            }
+            Op::Data { dst, ctor, start, n } if n > 2 => {
+                let r = self.make_data(ctor, start, n);
+                self.set(dst, r.0, r.1);
+            }
+            Op::JmpCmp { op: bop, a, b, t }
+                if matches!((self.kind(a), self.kind(b)), (K::Int, K::Int) | (K::Bool, K::Bool))
+                    && (self.kind(a) == K::Int || matches!(bop, BinOp::Eq | BinOp::Ne)) =>
+            {
+                // Two Ints, or two Bools compared for equality, known from the kinds: no slow path.
+                let x = self.b.use_var(self.var(a));
+                let y = self.b.use_var(self.var(b));
+                let c = self.b.ins().icmp(int_cc(bop), x, y);
+                let (bt, bn) = (self.blk(t as usize), self.next(i));
+                self.brif(c, bn, bt);
+                return true;
             }
             Op::CallDef { dst, proto, start } => self.call_def(i, dst, proto, start),
             Op::CallB { dst, b, n, a } => {
@@ -2198,7 +2527,7 @@ impl Lower<'_> {
                 let n1 = self.b.ins().iadd_imm_s(n, 1);
                 self.set_int(idx, n1);
                 self.jump(bt);
-                self.slow_branch(i, slow, bt, be);
+                self.slow_branch_via(i, h_quick as *const (), slow, bt, be);
                 return true;
             }
             Op::CharsStep { src, idx, x, top, exit } => {
@@ -2305,7 +2634,8 @@ impl Lower<'_> {
         self.slow_branch(i, slow, bt, be);
     }
 
-    /// `for x in xs` over a List or Range, inline; Sets, Maps and Grids through the VM.
+    /// `for x in xs` over a List or Range, inline; Sets, Maps and Grids through the VM (Sets and Maps
+    /// in h_quick).
     #[allow(clippy::too_many_arguments)]
     fn iter_step(&mut self, i: usize, src: Reg, idx: Reg, a: Reg, b: Reg, top: u32, exit: u32) {
         let slow = self.b.create_block();
@@ -2350,7 +2680,7 @@ impl Lower<'_> {
         }
         self.set_int(idx, n1);
         self.jump(bt);
-        self.slow_branch(i, slow, bt, be);
+        self.slow_branch_via(i, h_quick as *const (), slow, bt, be);
     }
 
     /// Falls through when c holds, else jumps to t; the slow path asks the VM.
@@ -2577,6 +2907,21 @@ impl Lower<'_> {
         self.join(i, slow);
     }
 
+    /// Constructor ctor of registers start..start + n, which it moves out (h_data).
+    fn make_data(&mut self, ctor: u32, start: Reg, n: u32) -> (V, V) {
+        let c = self.ic(ctor as i64);
+        let sa = self.slot_addr(start);
+        let nn = self.ic(n as i64);
+        let r = self.helper(h_data as *const (), self.sigs.w3, &[c, sa, nn]);
+        (r[0], r[1])
+    }
+
+    /// Whether spec is `m[k] = v` without a path (the builtin __set_index).
+    fn is_map_set(&self, spec: u32) -> bool {
+        let s = &self.p.muts[spec as usize];
+        s.path.is_empty() && s.args.len() == 2 && Some(s.b as usize) == crate::builtins::lookup("__set_index")
+    }
+
     /// A field of a packed Rec2 from register r (Value::rec2): an Int that fits an i32 (flag 0), or a
     /// one-character ASCII Text as its code (flag 1); anything else goes to slow.
     fn rec_field(&mut self, r: Reg, slow: Block) -> (V, V) {
@@ -2614,8 +2959,14 @@ impl Lower<'_> {
         if self.after[(dst & !TAKE) as usize] == K::Int {
             return self.int_field_at(i, dst, x, f);
         }
-        let slow = self.b.create_block();
         let done = self.b.create_block();
+        // Every kind of record goes to got with the field's words, which one write puts in dst.
+        let got = self.b.create_block();
+        self.b.append_block_param(got, I64);
+        self.b.append_block_param(got, I64);
+        let to_got = |l: &mut Self, flo: V, fhi: V| {
+            l.b.ins().jump(got, &[BlockArg::Value(flo), BlockArg::Value(fhi)]);
+        };
         let (lo, hi) = self.rd(x);
         let t = self.tag(lo);
         let is_rec2 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC2);
@@ -2625,8 +2976,7 @@ impl Lower<'_> {
         self.goto(rec2);
         let cl = self.b.ins().ushr_imm_s(lo, 32);
         let (flo, fhi) = self.rec2_field(cl, hi, f as usize);
-        self.set(dst, flo, fhi);
-        self.jump(done);
+        to_got(self, flo, fhi);
         self.goto(other);
         // SomeI and Rec1 hold an Int; SomeS a short Text.
         let s7 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_SOMEI);
@@ -2636,23 +2986,31 @@ impl Lower<'_> {
         let other2 = self.b.create_block();
         self.brif(int, int_b, other2);
         self.goto(int_b);
-        self.set_int(dst, hi);
-        self.jump(done);
+        let ti = self.ic(T_INT);
+        to_got(self, ti, hi);
         self.goto(other2);
         let s8 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_SOMES);
-        self.guard(s8, slow);
+        let somes = self.b.create_block();
+        let other3 = self.b.create_block();
+        self.brif(s8, somes, other3);
+        self.goto(somes);
         let mlo = self.b.ins().band_imm_s(lo, !0xFF);
         let slo = self.b.ins().bor_imm_s(mlo, T_STEXT);
-        self.set(dst, slo, hi);
-        self.jump(done);
-        self.goto(slow);
-        self.step(i);
+        to_got(self, slo, hi);
+        // A record or Pair with an object: its field, whatever it holds, cloned; anything else through
+        // the VM, in the same call.
+        self.goto(other3);
+        let (flo, fhi) = self.value_or_vm(i, h_field_at as *const (), done);
+        to_got(self, flo, fhi);
+        self.goto(got);
+        let (flo, fhi) = (self.b.block_params(got)[0], self.b.block_params(got)[1]);
+        self.set(dst, flo, fhi);
         self.jump(done);
         self.goto(done);
     }
 
     /// A field the checker proved an Int: of a Rec2 (whose Int fields have no character flag), a Rec1
-    /// or a SomeI; any other value goes to slow.
+    /// or a SomeI, inline; of a record with an object, or anything else, in the slow path (h_int_field_at).
     fn int_field_at(&mut self, i: usize, dst: Reg, x: Reg, f: i64) {
         let slow = self.b.create_block();
         let (lo, hi) = self.rd(x);
@@ -2671,7 +3029,14 @@ impl Lower<'_> {
         };
         let v = self.b.ins().select(is_rec2, fv, hi);
         self.set_int(dst, v);
-        self.join(i, slow);
+        self.join_via(i, h_int_field_at as *const (), slow);
+    }
+
+    /// Calls helper f with sig on args; its results.
+    fn helper(&mut self, f: *const (), sig: SigRef, args: &[V]) -> Vec<V> {
+        let fv = self.ic(f as i64);
+        let call = self.b.ins().call_indirect(sig, fv, args);
+        self.b.inst_results(call).to_vec()
     }
 
     /// Row and column of a Pos in register b, or of the Ints in b and c; anything else goes to slow.

@@ -1,0 +1,19 @@
+// expect: E-RT-KEY
+// flags: --release
+// A missing key read in a loop over a Map taken from a record field, where the Rust native tier reads
+// Maps itself: the same error and trace as the VM's.
+type Eq = record
+  coef: Map[Text, Int]
+  x: Int
+end Eq
+
+def total(e: Eq, ks: List[Text]) -> Int
+body
+  var t = 0
+  for k in ks do t += e.coef[k] end for
+  t
+end total
+
+test missing_key_in_a_loop
+  total(Eq { coef: map_of([pair("a", 1), pair("b", 2)]), x: 0 }, ["a", "b", "a", "c"]) == 4
+end missing_key_in_a_loop

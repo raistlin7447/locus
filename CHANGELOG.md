@@ -1,6 +1,19 @@
 # Changelog
 
 ## Unreleased
+- Rust native tier: more instructions stay out of `Vm::step` (AoC day 7's `combine` and `position` read
+  Maps out of records and loop over them). A field of any record or Pair (a Map, a List, a Text, an Int
+  of a record with more than two fields), `m[k]` on a Map (with its default) or a List, `m[k] = v` and
+  `m[k] op= x` on a Map, `for` over a Map's keys or entries and a Set, `for Pair(a, b) in xs` over Pairs
+  that do not pack, list literals, the empty List that `map`/`filter` start from, and constructors of
+  more than two fields go through small runtime helpers; comparing two Bools or two Ints is inline.
+  Each helper runs the VM's handler for anything else, so copy-on-write, insertion order, errors and
+  traces are the VM's. Day 7 in release, warm: part 1 1.33 to 1.25 ms, part 2 9.21 to 8.05 ms; in one
+  fresh run (timings.ps1) part 2 10.09 to 9.83 ms, as `combine` is not compiled before part 2 ends. No
+  day slower, in the VM or native. A second helper call on a cold path made day 4's loop 3% slower, so
+  each helper replaces the `Vm::step` call one for one.
+  `pass/native_maps_records_release.loc`, `fail/rt_key_native_release.loc`,
+  `fail/rt_overflow_map_native_release.loc`.
 - Go: a def's parameter that only reads its argument no longer marks it shared, so the caller's next
   change through its var no longer copies the whole collection (AoC day 7 passed a growing map to a
   helper on every step and then wrote to it: each write copied the map). After codegen, a fixed point

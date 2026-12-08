@@ -1,0 +1,17 @@
+// expect: E-RT-OVERFLOW
+// flags: --release
+// `m[k] += x` that overflows, in a loop over a default-valued Map, where the Rust native tier reads and
+// writes Maps itself: the same error and trace as the VM's.
+def grow(xs: List[Text]) -> Map[Text, Int]
+body
+  var m = empty_map(1)
+  for x in xs do
+    for k, v in m do m[k] += v end for
+    m[x] += 4611686018427387904
+  end for
+  m
+end grow
+
+test overflow_in_a_map
+  grow(["a", "b", "c"])["a"] > 0
+end overflow_in_a_map

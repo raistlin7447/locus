@@ -719,11 +719,26 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   inline: arithmetic with its overflow branch, comparisons and branches, List and Grid reads with their
   bounds checks, `Pos` `+`/`-`, field reads of packed records, `Some`, small constructors, unique-List
   writes and appends, loop steps, captured values, builtin calls (through a thin call, not the VM).
-  Anything else, and every failure (overflow, a bound, a wrong kind), takes a slow path that runs the VM's
-  handler for that one instruction (`Vm::step`) on the frame's spill area. So every function compiles,
-  and errors are the VM's: same codes, messages and traces (each native frame adds its line on the way
-  out). A differential run over every conformance and AoC program (`test --json` with every function
-  native against the VM, and `run` of each day) finds no difference.
+  Objects whose layout Rust does not fix (records with objects, Maps, Sets) go through small runtime
+  helpers rather than `Vm::step`: a field of a record or Pair with an object (any value, cloned), a Map's
+  `m[k]` (with its default) and a List's, `m[k] = v` and `m[k] op= x` (the VM's `set_index`, so
+  copy-on-write is the VM's), `for` over a Map's keys or entries and a Set's elements (compacting holes at
+  step 0, as the VM), Pair patterns in `for Pair(a, b) in xs` over records with objects, list literals,
+  empty Lists from `map`/`filter`, and constructors of more than two fields. Each helper is the one call
+  the instruction already made (to `Vm::step`) and runs the VM's handler itself for any other case, so
+  errors stay the VM's. Two rules came from measuring: a second call on a cold path in a loop body costs
+  the hot path (Cranelift's register allocator weighs by loop depth, not by how often a block runs: day 4's
+  loop over packed values got 3% slower), and a slow path of a lowering that hot loops use for packed
+  values keeps its exact shape (a value-returning call there cost day 3's loop of `Pos` reads 2%), so
+  `SetIndex`, `IterStep`, `ListPairStep` and Int field reads only point their slow path at a helper with
+  `Vm::step`'s protocol. A helper that returns the value is faster (26 against 30 ns a read of a Map
+  field in a loop), so other field reads, `Index` and `Mut` use that form. Comparing two Bools or two
+  Ints the analysis knows is a plain compare. Anything else, and every failure (overflow, a bound, a
+  wrong kind), takes a slow path that runs the VM's handler for that one instruction (`Vm::step`) on the
+  frame's spill area. So every function compiles, and errors are the VM's: same codes, messages and
+  traces (each native frame adds its line on the way out). A differential run over every conformance
+  and AoC program (`test --json` with every function native against the VM, and `run` of each day)
+  finds no difference.
 - **Registers: a spill area always current, machine registers where the kind is known.** Every
   register has a 16-byte place in the frame's spill area, written on every write, so a slow path's
   handler reads and writes it in place with no spilling. Where a forward analysis proves a register an
