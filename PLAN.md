@@ -232,6 +232,23 @@
   2 and 3 to each edge against the given coordinates over the eight orientations; Perry solved the
   homogeneous 3x3 transform with numpy. Locus's integer Cramer's rule took 10 lines and no library, so
   no matrix stdlib yet; record it if a second day needs linear algebra.
+  Bill (Python with NumPy, AoC2026 references.csv; reflection, nothing changed): part 1 peels rings
+  inward from every light with fewer than 4 wires, the third independent multi-source BFS (`bfs(border,
+  f)` now says it). Part 2 skips row/column layout: BFS distances to a corner and its nearer neighbouring
+  corner are already affine coordinates, so one homogeneous 3x3 `B @ inv(A)` maps them straight onto the
+  given points (Locus's `layout` with `isqrt` and the halving could go; a solution note, not a language
+  one). On our input that float map gives 42.99999999999997 and 36.999999999999964, and `int()`
+  truncates them to `(42, 36)`, a wrong answer; ours, 43,37, was accepted. Speed, release, fresh
+  processes: Bill 3.53 + 4.00 ms (NumPy's import outside the timed part); Locus Rust 0.91 + 1.24 (3.9x
+  and 3.2x faster), Go 1.31 + 1.79 (2.7x and 2.2x). Ranked:
+  1. `to_int(x)` on a Float is `E-TYPE-OPERAND` whose fix lists only `to_int(Text)` and `to_int(Frac)`;
+     the `int` hint names `floor`/`round`/`trunc` but floor first. Both should lead with `round(x)` (a
+     whole number computed in Float can land just below it, as Bill's did) and offer Frac for an exact
+     result. An LLM porting a float matrix solve gets the right fix in one step instead of reaching for
+     `trunc`, Python's `int()`. Small: `check.go` / `check.rs`'s overload fix and `hints.go` / `hints.rs`.
+  2. A matrix solve stays out: two friends took NumPy for a 3x3 on day 6 and day 7 needed elimination,
+     but Locus's Cramer took 10 lines and Frac now makes elimination exact. Revisit on a third day of
+     linear algebra, and then make it exact over Frac, never Float.
 
 - Day 7 (location instructions `B is +17,-161 from A`, `D is between E and B`; part 2 solves the
   instructions as linear equations, since names repeat and some unknowns only close in loops). Three
