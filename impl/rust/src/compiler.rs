@@ -123,6 +123,11 @@ pub struct Compiler<'m> {
     pub tdecls: HashMap<String, (Rc<TypeDecl>, Option<usize>)>,
     pub ctor_decls: HashMap<String, Vec<Param>>,
     pub sigs: SigCache,
+    /// A def's `T: Num` parameters, rigid, in order. Such a def compiles once per numeric
+    /// instantiation (codegen.rs).
+    pub num_params: HashMap<String, Vec<Ty>>,
+    /// What a call or use (by expression id) of such a def gives its `T: Num` parameters.
+    pub inst: HashMap<u32, Vec<Ty>>,
     // Resolved references, recorded for the query tools when want_refs is set.
     pub want_refs: bool,
     pub refs: Vec<Ref>,
@@ -178,6 +183,8 @@ impl<'m> Compiler<'m> {
             tdecls: HashMap::new(),
             ctor_decls: HashMap::new(),
             sigs: SigCache::default(),
+            num_params: HashMap::new(),
+            inst: HashMap::new(),
             want_refs,
             refs: vec![],
         }

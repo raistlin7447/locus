@@ -159,12 +159,24 @@ func (p *parser) dotted() string {
 	return strings.Join(parts, ".")
 }
 
-func (p *parser) typeParams() []string {
+// typeParams parses `[A, B]`; with bounds (a def), each name may take constraints: `[T: Num]`, and
+// `T: A + B` parses so the checker can say which one is not a constraint.
+func (p *parser) typeParams(bounds *[]TBound) []string {
 	var ps []string
 	if p.isPunct("[") {
 		p.next()
 		for !p.isPunct("]") {
-			ps = append(ps, p.ident().Text)
+			name := p.ident().Text
+			ps = append(ps, name)
+			if bounds != nil && p.accept(TPunct, ":") {
+				for {
+					b := p.ident()
+					*bounds = append(*bounds, TBound{Param: name, Name: b.Text, Pos: b.Pos})
+					if !p.accept(TPunct, "+") {
+						break
+					}
+				}
+			}
 			if !p.accept(TPunct, ",") {
 				break
 			}
@@ -225,7 +237,7 @@ func (p *parser) def() *Def {
 	start := p.expectKw("def").Pos
 	name := p.ident()
 	d := &Def{Pos: start, NamePos: name.Pos, Name: name.Text}
-	d.TParams = p.typeParams()
+	d.TParams = p.typeParams(&d.TBounds)
 	d.Params = p.params()
 	for _, prm := range d.Params {
 		if prm.Type == nil {
@@ -305,7 +317,7 @@ func (p *parser) typeDecl() *TypeDecl {
 	start := p.expectKw("type").Pos
 	name := p.ident()
 	td := &TypeDecl{Pos: start, NamePos: name.Pos, Name: name.Text}
-	td.TParams = p.typeParams()
+	td.TParams = p.typeParams(nil)
 	p.expectPunct("=")
 	switch {
 	case p.accept(TKeyword, "record"):

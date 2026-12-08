@@ -1,0 +1,16 @@
+// expect: E-TYPE-CONSTRAINT
+// fix: declare `U: Num` to use U as a number: `def both[U: Num](...)`
+// A generic caller passes its own type parameter on only if it declares the constraint too.
+def total[T: Num](xs: List[T]) -> T
+body
+  xs.sum()
+end total
+
+def both[U](a: U, b: U) -> U
+body
+  total([a, b])
+end both
+
+test both_ints
+  both(1, 2) == 3
+end both_ints

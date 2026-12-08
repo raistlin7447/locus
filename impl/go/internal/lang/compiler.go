@@ -81,6 +81,12 @@ type compiler struct {
 	constDecl map[string]*ConstDecl // the declaration each constant name refers to
 	tdecls    map[string]*TypeDecl  // types by name, Option, Result and Pair included
 	ctorDecls map[string][]Param    // each constructor's declared fields
+	// Generic defs with `T: Num` parameters compile once per numeric instantiation: the def's own
+	// proto is the one where every such parameter is Int, others are added as calls need them.
+	numParams map[string][]*Ty // a def's `T: Num` parameters, rigid, in order
+	inst      map[Expr][]*Ty   // what a call or use of such a def gives them
+	insts     map[string]int   // "name[Float]" -> proto
+	instQueue []instJob
 	// Resolved references, recorded by check.go for the query tools when wantRefs is set (index.go).
 	wantRefs bool
 	refs     []Ref
@@ -95,6 +101,7 @@ func Compile(mod *Module) (*Program, []*Diag) {
 // compile checks and compiles a module; with wantRefs it also records the resolved references.
 func compile(mod *Module, wantRefs bool) *compiler {
 	c := &compiler{mod: mod, defs: map[string]*Def{}, nullary: map[int]Value{}, wantRefs: wantRefs,
+		numParams: map[string][]*Ty{}, inst: map[Expr][]*Ty{}, insts: map[string]int{},
 		prog: &Program{
 			File: mod.File, Defs: map[string]int{}, Ctors: map[string]*CtorInfo{}, Types: map[string]*CtorInfo{},
 			Unions: map[string][]string{}, GlobalIdx: map[string]int{},
@@ -122,6 +129,11 @@ func compile(mod *Module, wantRefs bool) *compiler {
 		c.prog.Tests = append(c.prog.Tests, TestInfo{Name: t.Name, Proto: len(c.prog.Protos), Pos: t.Pos})
 		c.prog.Protos = append(c.prog.Protos, p)
 		c.compileTest(t, p)
+	}
+	for len(c.instQueue) > 0 {
+		j := c.instQueue[0]
+		c.instQueue = c.instQueue[1:]
+		c.compileDefAt(j.def, c.prog.Protos[j.proto], j.types)
 	}
 	for _, p := range c.prog.Protos {
 		threadJumps(p)
@@ -455,7 +467,8 @@ func (fs *funcState) patch(at int) {
 
 func (fs *funcState) constIdx(v Value) int {
 	for i, k := range fs.proto.Consts {
-		if k.K() == v.K() && k.N == v.N && (v.K() != KText || k.S() == v.S()) && (v.K() != KData || k.p == v.p) {
+		if k.K() == v.K() && k.N == v.N && (v.K() != KText || k.S() == v.S()) &&
+			(v.K() != KData && v.K() != KFrac || k.p == v.p) {
 			return i
 		}
 	}
@@ -528,8 +541,66 @@ func (fs *funcState) lookupCapture(name string) (int, bool) {
 
 // ---- definitions ----
 
+type instJob struct {
+	def   *Def
+	proto int
+	types []*Ty
+}
+
 func (c *compiler) compileDef(d *Def) {
-	p := c.prog.Protos[c.prog.Defs[d.Name]]
+	var types []*Ty
+	for range c.numParams[d.Name] {
+		types = append(types, tyInt)
+	}
+	c.compileDefAt(d, c.prog.Protos[c.prog.Defs[d.Name]], types)
+}
+
+// defProto is the proto a call or use e of def name runs: for a def with `T: Num` parameters, the
+// instantiation for the types e gives them (Int when they stay unknown), compiled on first use.
+func (c *compiler) defProto(name string, e Expr) int {
+	di := c.prog.Defs[name]
+	nums := c.inst[e]
+	if nums == nil {
+		return di
+	}
+	var types []*Ty
+	var names []string
+	allInt := true
+	for _, t := range nums {
+		t = t.prune()
+		if t.rigid || t.name != "Float" && t.name != "Frac" {
+			t = tyInt
+		}
+		allInt = allInt && t == tyInt
+		types = append(types, t)
+		names = append(names, t.name)
+	}
+	if allInt {
+		return di
+	}
+	key := name + "[" + strings.Join(names, ", ") + "]"
+	if idx, ok := c.insts[key]; ok {
+		return idx
+	}
+	d := c.defs[name]
+	idx := len(c.prog.Protos)
+	c.prog.Protos = append(c.prog.Protos, &Proto{Name: d.Name, Def: d, NParams: len(d.Params)})
+	c.insts[key] = idx
+	c.instQueue = append(c.instQueue, instJob{d, idx, types})
+	return idx
+}
+
+// compileDefAt compiles d into p with its `T: Num` parameters bound to types.
+func (c *compiler) compileDefAt(d *Def, p *Proto, types []*Ty) {
+	for i, t := range c.numParams[d.Name] {
+		t.ref = types[i]
+		defer func() { t.ref = nil }()
+	}
+	if p != c.prog.Protos[c.prog.Defs[d.Name]] {
+		// Another instantiation of a body already compiled: its diagnostics were reported then.
+		n := len(c.diags)
+		defer func() { c.diags = c.diags[:n] }()
+	}
 	effects := map[string]bool{}
 	for _, e := range d.Effects {
 		effects[e] = true
@@ -913,7 +984,13 @@ func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 func (fs *funcState) expr(e Expr) {
 	switch e := e.(type) {
 	case *IntLit:
-		fs.emit(e.Pos, OpConst, fs.constIdx(Int(e.V)))
+		v := Int(e.V)
+		if t := fs.tyAt(e); t != nil && t.name == "Float" {
+			v = Float(float64(e.V)) // an Int literal of type `T: Num`, in T's Float instantiation
+		} else if t != nil && t.name == "Frac" {
+			v = newFrac(e.V, 1)
+		}
+		fs.emit(e.Pos, OpConst, fs.constIdx(v))
 	case *FloatLit:
 		fs.emit(e.Pos, OpConst, fs.constIdx(Float(e.V)))
 	case *TextLit:
@@ -1091,9 +1168,9 @@ func (fs *funcState) ident(e *Ident, asCallee bool) {
 		fs.emit(e.Pos, OpGlobal, gi)
 		return
 	}
-	if di, ok := fs.c.prog.Defs[e.Name]; ok {
+	if _, ok := fs.c.prog.Defs[e.Name]; ok {
 		fs.checkEffects(e.Pos, e.Name, fs.c.defs[e.Name].Effects)
-		fs.emit(e.Pos, OpFunc, di)
+		fs.emit(e.Pos, OpFunc, fs.c.defProto(e.Name, e))
 		return
 	}
 	if ci := fs.c.prog.Ctors[e.Name]; ci != nil {
@@ -1266,7 +1343,8 @@ func (fs *funcState) call(e *Call) {
 			return
 		}
 	}
-	if di, ok := fs.c.prog.Defs[name]; ok {
+	if _, ok := fs.c.prog.Defs[name]; ok {
+		di := fs.c.defProto(name, e)
 		d := fs.c.defs[name]
 		if len(e.Args) != len(d.Params) {
 			fs.c.errAt(e.Pos, fs.owner, "E-ARITY", "", "`%s` takes %d arguments, got %d", name, len(d.Params),

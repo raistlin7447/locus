@@ -1,5 +1,6 @@
 // expect: E-TYPE-OPERAND
-// A type parameter could be any type, so a generic def cannot do arithmetic on it.
+// fix: declare `T: Num` to use T as a number: `def rem[T: Num](...)`
+// A type parameter could be any type, so a generic def does arithmetic on it only when it declares `T: Num`.
 def rem[T](a: T, b: T) -> T
 body
   a % b

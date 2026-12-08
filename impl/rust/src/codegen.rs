@@ -59,6 +59,10 @@ struct Gen<'a, 'm> {
     fs: Vec<FuncState>,
     field_ids: HashMap<String, u32>,
     def_protos: HashMap<String, u32>,
+    /// A def with `T: Num` parameters compiles once per numeric instantiation: its own proto is the one
+    /// where every such parameter is Int; others ("name[Float]") are added as uses need them.
+    insts: HashMap<String, u32>,
+    inst_queue: std::collections::VecDeque<(&'m Def, u32, Vec<crate::types::Ty>)>,
 }
 
 /// Generates the program; diagnostics go to c.diags.
@@ -70,6 +74,8 @@ pub fn generate(c: &mut Compiler) -> Program {
         fs: vec![],
         field_ids: HashMap::new(),
         def_protos: HashMap::new(),
+        insts: HashMap::new(),
+        inst_queue: Default::default(),
     };
     let mut prog = Program {
         file: m.file.clone(),
@@ -107,7 +113,9 @@ pub fn generate(c: &mut Compiler) -> Program {
         g.protos.push(Proto::default());
     }
     for (i, &di) in def_order.iter().enumerate() {
-        let p = g.compile_def(&m.defs[di]);
+        let d = &m.defs[di];
+        let ints = vec![crate::types::INT; g.c.num_params.get(&d.name).map_or(0, |v| v.len())];
+        let p = g.compile_def(d, &ints, true);
         g.protos[i] = p;
     }
     for k in &m.consts {
@@ -127,6 +135,10 @@ pub fn generate(c: &mut Compiler) -> Program {
         });
         let p = g.compile_test(t);
         g.protos[idx] = p;
+    }
+    while let Some((d, idx, types)) = g.inst_queue.pop_front() {
+        let p = g.compile_def(d, &types, false);
+        g.protos[idx as usize] = p;
     }
     prog.protos = std::mem::take(&mut g.protos);
     prog.ctors = g.c.ctors.clone();
@@ -425,7 +437,25 @@ impl<'a, 'm> Gen<'a, 'm> {
 
     // ---- definitions ----
 
-    fn compile_def(&mut self, d: &'m Def) -> Proto {
+    /// Compiles d with its `T: Num` parameters bound to types. Another instantiation than the def's own
+    /// (base false) reports no diagnostics: the base compiled the same body.
+    fn compile_def(&mut self, d: &'m Def, types: &[crate::types::Ty], base: bool) -> Proto {
+        let params = self.c.num_params.get(&d.name).cloned().unwrap_or_default();
+        for (&t, &to) in params.iter().zip(types) {
+            self.c.ty.bind_param(t, Some(to));
+        }
+        let ndiags = self.c.diags.len();
+        let p = self.compile_def_body(d);
+        if !base {
+            self.c.diags.truncate(ndiags);
+        }
+        for &t in &params {
+            self.c.ty.bind_param(t, None);
+        }
+        p
+    }
+
+    fn compile_def_body(&mut self, d: &'m Def) -> Proto {
         let effects: HashSet<String> = d.effects.iter().cloned().collect();
         self.new_func(d.name.clone(), Some(effects), &d.name);
         for tp in &d.tparams {
@@ -828,7 +858,7 @@ impl<'a, 'm> Gen<'a, 'm> {
             }
             PatKind::Lit(x) => {
                 let j = match &x.kind {
-                    ExprKind::Int(v) if *v == *v as i32 as i64 => self.emit(
+                    ExprKind::Int(v) if *v == *v as i32 as i64 && !self.lit_retyped(x) => self.emit(
                         pat.pos,
                         Op::JmpCmpIK {
                             op: BinOp::Eq,
@@ -1014,6 +1044,16 @@ impl<'a, 'm> Gen<'a, 'm> {
 
     fn expr_to_raw(&mut self, e: &Expr, dst: Reg) {
         match &e.kind {
+            ExprKind::Int(v) if self.lit_retyped(e) => {
+                // An Int literal of type `T: Num`, in T's Float or Frac instantiation.
+                let x = if self.is_frac(e) {
+                    crate::frac::mk(*v, 1)
+                } else {
+                    Value::Float(*v as f64)
+                };
+                let k = self.const_idx(x);
+                self.emit(e.pos, Op::Const { dst, k });
+            }
             ExprKind::Int(v) => {
                 if *v == *v as i32 as i64 {
                     self.emit(e.pos, Op::IntK { dst, v: *v as i32 });
@@ -1230,7 +1270,7 @@ impl<'a, 'm> Gen<'a, 'm> {
         if let Some(d) = self.c.def(name) {
             let effs = d.effects.clone();
             self.check_effects(e.pos, name, &effs);
-            let di = self.def_proto(name);
+            let di = self.def_proto(name, e.id);
             self.emit(e.pos, Op::Func { dst, proto: di });
             return;
         }
@@ -1295,8 +1335,44 @@ impl<'a, 'm> Gen<'a, 'm> {
         (p.consts.len() - 1) as u32
     }
 
-    fn def_proto(&self, name: &str) -> u32 {
-        self.def_protos[name]
+    /// The proto a call or use (expression id) of def name runs: for a def with `T: Num` parameters,
+    /// the instantiation for the types the use gives them (Int when they stay unknown), compiled after
+    /// the rest.
+    fn def_proto(&mut self, name: &str, id: u32) -> u32 {
+        let di = self.def_protos[name];
+        let Some(nums) = self.c.inst.get(&id).cloned() else {
+            return di;
+        };
+        let ty = &self.c.ty;
+        let types: Vec<crate::types::Ty> = nums
+            .iter()
+            .map(|&t| {
+                if ty.is(t, "Float") || ty.is(t, "Frac") {
+                    ty.prune(t)
+                } else {
+                    crate::types::INT
+                }
+            })
+            .collect();
+        if types.iter().all(|&t| t == crate::types::INT) {
+            return di;
+        }
+        let names: Vec<&str> = types.iter().map(|&t| ty.name(t)).collect();
+        let key = format!("{name}[{}]", names.join(", "));
+        if let Some(&p) = self.insts.get(&key) {
+            return p;
+        }
+        let idx = self.protos.len() as u32;
+        self.protos.push(Proto::default());
+        self.insts.insert(key, idx);
+        let d = self.c.def(name).expect("a def");
+        self.inst_queue.push_back((d, idx, types));
+        idx
+    }
+
+    /// Whether e, an Int literal, has type Float or Frac: a `T: Num` in that instantiation.
+    fn lit_retyped(&self, e: &Expr) -> bool {
+        matches!(self.ty_name(e).as_deref(), Some("Float" | "Frac"))
     }
 
     fn undefined(&mut self, pos: Pos, name: &str) {
@@ -1485,7 +1561,7 @@ impl<'a, 'm> Gen<'a, 'm> {
             }
             let effs = d.effects.clone();
             self.check_effects(e.pos, name, &effs);
-            let proto = self.def_proto(name);
+            let proto = self.def_proto(name, e.id);
             let start = self.args_consecutive(args);
             self.emit(e.pos, Op::CallDef { dst, proto, start });
             return;

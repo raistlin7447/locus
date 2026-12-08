@@ -320,6 +320,8 @@ pub struct Def {
     pub end_pos: Pos,
     pub name: String,
     pub tparams: Vec<String>,
+    /// Constraints on tparams, in source order: `[T: Num]`.
+    pub tbounds: Vec<TBound>,
     pub params: Vec<Param>,
     pub ret: TypeExpr,
     pub effects: Vec<String>,
@@ -331,6 +333,15 @@ pub struct Def {
     pub test_pos: Vec<Pos>,
     pub body: Block,
     pub private: bool,
+}
+
+/// One constraint on a def's type parameter, `T: Num`.
+#[derive(Clone, Debug)]
+pub struct TBound {
+    pub param: String,
+    pub name: String,
+    /// The constraint's name.
+    pub pos: Pos,
 }
 
 #[derive(Clone, Debug)]

@@ -58,10 +58,15 @@
   tier, still take 2 to 3 s after an edit (6 s from clean). `build.ps1 -Impl rust` from clean also
   runs clippy over the dependencies (about 2 minutes once).
 
+- Constraints on type parameters (2026-12-07): `def total[T: Num](xs: List[T]) -> T` does arithmetic on T
+  (Int, Float or Frac); `Num` is the only constraint, since `==`, `<` and hashing work on every type. An
+  Int literal takes type T in such a def (`var s = 0` sums Floats), and each numeric instantiation
+  compiles to its own proto. `E-TYPE-CONSTRAINT`, and fixes that rewrite the def's brackets. No puzzle
+  needed it; it is for the generic sum an LLM writes first. See DESIGN.md "Static type checker".
+
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
 - Typing, possible later steps (none is needed by a puzzle yet):
-  - Constraints on type parameters (`T: Num`), so a generic def can do arithmetic. Today it is an error.
   - Let-polymorphism for lambdas bound with `let` (each lambda has one type now).
   - Refinement types (LANG-11), e.g. `Int where >= 0`, checked statically where possible.
   - Dropping the runtime parameter and field kind checks in `--release`: the checker proves them, but

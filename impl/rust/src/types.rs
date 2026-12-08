@@ -16,6 +16,10 @@ struct Node {
     link: Option<Ty>,
     /// A type parameter of the def being checked.
     rigid: bool,
+    /// A rigid type parameter declared `T: Num`.
+    num: bool,
+    /// A variable for an Int literal in a def with a `T: Num` parameter: Int or such a T.
+    lit: bool,
 }
 
 pub const INT: Ty = 0;
@@ -66,6 +70,8 @@ impl Types {
             args: self.no_args.clone(),
             link: None,
             rigid: false,
+            num: false,
+            lit: false,
         });
         (self.nodes.len() - 1) as Ty
     }
@@ -93,6 +99,8 @@ impl Types {
             args,
             link: None,
             rigid: false,
+            num: false,
+            lit: false,
         });
         (self.nodes.len() - 1) as Ty
     }
@@ -103,8 +111,51 @@ impl Types {
             args: self.no_args.clone(),
             link: None,
             rigid: true,
+            num: false,
+            lit: false,
         });
         (self.nodes.len() - 1) as Ty
+    }
+
+    /// A rigid type parameter declared `T: Num`.
+    pub fn rigid_num(&mut self, name: &str) -> Ty {
+        let t = self.rigid(name);
+        self.nodes[t as usize].num = true;
+        t
+    }
+
+    /// A variable for an Int literal in a def with a `T: Num` parameter.
+    pub fn lit_var(&mut self) -> Ty {
+        let t = self.var();
+        self.nodes[t as usize].lit = true;
+        t
+    }
+
+    /// Binds (or, with None, unbinds) a `T: Num` parameter while codegen compiles one numeric
+    /// instantiation of its def; prune then follows it like a variable.
+    pub fn bind_param(&mut self, t: Ty, to: Option<Ty>) {
+        self.nodes[t as usize].link = to;
+    }
+
+    /// Whether the pruned t is a type parameter declared `T: Num`.
+    pub fn is_num_param(&self, t: Ty) -> bool {
+        self.nodes[self.prune(t) as usize].num
+    }
+
+    /// Whether t is Int, Float, Frac or a type parameter declared `T: Num`.
+    pub fn is_num(&self, t: Ty) -> bool {
+        let n = &self.nodes[self.prune(t) as usize];
+        n.num || !n.rigid && matches!(&*n.name, "Int" | "Float" | "Frac")
+    }
+
+    /// If t is still an unbound Int literal variable, makes it Int and reports true.
+    pub fn default_lit(&mut self, t: Ty) -> bool {
+        let p = self.prune(t);
+        if self.nodes[p as usize].name.is_empty() {
+            self.nodes[p as usize].link = Some(INT);
+            return true;
+        }
+        false
     }
 
     pub fn func(&mut self, params: &[Ty], ret: Ty) -> Ty {
@@ -113,13 +164,13 @@ impl Types {
         self.con("Fn", &a)
     }
 
-    /// Follows bound variables to what they stand for.
+    /// Follows bound variables to what they stand for. While codegen compiles one numeric
+    /// instantiation of a generic def, that def's `T: Num` parameters are bound too (bind_param).
     pub fn prune(&self, mut t: Ty) -> Ty {
         loop {
-            let n = &self.nodes[t as usize];
-            match n.link {
-                Some(l) if n.name.is_empty() => t = l,
-                _ => return t,
+            match self.nodes[t as usize].link {
+                Some(l) => t = l,
+                None => return t,
             }
         }
     }
@@ -159,7 +210,7 @@ impl Types {
         let t = self.prune(t);
         let n = &self.nodes[t as usize];
         if n.name.is_empty() {
-            return "_".into();
+            return if n.lit { "Int" } else { "_" }.into();
         }
         if &*n.name == "Fn" && !n.args.is_empty() {
             let k = n.args.len();
@@ -191,6 +242,14 @@ impl Types {
         if self.nodes[a as usize].name.is_empty() {
             if self.occurs(a, b) {
                 return false;
+            }
+            if self.nodes[a as usize].lit {
+                let nb = &self.nodes[b as usize];
+                if nb.name.is_empty() {
+                    self.nodes[b as usize].lit = true;
+                } else if !nb.num && (nb.rigid || &*nb.name != "Int") {
+                    return false;
+                }
             }
             self.nodes[a as usize].link = Some(b);
             return true;

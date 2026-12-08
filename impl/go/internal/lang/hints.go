@@ -109,10 +109,15 @@ func tokenHint(prev, t Token) string {
 	if prev.Kind == TIdent && prev.Text == "lambda" {
 		return foreignNames["lambda"]
 	}
+	if t.Kind == TIdent && t.Text == "where" {
+		return "there is no `where`: constrain a type parameter in the brackets, `def f[T: Num](...)`"
+	}
 	if t.Kind != TPunct {
 		return ""
 	}
 	switch t.Text {
+	case "<":
+		return "type parameters and arguments use brackets: `def f[T](xs: List[T])`; `[T: Num]` for arithmetic on T"
 	case "=>":
 		return "a lambda is `fn(x) => ...`; for one parameter `_` also works: `xs.map(_ * 2)`"
 	case "|":

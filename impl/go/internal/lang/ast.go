@@ -305,6 +305,7 @@ type Def struct {
 	EndPos   Pos // the name after `end`
 	Name     string
 	TParams  []string
+	TBounds  []TBound // constraints on TParams, in source order: `[T: Num]`
 	Params   []Param
 	Ret      *TypeExpr
 	Effects  []string
@@ -316,6 +317,13 @@ type Def struct {
 	TestPos  []Pos
 	Body     *Block
 	Private  bool
+}
+
+// TBound is one constraint on a def's type parameter, `T: Num`.
+type TBound struct {
+	Param string
+	Name  string
+	Pos   Pos // the constraint's name
 }
 
 type CtorDecl struct {

@@ -140,10 +140,14 @@ pub fn token_hint(prev: Option<&Token>, t: &Token) -> &'static str {
     {
         return foreign_hint("lambda");
     }
+    if t.kind == TokKind::Ident && t.text == "where" {
+        return "there is no `where`: constrain a type parameter in the brackets, `def f[T: Num](...)`";
+    }
     if t.kind != TokKind::Punct {
         return "";
     }
     match t.text.as_str() {
+        "<" => "type parameters and arguments use brackets: `def f[T](xs: List[T])`; `[T: Num]` for arithmetic on T",
         "=>" => "a lambda is `fn(x) => ...`; for one parameter `_` also works: `xs.map(_ * 2)`",
         "|" => "write `or` for logical or; a lambda is `fn(x) => ...`",
         "{" | "}" => {

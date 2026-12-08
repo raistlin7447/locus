@@ -1,0 +1,14 @@
+// expect: E-TYPE-CONSTRAINT
+// A `T: Num` parameter takes Int, Float or Frac, not Text.
+def total[T: Num](xs: List[T]) -> T
+body
+  var s = 0
+  for x in xs do
+    s += x
+  end for
+  s
+end total
+
+test total_text
+  total(["a", "b"]) == "ab"
+end total_text

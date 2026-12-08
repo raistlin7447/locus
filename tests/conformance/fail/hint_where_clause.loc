@@ -1,0 +1,7 @@
+// expect: E-PARSE-EXPECTED
+// fix: there is no `where`: constrain a type parameter in the brackets
+def total[T](xs: List[T]) -> T
+  where T: Num
+body
+  xs.sum()
+end total

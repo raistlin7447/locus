@@ -875,8 +875,34 @@ holds the types and unification, `sigs.go` the builtin signatures. Codegen then 
 - **No implicit conversions and no mixed comparisons.** `1 + 1.0`, `1 == 1.0` and `Some(1) != Some(1.0)`
   are errors. Values of different types are never equal at run time, so comparing them in a puzzle is
   a bug, not a test.
-- **A type parameter is opaque in its own def** (rigid): no arithmetic or fields on `T`. Locus has no
-  constraints like `T: Num`; a generic def that needs arithmetic takes Int.
+- **A type parameter is rigid in its own def**: no fields, and arithmetic only with `T: Num` (below).
+  `==`, `<`, `str` and Map keys work on any type, structurally, so they need no constraint.
+- **One constraint, `Num`, written `def total[T: Num](xs: List[T]) -> T`** (2026-12-07). An LLM that
+  writes a generic sum or mean reaches for Rust's `T: Num`-style bound or Swift's `T: Numeric`, and the
+  bracket keeps it next to the name as Locus already writes `[T]`. `Num` means Int, Float or Frac, the
+  set `sum` takes; Pos is left out because `*` and `/` on two Pos are errors. There is no `Ord`, `Eq` or
+  `Hash`: every type already compares and hashes, so such a bound would only be noise. Any other
+  name is `E-TYPE-CONSTRAINT`: one from another language that means a number (`Numeric`, `Add`,
+  `Integral`...) gets the fix "write `Num`" and then counts as `Num`, so the body reports nothing more;
+  the rest (`Ord`, `Comparable`...) get "remove it". `where T: Num` and `def f<T>` are parse errors whose
+  fix shows the bracket form. Arithmetic on an unconstrained `T` stays `E-TYPE-OPERAND`, now with the
+  def's brackets rewritten as the fix (`def rem[T: Num](...)`); a call whose argument for a `T: Num`
+  is Text, Pos or an unconstrained type parameter of the caller is `E-TYPE-CONSTRAINT`.
+- **An Int literal in a `T: Num` def takes type T where it meets one.** `var s = 0` then `s += x` is
+  what every LLM writes first, and Haskell, Swift and TypeScript accept it (Rust's `T::zero()` would be
+  a new API to learn). In such a def each Int literal gets a literal variable that unifies only with
+  Int or a `T: Num`, and becomes Int if nothing else decides it (before a waiting overload gives up), so
+  `xs[0]` and `0..n` are unchanged. An Int *variable* does not mix with T (`x * n` is
+  `E-TYPE-MISMATCH`, fix "an Int literal can be a `T: Num`, but an Int value cannot"), and neither does a
+  Float literal: there are still no implicit conversions. Outside such defs literals are Int as before.
+- **A `T: Num` def compiles once per numeric instantiation.** The def's own proto is the one where
+  every `T: Num` is Int; a call or use whose type arguments are Float or Frac gets a proto of its own
+  (`total[Float]`), compiled after the rest, with the def's rigid T bound to that type while codegen
+  runs, so `typeOf` reads concrete types throughout the body. Literals become `0.0` or `frac(0)`,
+  `sum` of an empty `List[Float]` is `0.0`, and typed Int and Float instructions apply, which erased
+  generics with a runtime literal conversion could not give. At most 3^k protos for k `Num`
+  parameters; other type parameters stay erased. Stack traces name the def. Unknown type arguments
+  (`total([])`) take the Int proto, which is sound since such a list holds no values.
 - **Builtins are overloaded, so signatures are alternatives** (`length(Text)`, `length(Seq[T])`...).
   `Seq[T]` expands to List, Set, Map-by-key and Range (T = Int). A call picks the alternatives its
   argument types fit and, among those, the most specific (`repeat(Text, Int)` over `repeat(T, Int)`).

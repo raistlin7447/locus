@@ -43,7 +43,8 @@ end part1_example
 - Header clauses must appear in this order: `effects`, `requires`, `ensures`, `why`, `test`, then `body`.
 - Every block closes with a labeled terminator: `end <def name>`, `end <TypeName>`, `end if`,
   `end match`, `end for`, `end while`, `end do`, `end <test name>`.
-- Parameters and return types are required on `def`. Generic defs: `def first_or[T](xs: List[T], d: T) -> T`.
+- Parameters and return types are required on `def`. Generic defs: `def first_or[T](xs: List[T], d: T) -> T`;
+  `def total[T: Num](xs: List[T]) -> T` may do arithmetic on T (see Types).
 - Names: values, functions, fields, tests are `snake_case`; types and constructors are `PascalCase`.
 - `private def` marks a definition as internal (reserved for multi-file use).
 - A `test` block passes when its final expression is `true`. If it ends in `a == b`, a failure
@@ -65,7 +66,9 @@ key and value types from later use). The rules:
 - A `var` keeps one type. List elements, `if` branches and `match` arms whose value is used share one.
 - Both sides of `+ - * / %` (Int, Float or Frac; `+ -` also two Pos), `++` (Text or List), `==` and `<`
   have the same type, except that `* / %` scale a Pos by an Int and an Int mixes with a Frac (a Frac).
-- A generic def's type parameters are opaque inside it: no arithmetic or fields on `T`.
+- A type parameter `T` has `==`, `<`, `str` and Map keys, never fields, and arithmetic only when declared
+  `T: Num` (then T is Int, Float or Frac; `Num` is the only constraint). In such a def an Int literal
+  takes type T where it meets one, so `var s = 0` then `s += x` sums a `List[T]`; an Int variable stays Int.
 - A lambda has one type: `let f = fn(x) => x` cannot be used on both Int and Text.
 - `x?` needs an Option (or Result) and the enclosing def to return one. A test ends in a Bool.
 The VM also checks parameter, result and field kinds at run time (`--release` keeps only the Int,

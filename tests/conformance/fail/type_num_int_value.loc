@@ -1,0 +1,11 @@
+// expect: E-TYPE-MISMATCH
+// fix: an Int literal can be a `T: Num`, but an Int value cannot
+// `x * 2` would be fine; an Int variable stays an Int, and there are no implicit conversions.
+def scale[T: Num](x: T, n: Int) -> T
+body
+  x * n
+end scale
+
+test scale_float
+  scale(1.5, 2) == 3.0
+end scale_float

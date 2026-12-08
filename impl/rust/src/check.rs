@@ -22,6 +22,12 @@ enum Task {
         pos: Pos,
         what: String,
     },
+    /// A use of def `name`, whose type parameter `tp` is declared `Num`.
+    NumArg {
+        pos: Pos,
+        name: String,
+        tp: String,
+    },
     /// Unary `-`: Int, Float or Pos.
     Neg {
         pos: Pos,
@@ -125,7 +131,56 @@ struct Checker<'a, 'm> {
     from: Sym,
     fns: Vec<TFn>,
     tenv: HashMap<String, Ty>,
+    /// The def being checked, if any.
+    def: Option<&'m Def>,
+    /// Int literals' variables, when the def has a `T: Num` parameter.
+    lits: Vec<Ty>,
     pending: Vec<Pending>,
+}
+
+/// Whether d declares its type parameter tp `tp: Num`. Another language's name for it (`T: Numeric`)
+/// counts too, after its own diagnostic, so the def's arithmetic reports nothing more.
+pub fn num_bound(d: &Def, tp: &str) -> bool {
+    d.tbounds
+        .iter()
+        .any(|b| b.param == tp && (b.name == "Num" || NUMERIC_NAMES.contains(&b.name.as_str())))
+}
+
+/// Constraints from other languages that mean `Num`.
+const NUMERIC_NAMES: &[&str] = &[
+    "Numeric",
+    "Number",
+    "Integer",
+    "Integral",
+    "Real",
+    "Fractional",
+    "Float",
+    "Int",
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "Neg",
+    "Sum",
+    "Arithmetic",
+    "Signed",
+    "Zero",
+    "AdditiveArithmetic",
+    "BinaryInteger",
+    "FloatingPoint",
+    "SignedNumeric",
+];
+
+/// The fix for a constraint that does not exist.
+fn bound_fix(name: &str) -> String {
+    if NUMERIC_NAMES.contains(&name) {
+        return "write `Num` for arithmetic: `T: Num`".into();
+    }
+    format!(
+        "remove `: {name}`: every type already has `==`, `<`, `str` and works as a Map key; {}",
+        "`Num` is only for arithmetic"
+    )
 }
 
 impl<'m> Compiler<'m> {
@@ -193,24 +248,51 @@ impl<'m> Compiler<'m> {
         (params, self.ty_of(Some(&d.ret), env, owner))
     }
 
-    fn inst_def(&mut self, d: &Def) -> (Vec<Ty>, Ty) {
+    /// Instantiates d's signature at a use. It also returns the types its `T: Num` parameters take
+    /// there, in order, which codegen uses to pick the def's instantiation.
+    fn inst_def(&mut self, d: &Def) -> (Vec<Ty>, Ty, Vec<Ty>) {
         let mut env = HashMap::new();
+        let mut nums = vec![];
         for tp in &d.tparams {
             let v = self.ty.var();
             env.insert(tp.clone(), v);
+            if num_bound(d, tp) {
+                nums.push(v);
+            }
         }
-        self.def_sig(d, &env, None)
+        let (params, ret) = self.def_sig(d, &env, None);
+        (params, ret, nums)
     }
 
     fn check_def(&mut self, d: &'m Def) {
         let mut tenv = HashMap::new();
+        let mut nums = vec![];
         for tp in &d.tparams {
-            let r = self.ty.rigid(tp);
+            let r = if num_bound(d, tp) {
+                let r = self.ty.rigid_num(tp);
+                nums.push(r);
+                r
+            } else {
+                self.ty.rigid(tp)
+            };
             tenv.insert(tp.clone(), r);
+        }
+        if !nums.is_empty() {
+            self.num_params.insert(d.name.clone(), nums);
+        }
+        for b in &d.tbounds {
+            if b.name != "Num" {
+                let msg = format!(
+                    "`{}` is not a constraint; the one constraint is `Num` (Int, Float or Frac)",
+                    b.name
+                );
+                self.err_at(b.pos, &d.name, "E-TYPE-CONSTRAINT", &bound_fix(&b.name), msg);
+            }
         }
         let (params, ret) = self.def_sig(d, &tenv, Some(&d.name));
         let mut k = Checker::new(self, &d.name, ret, Sym::new(SymKind::Def, &d.name));
         k.tenv = tenv;
+        k.def = Some(d);
         for (i, p) in d.params.iter().enumerate() {
             k.type_refs(p.ty.as_ref());
             k.declare(&p.name, params[i]);
@@ -247,6 +329,8 @@ impl<'a, 'm> Checker<'a, 'm> {
                 try_free: false,
             }],
             tenv: HashMap::new(),
+            def: None,
+            lits: vec![],
             pending: vec![],
         }
     }
@@ -287,7 +371,17 @@ impl<'a, 'm> Checker<'a, 'm> {
             ("Frac", "Float") | ("Float", "Frac") => "a Frac mixes with an Int, not a Float: use to_float(f)",
             ("Int", "Frac") => "frac(n) makes an Int a Frac",
             ("Frac", "Int") => "to_int(f) for a whole Frac, or floor/ceil/round/trunc",
-            _ => "",
+            _ => {
+                let ty = &self.c.ty;
+                let num_with = |a: Ty, b: Ty, name: &str| ty.is_num_param(a) && ty.is(b, name);
+                if num_with(got, want, "Int") || num_with(want, got, "Int") {
+                    "an Int literal can be a `T: Num`, but an Int value cannot; there is no conversion to T"
+                } else if num_with(got, want, "Float") || num_with(want, got, "Float") {
+                    "a `T: Num` may be Int, so it does not mix with a Float; take the value as a T parameter"
+                } else {
+                    ""
+                }
+            }
         };
         let msg = format!("{what}: expected {}, got {}", self.show(want), self.show(got));
         self.err(pos, "E-TYPE-MISMATCH", fix, msg);
@@ -305,8 +399,9 @@ impl<'a, 'm> Checker<'a, 'm> {
         self.pending.push(Pending::WhenKnown(t, task));
     }
 
-    /// Settles the pending checks. When none can make progress, the oldest is told it is final (it gives
-    /// up, or takes a default), which may unblock the others.
+    /// Settles the pending checks. When none can make progress, Int literals still unknown become Int;
+    /// if there are none, the oldest check is told it is final (it gives up, or takes a default), which
+    /// may unblock the others.
     fn solve(&mut self) {
         while !self.pending.is_empty() {
             let mut progress = false;
@@ -320,10 +415,67 @@ impl<'a, 'm> Checker<'a, 'm> {
                     i += 1;
                 }
             }
+            if !progress && self.default_lits() {
+                continue;
+            }
             if !progress {
                 let p = self.pending.remove(0);
                 self.try_pending(p, true);
             }
+        }
+        self.default_lits();
+    }
+
+    /// Makes the Int literals whose type is still unknown Int, and reports whether there were any.
+    fn default_lits(&mut self) -> bool {
+        let mut any = false;
+        for v in std::mem::take(&mut self.lits) {
+            any |= self.c.ty.default_lit(v);
+        }
+        any
+    }
+
+    /// The fix for arithmetic on t when t is a type parameter of the def being checked without `Num`:
+    /// the def's brackets with the constraint added.
+    fn num_fix(&self, t: Ty) -> String {
+        let Some(d) = self.def else { return String::new() };
+        if !self.c.ty.is_rigid(t) {
+            return String::new();
+        }
+        let tn = self.c.ty.name(t);
+        let ps: Vec<String> = d
+            .tparams
+            .iter()
+            .map(|tp| {
+                if tp == tn || num_bound(d, tp) {
+                    format!("{tp}: Num")
+                } else {
+                    tp.clone()
+                }
+            })
+            .collect();
+        format!(
+            "declare `{tn}: Num` to use {tn} as a number: `def {}[{}](...)`",
+            d.name,
+            ps.join(", ")
+        )
+    }
+
+    /// Records the types a use (expression id) of d gives its `T: Num` parameters, and checks that
+    /// each is numeric.
+    fn num_args(&mut self, pos: Pos, id: u32, d: &Def, nums: Vec<Ty>) {
+        if nums.is_empty() {
+            return;
+        }
+        self.c.inst.insert(id, nums.clone());
+        let tps = d.tparams.iter().filter(|tp| num_bound(d, tp));
+        for (t, tp) in nums.into_iter().zip(tps) {
+            let task = Task::NumArg {
+                pos,
+                name: d.name.clone(),
+                tp: tp.clone(),
+            };
+            self.when_known(t, task);
         }
     }
 
@@ -389,36 +541,44 @@ impl<'a, 'm> Checker<'a, 'm> {
             Task::Numeric { pos, what } => {
                 if !self.is_num(t) {
                     let fix = if self.c.ty.name(t) == "Text" && what == "`+`" {
-                        "join text with ++"
+                        "join text with ++".to_string()
                     } else {
-                        ""
+                        self.num_fix(t)
                     };
                     let msg = format!("{what} needs Int, Float or Frac, got {}", self.show(t));
-                    self.err(pos, "E-TYPE-OPERAND", fix, msg);
+                    self.err(pos, "E-TYPE-OPERAND", &fix, msg);
+                }
+            }
+            Task::NumArg { pos, name, tp } => {
+                if !self.is_num(t) {
+                    let fix = self.num_fix(t);
+                    let msg = format!("`{name}` needs {tp}: Num (Int, Float or Frac), got {}", self.show(t));
+                    self.err(pos, "E-TYPE-CONSTRAINT", &fix, msg);
                 }
             }
             Task::Neg { pos } => {
                 if !self.is_num(t) && !self.is_pos(t) {
+                    let fix = self.num_fix(t);
                     let msg = format!("unary `-` needs Int, Float, Frac or Pos, got {}", self.show(t));
-                    self.err(pos, "E-TYPE-OPERAND", "", msg);
+                    self.err(pos, "E-TYPE-OPERAND", &fix, msg);
                 }
             }
             Task::Arith { pos, op, scale } => {
                 let name = self.c.ty.name(t);
                 if !self.is_num(t) && !(!scale && self.is_pos(t)) {
                     let fix = if name == "Text" && op == "+" {
-                        "join text with ++"
+                        "join text with ++".to_string()
                     } else if !scale && name != "Text" && !self.c.ty.is_rigid(t) && self.c.records.contains_key(name) {
-                        "`+` and `-` work on Int, Float and the built-in `Pos { r: Int, c: Int }`"
+                        "`+` and `-` work on Int, Float and the built-in `Pos { r: Int, c: Int }`".to_string()
                     } else {
-                        ""
+                        self.num_fix(t)
                     };
                     let msg = if scale {
                         format!("`{op}` needs Int, Float or Frac, got {}", self.show(t))
                     } else {
                         format!("`{op}` needs Int, Float, Frac or Pos, got {}", self.show(t))
                     };
-                    self.err(pos, "E-TYPE-OPERAND", fix, msg);
+                    self.err(pos, "E-TYPE-OPERAND", &fix, msg);
                 }
             }
             Task::Elem { pos, e, what } => {
@@ -586,7 +746,7 @@ impl<'a, 'm> Checker<'a, 'm> {
     }
 
     fn is_num(&self, t: Ty) -> bool {
-        !self.c.ty.is_rigid(t) && matches!(self.c.ty.name(t), "Int" | "Float" | "Frac")
+        self.c.ty.is_num(t)
     }
 
     /// Requires t to be Int, Float or Frac, for the operator or builtin named by what.
@@ -707,11 +867,19 @@ impl<'a, 'm> Checker<'a, 'm> {
 
     fn infer(&mut self, e: &Expr, want: bool) -> Ty {
         match &e.kind {
-            ExprKind::Int(_) => INT,
+            ExprKind::Int(_) => {
+                if self.def.is_some_and(|d| self.c.num_params.contains_key(&d.name)) {
+                    let v = self.c.ty.lit_var();
+                    self.lits.push(v);
+                    v
+                } else {
+                    INT
+                }
+            }
             ExprKind::Float(_) => FLOAT,
             ExprKind::Text(_) => TEXT,
             ExprKind::Bool(_) => BOOL,
-            ExprKind::Ident(name) => self.ident(e.pos, name),
+            ExprKind::Ident(name) => self.ident(e.pos, e.id, name),
             ExprKind::List(elems) => {
                 let el = self.c.ty.var();
                 for x in elems {
@@ -1040,7 +1208,7 @@ impl<'a, 'm> Checker<'a, 'm> {
         true
     }
 
-    fn ident(&mut self, pos: Pos, name: &str) -> Ty {
+    fn ident(&mut self, pos: Pos, id: u32, name: &str) -> Ty {
         if let Some(t) = self.lookup(name) {
             return t;
         }
@@ -1050,7 +1218,8 @@ impl<'a, 'm> Checker<'a, 'm> {
         }
         if let Some(d) = self.c.def(name) {
             self.rf(Sym::new(SymKind::Def, name), pos, uses::VALUE);
-            let (params, ret) = self.c.inst_def(d);
+            let (params, ret, nums) = self.c.inst_def(d);
+            self.num_args(pos, id, d, nums);
             return self.c.ty.func(&params, ret);
         }
         if let Some(ci) = self.c.ctor(name) {
@@ -1085,7 +1254,7 @@ impl<'a, 'm> Checker<'a, 'm> {
         }
         if let Some(d) = self.c.def(name) {
             self.rf(Sym::new(SymKind::Def, name), func.pos, uses::CALL);
-            let (params, ret) = self.c.inst_def(d);
+            let (params, ret, nums) = self.c.inst_def(d);
             let ats = self.args(args);
             if ats.len() == params.len() {
                 for (i, a) in ats.iter().enumerate() {
@@ -1093,6 +1262,7 @@ impl<'a, 'm> Checker<'a, 'm> {
                     self.expect(args[i].pos, *a, params[i], &what);
                 }
             }
+            self.num_args(e.pos, e.id, d, nums);
             return ret;
         }
         if let Some(ci) = self.c.ctor(name) {

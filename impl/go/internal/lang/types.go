@@ -15,6 +15,8 @@ type Ty struct {
 	args  []*Ty  // constructor arguments; for Fn, the parameters then the result
 	ref   *Ty    // what a bound variable stands for
 	rigid bool   // a type parameter of the def being checked
+	num   bool   // a rigid type parameter declared `T: Num`
+	lit   bool   // a variable for an Int literal in a def with a `T: Num` parameter: Int or such a T
 }
 
 var (
@@ -36,9 +38,10 @@ func fnTy(params []*Ty, ret *Ty) *Ty {
 
 func newVar() *Ty { return &Ty{} }
 
-// prune follows bound variables to what they stand for.
+// prune follows bound variables to what they stand for. While codegen compiles one numeric
+// instantiation of a generic def, that def's `T: Num` parameters are bound too (compiler.go).
 func (t *Ty) prune() *Ty {
-	for t.name == "" && t.ref != nil {
+	for t.ref != nil {
 		t = t.ref
 	}
 	return t
@@ -49,6 +52,8 @@ func (t *Ty) isVar() bool { return t.name == "" }
 func (t *Ty) String() string {
 	t = t.prune()
 	switch {
+	case t.isVar() && t.lit:
+		return "Int"
 	case t.isVar():
 		return "_"
 	case t.name == "Fn" && len(t.args) > 0:
@@ -90,6 +95,13 @@ func unify(a, b *Ty) bool {
 	case a.isVar():
 		if occurs(a, b) {
 			return false
+		}
+		if a.lit {
+			if b.isVar() {
+				b.lit = true
+			} else if !b.num && (b.rigid || b.name != "Int") {
+				return false
+			}
 		}
 		a.ref = b
 		return true

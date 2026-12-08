@@ -1,0 +1,11 @@
+// expect: E-TYPE-CONSTRAINT
+// fix: write `Num` for arithmetic
+// Other languages' names for a numeric constraint point at `Num`.
+def double[T: Numeric](x: T) -> T
+body
+  x + x
+end double
+
+test double_int
+  double(2) == 4
+end double_int

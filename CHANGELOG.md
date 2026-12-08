@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Constraints on type parameters: `def total[T: Num](xs: List[T]) -> T` may use `+ - * / %`, unary
+  `-`, `sum` and `abs` on T, which is then Int, Float or Frac. `Num` is the only constraint (`==`, `<`
+  and hashing already work on every type). In such a def an Int literal takes type T where it meets one,
+  so `var s = 0` then `s += x` works for Floats and Fracs too. Each numeric instantiation compiles to
+  its own proto, so literals become `0.0` / `frac(0)` there and typed instructions apply. New
+  `E-TYPE-CONSTRAINT` for another constraint name (`T: Ord`: remove it; `T: Numeric`: write `Num`) or a
+  call that passes a non-numeric type; arithmetic on an unconstrained T keeps `E-TYPE-OPERAND`, now
+  with the def's brackets as the fix. `def f<T>` and `where T: Num` get hints. Go's constant pool no
+  longer merges two different Frac constants. `pass/num_constraint.loc`, `pass/num_constraint_release.loc`,
+  `fail/type_constraint_*.loc`, `fail/type_num_int_value.loc`, `fail/hint_angle_generics.loc`,
+  `fail/hint_where_clause.loc`.
 - Faster lexing, in both implementations: punctuators match by a switch instead of trying all 37 in
   turn, spans without a newline advance in one step, and the token list is sized from the source.
   Tokens, comments, positions and diagnostics are unchanged (checked against the old lexers on every

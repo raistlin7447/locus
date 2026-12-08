@@ -18,6 +18,8 @@ type checker struct {
 	from    Sym // the definition being checked, for the references it records
 	fn      *tfn
 	tenv    map[string]*Ty // the def's type parameters, rigid
+	def     *Def           // the def being checked, if any
+	lits    []*Ty          // Int literals' variables, when the def has a `T: Num` parameter
 	pending []func(final bool) bool
 }
 
@@ -105,23 +107,55 @@ func (c *compiler) defSig(d *Def, env map[string]*Ty, owner *string) ([]*Ty, *Ty
 	return params, c.tyOf(d.Ret, env, owner)
 }
 
-func (c *compiler) instDef(d *Def) ([]*Ty, *Ty) {
+// instDef instantiates d's signature at a use. It also returns the types its `T: Num`
+// parameters take there, in order, which codegen uses to pick the def's instantiation.
+func (c *compiler) instDef(d *Def) ([]*Ty, *Ty, []*Ty) {
 	env := map[string]*Ty{}
+	var nums []*Ty
 	for _, tp := range d.TParams {
 		env[tp] = newVar()
+		if numBound(d, tp) {
+			nums = append(nums, env[tp])
+		}
 	}
-	return c.defSig(d, env, nil)
+	params, ret := c.defSig(d, env, nil)
+	return params, ret, nums
+}
+
+// numBound reports whether d declares its type parameter tp `tp: Num`. Another language's name for it
+// (`T: Numeric`) counts too, after its own diagnostic, so the def's arithmetic reports nothing more.
+func numBound(d *Def, tp string) bool {
+	for _, b := range d.TBounds {
+		if b.Param == tp && (b.Name == "Num" || numericNames[b.Name]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *compiler) checkDef(d *Def) {
 	tenv := map[string]*Ty{}
+	var nums []*Ty
 	for _, tp := range d.TParams {
-		tenv[tp] = &Ty{name: tp, rigid: true}
+		tenv[tp] = &Ty{name: tp, rigid: true, num: numBound(d, tp)}
+		if tenv[tp].num {
+			nums = append(nums, tenv[tp])
+		}
+	}
+	if nums != nil {
+		c.numParams[d.Name] = nums
 	}
 	owner := d.Name
+	for _, b := range d.TBounds {
+		if b.Name != "Num" {
+			c.errAt(b.Pos, owner, "E-TYPE-CONSTRAINT", boundFix(b.Name),
+				"`%s` is not a constraint; the one constraint is `Num` (Int, Float or Frac)", b.Name)
+		}
+	}
 	params, ret := c.defSig(d, tenv, &owner)
 	k := c.newChecker(d.Name, ret)
 	k.tenv = tenv
+	k.def = d
 	k.from = Sym{SymDef, d.Name}
 	for i, p := range d.Params {
 		k.typeRefs(p.Type)
@@ -166,6 +200,10 @@ func (k *checker) expect(pos Pos, got, want *Ty, what string) bool {
 		fix = "frac(n) makes an Int a Frac"
 	case g.name == "Frac" && w.name == "Int":
 		fix = "to_int(f) for a whole Frac, or floor/ceil/round/trunc"
+	case g.num && w.name == "Int" && !w.rigid || w.num && g.name == "Int" && !g.rigid:
+		fix = "an Int literal can be a `T: Num`, but an Int value cannot; there is no conversion to T"
+	case g.num && w.name == "Float" && !w.rigid || w.num && g.name == "Float" && !g.rigid:
+		fix = "a `T: Num` may be Int, so it does not mix with a Float; take the value as a T parameter"
 	}
 	k.err(pos, "E-TYPE-MISMATCH", fix, "%s: expected %s, got %s", what, want, got)
 	return false
@@ -187,9 +225,11 @@ func (k *checker) whenKnown(t *Ty, f func(t *Ty)) {
 	})
 }
 
-// solve settles the pending checks. When none can make progress, the oldest is told it is final (it
-// gives up, or takes a default), which may unblock the others.
+// solve settles the pending checks. When none can make progress, Int literals still unknown become
+// Int; if there are none, the oldest check is told it is final (it gives up, or takes a default),
+// which may unblock the others.
 func (k *checker) solve() {
+	defer k.defaultLits()
 	for len(k.pending) > 0 {
 		progress := false
 		for i := 0; i < len(k.pending); i++ {
@@ -200,12 +240,28 @@ func (k *checker) solve() {
 				progress = true
 			}
 		}
+		if !progress && k.defaultLits() {
+			continue
+		}
 		if !progress {
 			p := k.pending[0]
 			k.pending = k.pending[1:]
 			p(true)
 		}
 	}
+}
+
+// defaultLits makes the Int literals whose type is still unknown Int, and reports whether there were any.
+func (k *checker) defaultLits() bool {
+	found := false
+	for _, v := range k.lits {
+		if p := v.prune(); p.isVar() {
+			p.ref = tyInt
+			found = true
+		}
+	}
+	k.lits = nil
+	return found
 }
 
 func (k *checker) push() { k.fn.scopes = append(k.fn.scopes, map[string]*Ty{}) }
@@ -225,19 +281,54 @@ func (k *checker) lookup(name string) *Ty {
 	return nil
 }
 
-func isNum(t *Ty) bool { return !t.rigid && (t.name == "Int" || t.name == "Float" || t.name == "Frac") }
+// isNum reports whether t is Int, Float, Frac or a type parameter declared `T: Num`.
+func isNum(t *Ty) bool {
+	return t.num || !t.rigid && (t.name == "Int" || t.name == "Float" || t.name == "Frac")
+}
 
 // numeric requires t to be Int, Float or Frac, for the operator or builtin named by what.
 func (k *checker) numeric(pos Pos, t *Ty, what string) {
 	k.whenKnown(t, func(t *Ty) {
 		if !isNum(t) {
-			fix := ""
+			fix := k.numFix(t)
 			if t.name == "Text" && what == "`+`" {
 				fix = "join text with ++"
 			}
 			k.err(pos, "E-TYPE-OPERAND", fix, "%s needs Int, Float or Frac, got %s", what, t)
 		}
 	})
+}
+
+// numFix is the fix for arithmetic on t when t is a type parameter of the def being checked without
+// `Num`: the def's brackets with the constraint added.
+func (k *checker) numFix(t *Ty) string {
+	if !t.rigid || k.def == nil {
+		return ""
+	}
+	var ps []string
+	for _, tp := range k.def.TParams {
+		if tp == t.name || numBound(k.def, tp) {
+			tp += ": Num"
+		}
+		ps = append(ps, tp)
+	}
+	return fmt.Sprintf("declare `%s: Num` to use %s as a number: `def %s[%s](...)`", t.name, t.name, k.def.Name,
+		strings.Join(ps, ", "))
+}
+
+// numericNames are constraints from other languages that mean `Num`.
+var numericNames = map[string]bool{"Numeric": true, "Number": true, "Integer": true, "Integral": true, "Real": true,
+	"Fractional": true, "Float": true, "Int": true, "Add": true, "Sub": true, "Mul": true, "Div": true, "Rem": true,
+	"Neg": true, "Sum": true, "Arithmetic": true, "Signed": true, "Zero": true, "AdditiveArithmetic": true,
+	"BinaryInteger": true, "FloatingPoint": true, "SignedNumeric": true}
+
+// boundFix is the fix for a constraint that does not exist.
+func boundFix(name string) string {
+	if numericNames[name] {
+		return "write `Num` for arithmetic: `T: Num`"
+	}
+	return "remove `: " + name + "`: every type already has `==`, `<`, `str` and works as a Map key; " +
+		"`Num` is only for arithmetic"
 }
 
 // elemOf is the element type of a sequence (List, Set, Map keys, Range), for the builtin named by what.
@@ -347,6 +438,11 @@ func (k *checker) exprW(e Expr, want bool) *Ty {
 func (k *checker) infer(e Expr, want bool) *Ty {
 	switch e := e.(type) {
 	case *IntLit:
+		if k.def != nil && k.c.numParams[k.def.Name] != nil {
+			v := &Ty{lit: true}
+			k.lits = append(k.lits, v)
+			return v
+		}
 		return tyInt
 	case *FloatLit:
 		return tyFloat
@@ -429,7 +525,7 @@ func (k *checker) infer(e Expr, want bool) *Ty {
 		}
 		k.whenKnown(xt, func(t *Ty) {
 			if !isNum(t) && !isPos(t) {
-				k.err(e.Pos, "E-TYPE-OPERAND", "", "unary `-` needs Int, Float, Frac or Pos, got %s", t)
+				k.err(e.Pos, "E-TYPE-OPERAND", k.numFix(t), "unary `-` needs Int, Float, Frac or Pos, got %s", t)
 			}
 		})
 		return xt
@@ -617,7 +713,7 @@ func (k *checker) arithop(pos Pos, op string, l, r *Ty) *Ty {
 				if isNum(t) || !scale && isPos(t) {
 					return
 				}
-				fix := ""
+				fix := k.numFix(t)
 				if t.name == "Text" && op == "+" {
 					fix = "join text with ++"
 				}
@@ -670,7 +766,8 @@ func (k *checker) ident(e *Ident) *Ty {
 	}
 	if _, ok := k.c.prog.Defs[name]; ok {
 		k.ref(Sym{SymDef, name}, e.Pos, UseValue)
-		params, ret := k.c.instDef(k.c.defs[name])
+		params, ret, nums := k.c.instDef(k.c.defs[name])
+		k.numArgs(e.Pos, e, k.c.defs[name], nums)
 		return fnTy(params, ret)
 	}
 	if ci := k.c.prog.Ctors[name]; ci != nil {
@@ -711,8 +808,9 @@ func (k *checker) call(e *Call) *Ty {
 	if _, ok := k.c.prog.Defs[name]; ok {
 		k.ref(Sym{SymDef, name}, id.Pos, UseCall)
 		d := k.c.defs[name]
-		params, ret := k.c.instDef(d)
+		params, ret, nums := k.c.instDef(d)
 		args := k.args(e.Args)
+		defer k.numArgs(e.Pos, e, d, nums)
 		if len(args) == len(params) {
 			for i, a := range args {
 				k.expect(e.Args[i].P(), a, params[i], fmt.Sprintf("argument `%s` of `%s`", d.Params[i].Name, name))
@@ -746,6 +844,28 @@ func (k *checker) call(e *Call) *Ty {
 		return r
 	}
 	return newVar()
+}
+
+// numArgs records the types a use of d gives its `T: Num` parameters, and checks that each is numeric.
+func (k *checker) numArgs(pos Pos, e Expr, d *Def, nums []*Ty) {
+	if nums == nil {
+		return
+	}
+	k.c.inst[e] = nums
+	i := 0
+	for _, tp := range d.TParams {
+		if !numBound(d, tp) {
+			continue
+		}
+		tp := tp
+		k.whenKnown(nums[i], func(t *Ty) {
+			if !isNum(t) {
+				k.err(pos, "E-TYPE-CONSTRAINT", k.numFix(t), "`%s` needs %s: Num (Int, Float or Frac), got %s",
+					d.Name, tp, t)
+			}
+		})
+		i++
+	}
 }
 
 // apply calls a function value of type ft.

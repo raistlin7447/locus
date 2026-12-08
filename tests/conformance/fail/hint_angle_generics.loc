@@ -1,0 +1,6 @@
+// expect: E-PARSE-EXPECTED
+// fix: type parameters and arguments use brackets
+def first<T>(xs: List[T]) -> T
+body
+  xs[0]
+end first

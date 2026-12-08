@@ -206,12 +206,30 @@ impl Parser {
         Ok(parts.join("."))
     }
 
-    fn type_params(&mut self) -> PResult<Vec<String>> {
+    /// Parses `[A, B]`; with bounds (a def), each name may take constraints: `[T: Num]`, and
+    /// `T: A + B` parses so the checker can say which one is not a constraint.
+    fn type_params(&mut self, mut bounds: Option<&mut Vec<TBound>>) -> PResult<Vec<String>> {
         let mut ps = vec![];
         if self.is_punct("[") {
             self.next();
             while !self.is_punct("]") {
-                ps.push(self.ident()?.text);
+                let name = self.ident()?.text;
+                if let Some(bs) = bounds.as_deref_mut()
+                    && self.accept(TokKind::Punct, ":")
+                {
+                    loop {
+                        let b = self.ident()?;
+                        bs.push(TBound {
+                            param: name.clone(),
+                            name: b.text,
+                            pos: b.pos,
+                        });
+                        if !self.accept(TokKind::Punct, "+") {
+                            break;
+                        }
+                    }
+                }
+                ps.push(name);
                 if !self.accept(TokKind::Punct, ",") {
                     break;
                 }
@@ -294,7 +312,8 @@ impl Parser {
     fn def(&mut self) -> PResult<Def> {
         let start = self.expect_kw("def")?.pos;
         let name = self.ident()?;
-        let tparams = self.type_params()?;
+        let mut tbounds = vec![];
+        let tparams = self.type_params(Some(&mut tbounds))?;
         let params = self.params()?;
         for prm in &params {
             if prm.ty.is_none() {
@@ -327,6 +346,7 @@ impl Parser {
             end_pos: Pos::default(),
             name: name.text.clone(),
             tparams,
+            tbounds,
             params,
             ret,
             effects: vec![],
@@ -423,7 +443,7 @@ impl Parser {
             name_pos: name.pos,
             end_pos: Pos::default(),
             name: name.text.clone(),
-            tparams: self.type_params()?,
+            tparams: self.type_params(None)?,
             is_union: false,
             fields: vec![],
             ctors: vec![],
