@@ -333,6 +333,10 @@
      `rotations(input).scan(50, fn(d, r) => (d + r) % 100).count(_ == 0)`; Locus lambdas cannot assign
      captures, so the Rust trick (stateful `filter`) is closed and the loop takes 7 lines. Common in AoC
      (prefix sums, positions over time). A builtin in both, small.
+     Done in 5e22075: `scan(xs, init, f)` returns init, then each state (n + 1 elements), as Haskell's
+     `scanl`, Kotlin's `scan` and Python's `accumulate(..., initial=)` do; Rust's `scan` is the outlier.
+     So `scan(...).last() == fold(...)`. Hints for `accumulate`, `scanl`, `scan_left`, `running_fold`,
+     `cumsum`. Part 1 is now one line.
   3. `locus new`'s template says "Advent of Code 2026" in the `why` (main.go, main.rs); in AoC2025 it
      is wrong. Take the year from the folder or drop it. Trivial.
   4. Whole run: Go 9.7 ms, Rust VM 7.2, Claude's Rust 6.3 (process start-up dominates); the user's
