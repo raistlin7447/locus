@@ -1,0 +1,12 @@
+// expect: E-ARITY
+// fix: hides the builtin `count`
+// A def named like a builtin hides it: `count(xs, f)` here calls the one-argument def.
+def count(xs: List[Int]) -> Int
+body
+  length(xs)
+end count
+
+def evens(xs: List[Int]) -> Int
+body
+  count(xs, fn(x) => x % 2 == 0)
+end evens

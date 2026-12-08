@@ -396,6 +396,27 @@
      is wrong. Take the year from the folder or drop it. Trivial.
   4. Whole run: Go 9.7 ms, Rust VM 7.2, Claude's Rust 6.3 (process start-up dominates); the user's
      Python 28 ms a part. Nothing day-specific.
+- Day 8 (a seed grows by steps: step k appends the k letters from the k-th, reversed; part 2 reads 16
+  letters 10^14 in, so each index walks back through the copies to the seed). One mistake, two compile
+  errors: I named the builder `extend` and called the builtin as `s.extend(...)` inside it. Method form
+  resolved to my def and gave `argument `seed` of `extend`: expected Text, got List[Text]`, which reads as
+  if the builtin `extend` wanted Text; nothing said a def hid it. Fixed (see below).
+- Day 8 against Claude's Python and Rust. Answers at 23 s + 14 s (Locus), 23 + 8 (Python), 33 + 8 (Rust);
+  5 commands with 1 failed against 4/0 and 4/0; 911 characters against 621 and 1044. All three walked
+  each index back the same way. Locus is bigger than Python because part 1 still builds the string (two
+  algorithms where Python and Rust use the walk for both) and because it finds the step with `isqrt` and
+  two correction loops where Python inverts the triangular number in one line, `(1 + isqrt(1 + 8q)) // 2`:
+  solution choices, not language. Speed: each part is microseconds (Go 0.10 / 0.017 ms, Rust 0.065 /
+  0.013), so the whole run is process start-up: Go 8.4 ms, Rust VM 6.6, Claude's Rust 5.8, Python 77.
+  Ranked:
+  1. Hint when a call to a def that hides a builtin does not fit (E-TYPE-MISMATCH, E-ARITY): "this calls
+     your def `extend`, which hides the builtin `extend`: rename your def to reach the builtin", and one
+     line in REFERENCE.md saying a def hides a builtin, also in method form. Would have spared the failed
+     command. Done in both implementations, with two `fail/` cases.
+  2. Not done, for the user to pick: refuse a def named like a builtin outright (`E-NAME-BUILTIN`). It
+     would stop the mistake before any call, but it also refuses harmless defs (a `count` that never meets
+     the builtin) and every earlier day would need checking; the hint covers the case seen.
+  3. Speed: nothing day-specific.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

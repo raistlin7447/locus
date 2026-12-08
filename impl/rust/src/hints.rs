@@ -191,6 +191,15 @@ pub fn field_hint(name: &str) -> String {
     foreign_hint(name).to_string()
 }
 
+/// The fix for a call to the program's def `name` that does not fit, when a builtin has that name too:
+/// the def hides the builtin everywhere, also in method form (`xs.extend(ys)`).
+pub fn hidden_builtin_fix(name: &str) -> String {
+    if crate::builtins::public(name).is_none() {
+        return String::new();
+    }
+    format!("this calls your def `{name}`, which hides the builtin `{name}`: rename your def to reach the builtin")
+}
+
 /// The fix for a parse error at t, when t is another language's syntax.
 pub fn token_hint(prev: Option<&Token>, t: &Token) -> &'static str {
     if let Some(p) = prev

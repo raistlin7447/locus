@@ -1555,7 +1555,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                 self.err(
                     e.pos,
                     "E-ARITY",
-                    "",
+                    &crate::hints::hidden_builtin_fix(name),
                     format!("`{name}` takes {} arguments, got {}", d.params.len(), args.len()),
                 );
             }

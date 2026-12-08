@@ -1,0 +1,11 @@
+// expect: E-TYPE-MISMATCH
+// fix: hides the builtin `extend`
+// A def named like a builtin hides it, also in method form: `s.extend(...)` here calls the def.
+def extend(seed: Text, n: Int) -> List[Text]
+body
+  var s = chars(seed)
+  while length(s) < n do
+    s.extend(s.reverse())
+  end while
+  s
+end extend

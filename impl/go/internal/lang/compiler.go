@@ -1347,8 +1347,8 @@ func (fs *funcState) call(e *Call) {
 		di := fs.c.defProto(name, e)
 		d := fs.c.defs[name]
 		if len(e.Args) != len(d.Params) {
-			fs.c.errAt(e.Pos, fs.owner, "E-ARITY", "", "`%s` takes %d arguments, got %d", name, len(d.Params),
-				len(e.Args))
+			fs.c.errAt(e.Pos, fs.owner, "E-ARITY", hiddenBuiltinFix(name), "`%s` takes %d arguments, got %d", name,
+				len(d.Params), len(e.Args))
 		}
 		fs.checkEffects(e.Pos, name, d.Effects)
 		for i, a := range e.Args {

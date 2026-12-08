@@ -360,6 +360,11 @@ impl<'a, 'm> Checker<'a, 'm> {
 
     /// Unifies got with want, reporting E-TYPE-MISMATCH (what names the place) when they differ.
     fn expect(&mut self, pos: Pos, got: Ty, want: Ty, what: &str) -> bool {
+        self.expect_fix(pos, got, want, what, "")
+    }
+
+    /// expect with a fix that, when not empty, replaces the one the types suggest.
+    fn expect_fix(&mut self, pos: Pos, got: Ty, want: Ty, what: &str, hint: &str) -> bool {
         if self.c.ty.unify(got, want) {
             return true;
         }
@@ -383,6 +388,7 @@ impl<'a, 'm> Checker<'a, 'm> {
                 }
             }
         };
+        let fix = if hint.is_empty() { fix } else { hint };
         let msg = format!("{what}: expected {}, got {}", self.show(want), self.show(got));
         self.err(pos, "E-TYPE-MISMATCH", fix, msg);
         false
@@ -1257,9 +1263,10 @@ impl<'a, 'm> Checker<'a, 'm> {
             let (params, ret, nums) = self.c.inst_def(d);
             let ats = self.args(args);
             if ats.len() == params.len() {
+                let hidden = crate::hints::hidden_builtin_fix(name);
                 for (i, a) in ats.iter().enumerate() {
                     let what = format!("argument `{}` of `{name}`", d.params[i].name);
-                    self.expect(args[i].pos, *a, params[i], &what);
+                    self.expect_fix(args[i].pos, *a, params[i], &what, &hidden);
                 }
             }
             self.num_args(e.pos, e.id, d, nums);

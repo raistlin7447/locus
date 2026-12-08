@@ -46,6 +46,7 @@ end part1_example
 - Parameters and return types are required on `def`. Generic defs: `def first_or[T](xs: List[T], d: T) -> T`;
   `def total[T: Num](xs: List[T]) -> T` may do arithmetic on T (see Types).
 - Names: values, functions, fields, tests are `snake_case`; types and constructors are `PascalCase`.
+  A def named like a builtin hides it, also in method form: with `def extend(...)`, `xs.extend(ys)` calls yours.
 - `private def` marks a definition as internal (reserved for multi-file use).
 - A `test` block passes when its final expression is `true`. If it ends in `a == b`, a failure
   prints both sides.

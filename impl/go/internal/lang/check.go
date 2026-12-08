@@ -186,6 +186,11 @@ func (k *checker) err(pos Pos, code, fix, format string, args ...any) {
 
 // expect unifies got with want, reporting E-TYPE-MISMATCH (what names the place) when they differ.
 func (k *checker) expect(pos Pos, got, want *Ty, what string) bool {
+	return k.expectFix(pos, got, want, what, "")
+}
+
+// expectFix is expect with a fix that, when not empty, replaces the one the types suggest.
+func (k *checker) expectFix(pos Pos, got, want *Ty, what, hint string) bool {
 	if unify(got, want) {
 		return true
 	}
@@ -204,6 +209,9 @@ func (k *checker) expect(pos Pos, got, want *Ty, what string) bool {
 		fix = "an Int literal can be a `T: Num`, but an Int value cannot; there is no conversion to T"
 	case g.num && w.name == "Float" && !w.rigid || w.num && g.name == "Float" && !g.rigid:
 		fix = "a `T: Num` may be Int, so it does not mix with a Float; take the value as a T parameter"
+	}
+	if hint != "" {
+		fix = hint
 	}
 	k.err(pos, "E-TYPE-MISMATCH", fix, "%s: expected %s, got %s", what, want, got)
 	return false
@@ -812,8 +820,10 @@ func (k *checker) call(e *Call) *Ty {
 		args := k.args(e.Args)
 		defer k.numArgs(e.Pos, e, d, nums)
 		if len(args) == len(params) {
+			hidden := hiddenBuiltinFix(name)
 			for i, a := range args {
-				k.expect(e.Args[i].P(), a, params[i], fmt.Sprintf("argument `%s` of `%s`", d.Params[i].Name, name))
+				k.expectFix(e.Args[i].P(), a, params[i], fmt.Sprintf("argument `%s` of `%s`", d.Params[i].Name, name),
+					hidden)
 			}
 		}
 		return ret

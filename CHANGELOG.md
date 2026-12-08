@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- A call to a def that hides a builtin of the same name (`def extend(...)`, then `s.extend(xs)` inside it)
+  and does not fit gets a fix on its `E-TYPE-MISMATCH` or `E-ARITY`: "this calls your def `extend`, which
+  hides the builtin `extend`: rename your def to reach the builtin". REFERENCE.md says a def hides a
+  builtin, also in method form (AoC 2026 day 8). `fail/hidden_builtin_type.loc`, `fail/hidden_builtin_arity.loc`.
 - `solve(a, b)`: exact linear equations, in both implementations (AoC 2026 days 6 and 7). Rows of
   Int or Frac coefficients, one right-hand side each, any number of equations; never Float. List rows
   give `Option[List[Frac]]` (`None` unless every unknown is pinned down); Map rows (`Map[K, Int]` or

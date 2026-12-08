@@ -1,6 +1,9 @@
 package lang
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Hints for code written with another language's habits. Locus is new to whoever writes it, so the
 // first draft often spells things the way Python, JavaScript, Rust or Go would. Each entry gives the
@@ -131,6 +134,16 @@ func fieldHint(name string) string {
 		return h
 	}
 	return ""
+}
+
+// hiddenBuiltinFix is the fix for a call to the program's def `name` that does not fit, when a builtin
+// has that name too: the def hides the builtin everywhere, also in method form (`xs.extend(ys)`).
+func hiddenBuiltinFix(name string) string {
+	if _, ok := builtinIndex[name]; !ok || strings.HasPrefix(name, "__") {
+		return ""
+	}
+	return fmt.Sprintf("this calls your def `%s`, which hides the builtin `%s`: rename your def to reach the builtin",
+		name, name)
 }
 
 // tokenHint is the fix for a parse error at t, when t is another language's syntax.
