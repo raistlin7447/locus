@@ -294,6 +294,8 @@
      Done in 16d56c0: part 2 9.21 to 8.05 ms warm (1.33 to 1.25 part 1), 10.09 to 9.83 per fresh run.
   8. Speed, both: Text map keys. Go hashes a 4-field `hkey` (15% of part 2); cache the hash in the Text,
      or intern short texts used as keys. Rust: measure first (no `--cpuprofile` in Rust yet).
+     Done in 4016612: texts as words (Go <= 7 bytes in an intTable, Rust SText's two words); part 2
+     warm Go 12.0 to 9.8 ms, Rust 8.06 to 7.35 ms (part 1 1.66 to 1.35, 1.25 to 1.10); no day slower.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
