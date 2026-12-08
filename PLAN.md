@@ -80,17 +80,36 @@
 - Toward the two goals in DESIGN.md:
   - Baselines (AoC2026, from day 6): Claude solves each day in Python and Rust too, in fresh sessions,
     with the same logging, so "faster than today's languages" is measured, not assumed.
-  - A Rust implementation in `impl/rust/`: done (2026-12-07), see "Done". Next for it: keeping it in
-    step with Go as the language changes, then the native tier. Day 4 part 2 is now 10.0 ms against
-    Go's 9.6 (it was 12.5 against 10.6).
-  - Next speed sessions, chosen by the user: a grid type in the stdlib (done, 2026-12-07), then the
-    Cranelift tier, which should compile `Op::Grid` to inline index arithmetic.
-  - The native tier (first step done, 2026-12-07): next, inline the instructions that still take the
-    VM's handler in hot loops (`LOCUS_NATIVE_STATS=1` lists them), keep `Any` registers that hold one
-    packed record kind in machine registers, and call small defs directly. LLVM only if Cranelift leaves
-    a gap.
-  - Speed that only Locus can have: automatic parallelism for pure `map`/`filter`/`fold` over large
-    collections, dropping checks that types and contracts prove, fast hashing by default.
+  - A Rust implementation in `impl/rust/`: done (2026-12-07), see "Done". Every change now lands in
+    both implementations (CLAUDE.md, DESIGN.md "Rust implementation").
+  - The user's three speed sessions (2026-12-07) are all done: cheaper values, `Grid`/`Pos`, then the
+    Cranelift tier.
+  - Compilation roadmap (decided 2026-12-07). Locus already compiles to machine code: Cranelift turns
+    our bytecode into x86-64. The question is how far to own that step. In this order:
+    1. Locus-aware optimisations on our own bytecode, before any backend. This is where Locus can beat
+       other languages, because it knows what they must guess:
+       - value semantics: nothing aliases, so copies can be skipped;
+       - checker-proved types and contracts: their checks can go;
+       - pure functions: they can run in parallel or be memoised;
+       - a small set of builtins with exact meanings: chains of them fuse into one loop.
+       These speed up both VMs and the native tier at once. Concretely: automatic parallelism for pure
+       `map`/`filter`/`fold` over large collections, dropping proved checks, fast hashing by default.
+    2. Keep Cranelift as the native tier. Next for it:
+       - inline the instructions that still take the VM's handler in hot loops (`LOCUS_NATIVE_STATS=1`
+         lists them);
+       - keep `Any` registers that hold one packed record kind in machine registers;
+       - call small defs directly.
+    3. A small copy-and-patch tier of our own, only if compile wait keeps showing in short runs (day 3
+       spends about 3 ms of 10 waiting for Cranelift). It stitches precompiled machine-code templates
+       together in microseconds, serving the iteration goal; its code is slower than Cranelift's.
+    4. LLVM for a standalone `--release` executable, only if Cranelift leaves a measured gap to Rust on
+       tight loops.
+    5. Our own optimising backend (instruction selection, register allocation, encoding): last, and
+       probably never. Its only gains are compile latency (step 3 gets most of that) and no dependency.
+       Its costs: worse loops than Cranelift or LLVM, one backend per CPU (x86-64, then ARM64), and
+       miscompiles that give silent wrong answers, the worst failure for an LLM iterating.
+    Later, maybe: a compiler written in Locus (self-hosting). It would test the language on a large
+    codebase, not just puzzle-sized programs.
 
 ## Friction log
 (Add an entry whenever a puzzle exposes something awkward in the language.)
