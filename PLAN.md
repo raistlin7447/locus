@@ -317,5 +317,26 @@
   eliminates every instruction instead of solving one unknown at a time. Full Gauss-Jordan (every new
   pivot cleared from every row, as Python did) took 23 ms a part: forward elimination is the cheap form.
 
+- 2025 day 1 (dial rotations, AoC2025 practice run). No friction while solving: 4 commands, 0 mistakes in
+  all three languages (Locus 0:25, Python 0:21, Rust 0:28). The text pattern `"L" ++ n -> -to_int(n)`
+  read as directly as Python's `line[0]`/`line[1:]`, and floored `/` `%` let part 2's
+  multiples-of-100 formula port as written (Rust needed `rem_euclid` and a mirrored dial; the user's
+  Python wrapped the dial by hand and used three `elif` cases). Size 498 chars (Python 374, Rust 556).
+  Reflection, ranked:
+  1. Speed, parsing: 0.50 ms a part (both VMs) against Rust's 0.06. Measured: `lines` 0.06-0.10 ms,
+     `rotations` (map lambda, text pattern, `to_int`) 0.35 ms, the loop about 0.1. Rust's native tier
+     compiles `rotations` but runs every `TextPat` on the slow path (636k slow-path calls over 50
+     repeats); Go spends 33% in `textPat.match` and Text allocation. Lower a pattern of a leading
+     literal plus one trailing name natively (Rust), and let `to_int` of a pattern-bound name parse the
+     slice without allocating a Text (both). Every day that parses lines with a text pattern gains.
+  2. `scan(xs, init, f)`: the running fold (init then each state). Part 1 would be
+     `rotations(input).scan(50, fn(d, r) => (d + r) % 100).count(_ == 0)`; Locus lambdas cannot assign
+     captures, so the Rust trick (stateful `filter`) is closed and the loop takes 7 lines. Common in AoC
+     (prefix sums, positions over time). A builtin in both, small.
+  3. `locus new`'s template says "Advent of Code 2026" in the `why` (main.go, main.rs); in AoC2025 it
+     is wrong. Take the year from the folder or drop it. Trivial.
+  4. Whole run: Go 9.7 ms, Rust VM 7.2, Claude's Rust 6.3 (process start-up dominates); the user's
+     Python 28 ms a part. Nothing day-specific.
+
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
