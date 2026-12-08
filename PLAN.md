@@ -416,6 +416,7 @@
   2. Not done, for the user to pick: refuse a def named like a builtin outright (`E-NAME-BUILTIN`). It
      would stop the mistake before any call, but it also refuses harmless defs (a `count` that never meets
      the builtin) and every earlier day would need checking; the hint covers the case seen.
+     The user chose the hint alone: defs named like a builtin stay legal.
   3. Speed: nothing day-specific.
 
 ## Open questions
