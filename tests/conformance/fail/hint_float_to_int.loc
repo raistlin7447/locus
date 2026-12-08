@@ -1,0 +1,8 @@
+// expect: E-TYPE-OPERAND
+// fix: use `round(x)`, the nearest Int: a whole number computed in Float can land just below it
+// fix: `trunc`, `floor` and `ceil` go toward zero, down and up, and a Frac keeps the result exact
+// A whole number computed in Float can be 42.99999999999997, which truncation (Python's `int()`) makes 42.
+def corner(x: Float) -> Int
+body
+  to_int(x)
+end corner

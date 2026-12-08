@@ -58,7 +58,8 @@ const FOREIGN_NAMES: &[(&str, &str)] = &[
     ("to_uppercase", "use `upper(t)`"),
     (
         "int",
-        "use `to_int(t)` for text (`parse_int` for an Option), or `floor`/`round`/`trunc` for a Float",
+        "use `to_int(t)` for text (`parse_int` for an Option), or `round(x)` for a Float \
+         (`trunc`/`floor`/`ceil` toward zero, down, up)",
     ),
     ("float", "use `to_float(x)`"),
     ("string", "use `str(x)`"),
@@ -135,6 +136,18 @@ pub fn grid_hint(name: &str) -> &'static str {
 pub fn map_hint(name: &str) -> &'static str {
     match name {
         "retain" => "a Map's `retain` passes the key and the value: `m.retain(fn(k, v) => v != 0)`",
+        _ => "",
+    }
+}
+
+/// Fixes for a builtin called on a Float that it does not take.
+pub fn float_hint(name: &str) -> &'static str {
+    match name {
+        "to_int" => {
+            "use `round(x)`, the nearest Int: a whole number computed in Float can land just below it, \
+             like 42.99999999999997; `trunc`, `floor` and `ceil` go toward zero, down and up, and a Frac keeps \
+             the result exact"
+        }
         _ => "",
     }
 }

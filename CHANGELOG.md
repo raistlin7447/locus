@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- `to_int(x)` on a Float (`E-TYPE-OPERAND`) now has a fix that leads with `round(x)`: a whole number
+  computed in Float can land just below it (a friend's day 6 NumPy solve gave 42.99999999999997, which
+  Python's `int()` truncated to a wrong answer). It names `trunc`/`floor`/`ceil` for the other directions
+  and Frac for an exact result. The hint for `int(x)` leads with `round` the same way.
+  `fail/hint_float_to_int.loc`, `fail/hint_foreign_int.loc`.
 - Faster `lines`, `scan` and `fold`, in both implementations (2025 day 1). `fold` and `scan` with a
   two-parameter lambda written in place compile to a loop in the caller, as `map` and `count` do, after
   any `map`/`filter` chain before them; a failure in the body is traced to the caller, as for `map`.

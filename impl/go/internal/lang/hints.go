@@ -39,7 +39,7 @@ var foreignNames = map[string]string{
 	"isdigit":         "use `is_digit(t)`",
 	"to_lowercase":    "use `lower(t)`",
 	"to_uppercase":    "use `upper(t)`",
-	"int":             "use `to_int(t)` for text (`parse_int` for an Option), or `floor`/`round`/`trunc` for a Float",
+	"int":             intHint,
 	"float":           "use `to_float(x)`",
 	"string":          "use `str(x)`",
 	"to_string":       "use `str(x)`",
@@ -91,6 +91,18 @@ var gridHints = map[string]string{
 // mapHints are fixes for a builtin called on a Map with arguments it does not take.
 var mapHints = map[string]string{
 	"retain": "a Map's `retain` passes the key and the value: `m.retain(fn(k, v) => v != 0)`",
+}
+
+// intHint is the fix for Python's `int(x)`: a Float leads with `round`, since truncation turns a whole
+// number computed in Float, like 42.99999999999997, into the one below.
+const intHint = "use `to_int(t)` for text (`parse_int` for an Option), or `round(x)` for a Float " +
+	"(`trunc`/`floor`/`ceil` toward zero, down, up)"
+
+// floatHints are fixes for a builtin called on a Float that it does not take.
+var floatHints = map[string]string{
+	"to_int": "use `round(x)`, the nearest Int: a whole number computed in Float can land just below it, " +
+		"like 42.99999999999997; `trunc`, `floor` and `ceil` go toward zero, down and up, and a Frac keeps " +
+		"the result exact",
 }
 
 // foreignHint returns the fix for a name another language uses, or "".

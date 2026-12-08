@@ -968,6 +968,9 @@ func (k *checker) builtin(pos Pos, name string, args []*Ty, r *Ty) {
 			if h := mapHints[name]; h != "" && len(args) > 0 && args[0].prune().name == "Map" {
 				fix = h
 			}
+			if h := floatHints[name]; h != "" && len(args) > 0 && args[0].prune().name == "Float" {
+				fix = h
+			}
 			k.err(pos, "E-TYPE-OPERAND", fix, "`%s` does not take (%s)", name, strings.Join(got, ", "))
 			return true
 		case len(cands) > 1 && !allSure && !final:

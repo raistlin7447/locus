@@ -1,0 +1,7 @@
+// expect: E-NAME-UNDEFINED
+// fix: or `round(x)` for a Float (`trunc`/`floor`/`ceil` toward zero, down, up)
+// Python's `int()` truncates a Float; the hint leads with `round`.
+def corner(x: Float) -> Int
+body
+  int(x)
+end corner

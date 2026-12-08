@@ -1380,6 +1380,10 @@ impl<'a, 'm> Checker<'a, 'm> {
             if !hint.is_empty() && !args.is_empty() && self.c.ty.name(args[0]) == "Map" {
                 fix = hint.to_string();
             }
+            let hint = crate::hints::float_hint(name);
+            if !hint.is_empty() && !args.is_empty() && self.c.ty.name(args[0]) == "Float" {
+                fix = hint.to_string();
+            }
             self.err(pos, "E-TYPE-OPERAND", &fix, msg);
             return true;
         }
