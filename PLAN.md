@@ -355,6 +355,17 @@
      0.28 / 0.15-0.22 ms. What is left: `lines` plus the map loop (~0.12 ms in each), Go's `to_int`
      call, and in part 1 (now `scan` with a lambda) the builtin calling the lambda once per rotation
      (part 1 is 0.06-0.12 ms slower than part 2 in Rust). 2026 day 5 part 2 (Rust, `to_int` in its search) 4.6 to 4.3 ms; other days level.
+     Done in 8b6a7f3 (`lines`, `scan` and the map loop): `fold` and `scan` with a lambda written in
+     place compile to loops in the caller, as `map`/`count` do (Rust's native tier could only call the
+     lambda through `call2`). The biggest single cost was the allocator, not `lines`: Windows' process
+     heap decommits a freed 73 KB block, so each List of 4577 lines page-faulted back in; Rust now keeps
+     freed blocks of 256 B to 4 MB in size classes (up to 32 MB), which alone took `lines` plus `map`
+     from 0.155 to 0.100 ms. Rust's `lines` reads a short line as one 16-byte word (0.060 to 0.034 ms with
+     the above); Go's splits in one pass with the Text objects from one block (0.105 to 0.034 ms), fuses
+     `to_int` of a local into `TO_INT_L` and runs `TEXT_PAT` in the main loop. Day 1 warm (`--repeat
+     300`, release, old and new alternated): Go 0.446 / 0.441 to 0.291 / 0.338 ms, Rust 0.259 / 0.197 to
+     0.121 / 0.121 ms. Every 2026 day level or faster in both (Rust 2026 days 3-6 3-10% faster from the
+     allocator). Left: Rust's `to_int` helper (4 ns a line) and Go's part 2 loop (35 ns an iteration).
   2. `scan(xs, init, f)`: the running fold (init then each state). Part 1 would be
      `rotations(input).scan(50, fn(d, r) => (d + r) % 100).count(_ == 0)`; Locus lambdas cannot assign
      captures, so the Rust trick (stateful `filter`) is closed and the loop takes 7 lines. Common in AoC
