@@ -336,8 +336,8 @@
      literals byte by byte, skips recounting ASCII captures, and takes capture objects from a block of
      64. Day 1 warm (`--repeat 300`, release): Go 0.53 / 0.52 to 0.45 / 0.44 ms, Rust 0.45 / 0.34 to
      0.28 / 0.15-0.22 ms. What is left: `lines` plus the map loop (~0.12 ms in each), Go's `to_int`
-     call, and part 1's `%` of a negative number in Rust's native tier (part 1 is 0.06-0.12 ms slower
-     than part 2). 2026 day 5 part 2 (Rust, `to_int` in its search) 4.6 to 4.3 ms; other days level.
+     call, and in part 1 (now `scan` with a lambda) the builtin calling the lambda once per rotation
+     (part 1 is 0.06-0.12 ms slower than part 2 in Rust). 2026 day 5 part 2 (Rust, `to_int` in its search) 4.6 to 4.3 ms; other days level.
   2. `scan(xs, init, f)`: the running fold (init then each state). Part 1 would be
      `rotations(input).scan(50, fn(d, r) => (d + r) % 100).count(_ == 0)`; Locus lambdas cannot assign
      captures, so the Rust trick (stateful `filter`) is closed and the loop takes 7 lines. Common in AoC
