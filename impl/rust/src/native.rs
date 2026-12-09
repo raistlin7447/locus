@@ -2774,8 +2774,8 @@ impl Lower<'_> {
         self.set(dst, lo, hi);
     }
 
-    /// `slice(t, i, j)` of an ASCII Text with Int bounds through h_slice_t, which skips h_callb's
-    /// argument moves and checks; anything else is the call below.
+    /// `slice(t, i, j)` with Int bounds: a short ASCII Text is cut inline, another ASCII Text by
+    /// h_slice_t (no h_callb argument moves or checks); anything else is the call below.
     fn slice_t(&mut self, i: usize, dst: Reg, b: u16, a: [Reg; 3]) {
         let (slow, done) = (self.b.create_block(), self.b.create_block());
         let lo = self.int(a[1], slow);

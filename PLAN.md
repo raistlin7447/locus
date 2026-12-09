@@ -424,6 +424,10 @@
      concatenation directly (no slow path left). Brute force, Rust --release: part 2 284 to 254 ms (part 1
      211, unchanged); no day of 2025 or 2026 moved. The rest of the gap to part 1 is `slice` of the long
      doubled text (~85 ms of 2.8M builtin calls that allocate), not `++`.
+     Done in 68af289: `slice` of a short ASCII Text runs inline, other ASCII Texts call a direct helper
+     that reuses a long temporary nobody else holds; Go takes results from the text slab. Brute force,
+     release, warm: Rust part 1 211 to 129 ms, part 2 254 to 195; Go part 1 225 to 177, part 2 271 to 230.
+     No solved day of 2025 or 2026 moved (none slices a Text).
   5. No change: my solution looped l over 2..=10 for every range where Python and Rust used the digit
      counts of the bounds (`length(str(r[0]))..=length(str(r[1]))` works in Locus). With that, Go 0.16 /
      0.19 to 0.13 / 0.11 ms, Rust VM 0.10 / 0.065, level with Claude's Python (0.08 / 0.12 in-process).
