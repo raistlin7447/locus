@@ -765,6 +765,37 @@ In fresh runs (`timings.ps1`, 11 runs, release) day 7 is 1.97 / 13.89 to 1.63 / 
 1.59 / 9.95 to 1.53 / 9.81 ms in Rust, where compiling to native code dominates part 2. Every other day
 is level in both, warm A/B and fresh.
 
+### `slice` of a Text (AoC 2025 day 2, both implementations)
+
+Brute-forcing 2025 day 2 slices 2.8M short texts per part: part 1 compares `slice(s, 0, n / 2)` with
+`slice(s, n / 2, n)`, part 2 tests `contains(slice(s ++ s, 1, -1), s)`, where `s ++ s` is a long Text
+(16 to 20 bytes) for 8 to 10 digit IDs. `slice` was a plain builtin call in both. Its cost was the
+result's allocation (Go: a `textObj` each, most of `slice`'s fifth of part 2) and, in Rust, the generic
+`h_callb` (argument moves, kind checks, `text_len`).
+
+- **Go: the result's object comes from `subText`'s slab,** as text-pattern captures' do: one allocation
+  per 64 results; the bytes stay the sliced string's (a live result keeps its block alive).
+- **Rust native tier: a short ASCII Text is cut inline.** Its two words with the tag and length cleared,
+  as one i128, shift down by 8 x start, then up and back down by 8 x (14 - length) to clear the bytes
+  past the end; the bounds clamp with `smin`/`smax` as `clamp_slice` does. ASCII is one test of the words
+  against 0x80 in every byte (the bytes past the length are zero).
+- **Any other Text with Int bounds goes to `h_slice_t`,** which reads the register in place: an ASCII
+  Text (a long one whose code-point count is its byte count) is cut by bytes, and a long result from a
+  temporary nobody else holds (TAKE and `Rc::get_mut`) is that Text's own buffer cut down, so
+  `slice(s ++ s, 1, -1)` allocates nothing past the `++`. A non-ASCII Text or a List returns MISS and
+  takes `h_callb`.
+
+| Brute force, warm (`--repeat`), release | Go | Rust native |
+|---|---|---|
+| Part 1 (`slice` halves, `==`) | 225 to 177 ms | 211 to 129 ms |
+| Part 2 (`contains(slice(s ++ s, 1, -1), s)`) | 271 to 230 ms | 254 to 195 ms |
+
+In Rust, the helper alone took part 2 to 218 ms, the inline short case to 206, reusing the temporary to
+195. No solved day slices a Text (2026 day 8 slices Lists), and every day of both years is level head to
+head with the previous build, fresh runs. `pass/text_slice_release.loc` covers bounds from either end,
+crossed and out of range; results of 0, 1, 14 and 15+ bytes; a shared long Text left unchanged; a var
+sliced into itself; code points; and Lists.
+
 ## Rust implementation
 
 `impl/rust/` is a second implementation of the whole language: front end, checker, bytecode VM,
@@ -871,7 +902,9 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   of 2025, `"L" ++ n -> -to_int(n)` per line: 0.40 to 0.20 ms a part). `++` of two short Texts whose
   bytes fit one runs inline the same way: b's words shifted up past a's bytes, or'd in; a longer result
   calls the VM's concatenation directly, which cannot fail, instead of `Vm::step` (2025 day 2 by brute
-  force, `contains(slice(s ++ s, 1, -1), s)` per ID: part 2 284 to 254 ms). Each helper is the one call
+  force, `contains(slice(s ++ s, 1, -1), s)` per ID: part 2 284 to 254 ms). `slice` of a Text with Int
+  bounds cuts a short ASCII Text inline the same way and gives other Texts to a direct helper ("`slice`
+  of a Text" below). Each helper is the one call
   the instruction already made (to `Vm::step`) and runs the VM's handler itself for any other case, so
   errors stay the VM's. Two rules came from measuring: a second call on a cold path in a loop body costs
   the hot path (Cranelift's register allocator weighs by loop depth, not by how often a block runs: day 4's

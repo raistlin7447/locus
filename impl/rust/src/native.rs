@@ -581,6 +581,48 @@ extern "sysv64" fn h_text_pat(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mu
     u64::from(!tp.bind(x.str(), |s, c| rs.r(s).set(Value::text(c))))
 }
 
+/// The index of `slice` in BUILTINS.
+static SLICE: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("slice").expect("slice is a builtin"));
+
+/// `slice(t, i, j)` of the ASCII Text at t (its bytes are its characters), which it drops when take is
+/// 1; MISS, with t untouched, for anything else, which the builtin handles.
+extern "sysv64" fn h_slice_t(t: *mut Value, i: i64, j: i64, take: u64) -> W {
+    // SAFETY: native code passes a register of its spill area.
+    let v = unsafe { &*t };
+    let s = match v {
+        Value::SText(_) => v.str(),
+        Value::Text(o) if o.n == o.s.len() => o.s.as_str(),
+        _ => return W { lo: MISS, hi: 0 },
+    };
+    if !s.is_ascii() {
+        return W { lo: MISS, hi: 0 };
+    }
+    let (a, b) = crate::builtins::clamp_slice(s.len() as i64, i, j);
+    if take != 0 && b - a > SMALL {
+        // SAFETY: the register gave up its value (TAKE); native code empties it.
+        let mut v = unsafe { std::ptr::read(t) };
+        if let Value::Text(o) = &mut v
+            && let Some(o) = Rc::get_mut(o)
+        {
+            // The only holder: the result is its buffer cut down, with no new allocation.
+            o.s.truncate(b);
+            o.s.drain(..a);
+            o.n = b - a;
+            return give(v);
+        }
+        let r = give(Value::text(&v.str()[a..b]));
+        drop(v);
+        return r;
+    }
+    let r = give(Value::text(&s[a..b]));
+    if take != 0 {
+        // SAFETY: the register gave up its value (TAKE); native code empties it.
+        drop(unsafe { std::ptr::read(t) });
+    }
+    r
+}
+
 /// `Op::ConcatT` past its inline case: the VM's concatenation of registers a and b, which it reads.
 extern "sysv64" fn h_concat_t(a: *const Value, b: *const Value) -> W {
     // SAFETY: native code passes two registers of its spill area.
@@ -2459,6 +2501,7 @@ impl Lower<'_> {
                 self.jump(done);
                 self.goto(done);
             }
+            Op::CallB { dst, b, n: 3, a } if b as usize == *SLICE => self.slice_t(i, dst, b, a),
             Op::CallB { dst, b, n, a } => self.call_b(i, dst, b, n, a),
             Op::Global { dst, g } => {
                 // A constant already computed is read in place; the first read computes it in the VM.
@@ -2729,6 +2772,83 @@ impl Lower<'_> {
         self.goto(done);
         let (lo, hi) = (self.b.block_params(done)[0], self.b.block_params(done)[1]);
         self.set(dst, lo, hi);
+    }
+
+    /// `slice(t, i, j)` of an ASCII Text with Int bounds through h_slice_t, which skips h_callb's
+    /// argument moves and checks; anything else is the call below.
+    fn slice_t(&mut self, i: usize, dst: Reg, b: u16, a: [Reg; 3]) {
+        let (slow, done) = (self.b.create_block(), self.b.create_block());
+        let lo = self.int(a[1], slow);
+        let hi = self.int(a[2], slow);
+        let (short, long, fin) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(fin, I64);
+        self.b.append_block_param(fin, I64);
+        let (tlo, thi) = self.rd(a[0]);
+        let st = self.is_tag(tlo, T_STEXT);
+        let wlo = self.b.ins().band_imm_s(tlo, !0xFFFF);
+        let any = self.b.ins().bor(wlo, thi);
+        let high = self.b.ins().band_imm_s(any, 0x8080_8080_8080_8080u64 as i64);
+        let ascii = self.b.ins().icmp_imm_s(IntCC::Equal, high, 0);
+        let ok = self.b.ins().band(st, ascii);
+        self.brif(ok, short, long);
+        // A short ASCII Text: its bytes shifted down past the start, those past the end cleared.
+        self.goto(short);
+        let n = self.b.ins().ushr_imm_s(tlo, 8);
+        let n = self.b.ins().band_imm_s(n, 0xFF);
+        let z = self.ic(0);
+        let (x, y) = (self.clamp_bound(lo, n, z), self.clamp_bound(hi, n, z));
+        let y = self.b.ins().smax(x, y);
+        let m = self.b.ins().isub(y, x);
+        let w = self.b.ins().iconcat(wlo, thi);
+        let sh = self.b.ins().ishl_imm_s(x, 3);
+        let w = self.b.ins().ushr(w, sh);
+        let small = self.ic(SMALL as i64);
+        let k = self.b.ins().isub(small, m);
+        let k = self.b.ins().ishl_imm_s(k, 3);
+        let w = self.b.ins().ishl(w, k);
+        let w = self.b.ins().ushr(w, k);
+        let (rl, rh) = self.b.ins().isplit(w);
+        let rl = self.b.ins().band_imm_s(rl, !0xFFFF);
+        let ml = self.b.ins().ishl_imm_s(m, 8);
+        let rl = self.b.ins().bor(rl, ml);
+        let rl = self.b.ins().bor_imm_s(rl, T_STEXT);
+        self.b.ins().jump(fin, &[BlockArg::Value(rl), BlockArg::Value(rh)]);
+        self.goto(long);
+        let pt = self.slot_addr(a[0]);
+        let f = self.ic(h_slice_t as *const () as i64);
+        let take = self.ic(i64::from(a[0] & TAKE != 0));
+        let call = self.b.ins().call_indirect(self.sigs.callb, f, &[pt, lo, hi, take]);
+        let (rlo, rhi) = {
+            let rs = self.b.inst_results(call);
+            (rs[0], rs[1])
+        };
+        let t = self.tag(rlo);
+        let hit = self.b.ins().icmp_imm_s(IntCC::NotEqual, t, MISS as i64);
+        self.guard(hit, slow);
+        self.b.ins().jump(fin, &[BlockArg::Value(rlo), BlockArg::Value(rhi)]);
+        self.goto(fin);
+        let (rlo, rhi) = (self.b.block_params(fin)[0], self.b.block_params(fin)[1]);
+        for &x in &a {
+            if x & TAKE != 0 {
+                self.def_unit(x);
+            }
+        }
+        self.set(dst, rlo, rhi);
+        self.jump(done);
+        self.goto(slow);
+        self.call_b(i, dst, b, 3, a);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// Bound x of a slice of n characters as an offset (clamp_slice): from the end when negative, then
+    /// clamped to 0..=n.
+    fn clamp_bound(&mut self, x: V, n: V, z: V) -> V {
+        let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, x, 0);
+        let off = self.b.ins().select(neg, n, z);
+        let x = self.b.ins().iadd(x, off);
+        let x = self.b.ins().smax(x, z);
+        self.b.ins().smin(x, n)
     }
 
     /// Whether the Rc at p is neither shared nor weakly referenced, so Rc::make_mut changes it in place.

@@ -1,0 +1,73 @@
+// flags: --release
+// slice of a Text in --release mode, where the Rust native tier cuts a short ASCII text inline and other
+// ASCII texts through a direct helper, reusing a long temporary nobody else holds (with
+// LOCUS_NATIVE=all, every function compiles): bounds from either end, out of range and crossed, results
+// of up to and past 14 bytes, long texts that are shared or temporary, code points, and Lists.
+
+def cut(s: Text, i: Int, j: Int) -> Text
+body
+  slice(s, i, j)
+end cut
+
+def rotations(s: Text) -> Text
+  why "Every rotation but the identity, from the doubled text: a temporary slice reuses."
+body
+  slice(s ++ s, 1, -1)
+end rotations
+
+def shrink(s: Text) -> List[Text]
+body
+  var t = s
+  var out = []
+  while length(t) > 0 do
+    out.push(t)
+    t = slice(t, 1, length(t))
+  end while
+  out
+end shrink
+
+test short_bounds
+  cut("abcdef", 1, 4) == "bcd" and cut("abcdef", 0, 6) == "abcdef" and cut("abcdef", -2, 6) == "ef"
+    and cut("abcdef", 1, -1) == "bcde" and cut("abcdef", -10, 2) == "ab" and cut("abcdef", 4, 99) == "ef"
+    and cut("abcdef", 4, 2) == "" and cut("abcdef", 6, 6) == "" and cut("", 0, 3) == ""
+    and cut("abcdef", 2, 3) == "c" and length(cut("abcdef", 2, 3)) == 1
+end short_bounds
+
+test short_full_width
+  cut("abcdefghijklmn", 0, 14) == "abcdefghijklmn" and cut("abcdefghijklmn", 13, 14) == "n"
+    and cut("abcdefghijklmn", 1, 13) == "bcdefghijklm" and length(cut("abcdefghijklmn", -14, 99)) == 14
+end short_full_width
+
+test long_to_short_and_long
+  cut("abcdefghijklmnopqrst", 0, 14) == "abcdefghijklmn" and cut("abcdefghijklmnopqrst", 3, 18) == "defghijklmnopqr"
+    and length(cut("abcdefghijklmnopqrst", 3, 18)) == 15 and cut("abcdefghijklmnopqrst", -1, 99) == "t"
+    and cut("abcdefghijklmnopqrst", 5, 5) == ""
+end long_to_short_and_long
+
+test temporary_long_text
+  rotations("1234567") == "234567123456" and rotations("1234567890") == "234567890123456789"
+    and contains(rotations("123123123"), "123123123") and not contains(rotations("1234567890"), "1234567890")
+end temporary_long_text
+
+test shared_long_text_unchanged
+  let t = "abcdefghijklmnopqrst"
+  let xs = [t, "uvwxyzabcdefghijklmn"]
+  let u = slice(t ++ "", 1, -1)
+  let v = slice(xs[1], 2, -2)
+  u == "bcdefghijklmnopqrs" and t == "abcdefghijklmnopqrst" and v == "wxyzabcdefghijkl"
+    and xs[1] == "uvwxyzabcdefghijklmn" and xs[0] == t
+end shared_long_text_unchanged
+
+test sliced_into_itself
+  let r = shrink("abcdefghijklmnopq")
+  length(r) == 17 and r[0] == "abcdefghijklmnopq" and r[3] == "defghijklmnopq" and r[16] == "q"
+end sliced_into_itself
+
+test code_points
+  cut("héllo", 1, 3) == "él" and length(cut("héllo", 1, 3)) == 2 and cut("ééééééééé", 2, -2) == "ééééé"
+    and cut("abcdefghijklmnopé", 15, 17) == "pé"
+end code_points
+
+test lists
+  slice([1, 2, 3, 4], 1, -1) == [2, 3] and slice(["a", "b"], 5, 9) == []
+end lists

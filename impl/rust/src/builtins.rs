@@ -982,7 +982,7 @@ fn b_last(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
         .ok_or_else(|| rt("E-RT-EMPTY", "last of an empty collection".into()))
 }
 
-fn clamp_slice(n: i64, mut a: i64, mut b: i64) -> (usize, usize) {
+pub(crate) fn clamp_slice(n: i64, mut a: i64, mut b: i64) -> (usize, usize) {
     if a < 0 {
         a += n;
     }

@@ -617,7 +617,7 @@ func registerList() {
 			s := a[0].S()
 			if a[0].N == int64(len(s)) {
 				i, j := clampSlice(a[0].N, lo, hi)
-				return Text(s[i:j])
+				return vm.subText(s[i:j], true)
 			}
 			rs := []rune(s)
 			i, j := clampSlice(int64(len(rs)), lo, hi)

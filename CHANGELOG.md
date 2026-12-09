@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Faster `slice` of a Text. Rust's native tier cuts a short ASCII Text inline and calls a direct helper
+  for other ASCII Texts, which reuses a long temporary nobody else holds (`slice(s ++ s, 1, -1)`); Go
+  takes the result's object from the slab text-pattern captures use. AoC 2025 day 2 by brute force,
+  release, warm: Rust part 1 211 to 129 ms, part 2 254 to 195; Go 225 to 177 and 271 to 230. No solved
+  day of 2025 or 2026 moved. `pass/text_slice_release.loc`.
 - Faster `++` on Texts in Rust's native tier: two short Texts whose bytes fit one (14) join inline, and a
   longer result calls the concatenation directly instead of the VM's step (AoC 2025 day 2 by brute force,
   `contains(slice(s ++ s, 1, -1), s)` over 2.8M IDs: part 2 284 to 254 ms). `pass/text_concat_release.loc`.
