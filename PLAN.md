@@ -479,6 +479,15 @@
      it was made (`None from return at day09.loc:158, through search`). Would have saved the 4 trace runs.
   3. Rust native tier: lower `Int * Pos` (600k slow-path calls in `ek`) and `-Pos` (960k in `fits`'s lambda),
      and find why `pick` and `search` stay in the VM. Rust VM is 111 / 45 ms against Claude's Rust 10 / 5.
+  All three went to their own sessions. Where the rest of the gap to Claude's Rust is (part 1, Rust binary,
+  release, warm): the solution as written 107 ms; `fits` as a loop 89; also a constant `link_table` instead of
+  `links` building a list per call, 89 (Go 257 to 147); a dense version with a 6-bit Int mask per cell and
+  lookup tables (no bit operators, so `/` and `%`) 25 ms, 8 of them Cranelift compiling, Go 79. So about 4x
+  is representation (List[Text] of shapes, `links(s).contains(-d)` on fresh List[Pos]), 8-19 ms per run is
+  native compile, which Claude's Rust pays in `cargo build` outside the timing, and the rest is VM fallbacks
+  (Pos `Neg` 929k, list `push`/`pop`, grid `SetIndex`, grid iteration, small def calls). COMPARISON.md
+  reports Go's binary: day 9 Go 1.48 s against Rust 111 ms; on days 6-8 the Rust binary is level with or
+  ahead of Claude's Rust (day 7 part 1 1.6 against 8.6 ms).
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
