@@ -1,0 +1,15 @@
+// expect: E-RT-OVERFLOW
+// flags: --release
+// k * p whose field overflows an Int, in a loop the Rust native tier compiles: the VM's error.
+def grow(n: Int) -> Pos
+body
+  var p = Pos(1, 1)
+  for i in 0..n do
+    p = 3 * p
+  end for
+  p
+end grow
+
+test scale_overflow
+  grow(100) == Pos(0, 0)
+end scale_overflow

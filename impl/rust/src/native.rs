@@ -464,6 +464,26 @@ extern "sysv64" fn h_map_set_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *
     by_vm(vm, pid, ip, regs, caps)
 }
 
+/// `Op::Mut` of `add` or `remove` without a path on a Set (mut_on's MutOn::Set): the builtin itself,
+/// which cannot fail on a Set, for native code to write its Bool; anything else through h_step.
+extern "sysv64" fn h_set_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> W {
+    // SAFETY: native code passes h_step's arguments, for a Mut that mut_on accepted.
+    let (op, prog, rs) = unsafe { frame(vm, pid, ip, regs) };
+    if let Op::Mut { spec, .. } = op {
+        let s = &prog.protos[pid as usize].muts[spec as usize];
+        if matches!(rs.r(s.root), Value::Set(_))
+            && let crate::builtins::BFn::Mut(f) = crate::builtins::BUILTINS[s.b as usize].f
+        {
+            let mut a = [rs.get(s.args[0])];
+            if let Ok(v) = f(prog, rs.r(s.root), &mut a) {
+                return give(v);
+            }
+            unreachable!("add or remove failed on a Set");
+        }
+    }
+    by_vm(vm, pid, ip, regs, caps)
+}
+
 /// The slow path of `Op::SetIndex`, `Op::IterStep` and `Op::ListPairStep`, whose inline code reads
 /// Lists, Ranges and packed records: their Map, Set and object cases here, on the frame's registers,
 /// with h_step's answer (1 when the loop goes on); anything else through h_step.
@@ -532,6 +552,22 @@ extern "sysv64" fn h_quick(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut V
         }
         _ => h_step(vm, pid, ip, regs, caps),
     }
+}
+
+/// The indexes of `push`, `pop`, `add` and `remove` in BUILTINS.
+static MUTS: std::sync::LazyLock<[usize; 4]> = std::sync::LazyLock::new(|| {
+    ["push", "pop", "add", "remove"].map(|n| crate::builtins::lookup(n).expect("a builtin"))
+});
+
+/// The `Op::Mut`s native code does inline or through a helper (see `Lower::mut_on`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MutOn {
+    /// `xs.push(x)`
+    Push,
+    /// `xs.pop()`
+    Pop,
+    /// `s.add(x)` and `s.remove(x)`
+    Set,
 }
 
 /// The index of `to_int` in BUILTINS.
@@ -641,6 +677,16 @@ extern "sysv64" fn h_list_new(like: *const Value) -> W {
     give(Value::list(Vec::with_capacity(cap)))
 }
 
+/// Makes room for one more value in the List of its own in register l (`xs.push(x)`); its result is
+/// unused.
+extern "sysv64" fn h_grow(l: *mut Value) -> W {
+    // SAFETY: native code passes the register of a List whose Rc it checked is unique.
+    if let Value::List(l) = unsafe { &mut *l } {
+        Rc::get_mut(l).expect("a unique List").reserve(1);
+    }
+    W { lo: 0, hi: 0 }
+}
+
 /// A List of the n values from start, which it moves out (`Op::List`).
 extern "sysv64" fn h_list(start: *mut Value, n: u64) -> W {
     // SAFETY: native code passes n registers of its spill area.
@@ -648,6 +694,17 @@ extern "sysv64" fn h_list(start: *mut Value, n: u64) -> W {
         .map(|j| unsafe { std::mem::take(&mut *start.add(j)) })
         .collect();
     give(Value::list(items))
+}
+
+/// A closure of proto over the n values from start, which it moves out (`Op::Closure`).
+extern "sysv64" fn h_closure(proto: u64, start: *mut Value, n: u64) -> W {
+    // SAFETY: native code passes n registers of its spill area.
+    let take = |j: usize| unsafe { std::mem::take(&mut *start.add(j)) };
+    let caps = (0..n as usize).map(take).collect();
+    give(Value::Func(Rc::new(Closure {
+        proto: proto as u32,
+        caps,
+    })))
 }
 
 /// Constructor ctor of more than two fields, the n values from start, which it moves out (`Op::Data`;
@@ -2299,6 +2356,39 @@ impl Lower<'_> {
                 }
                 self.join(i, slow);
             }
+            Op::Neg { dst, a } => {
+                // -p of a packed Pos; anything else (and a field of -2^31) goes to the VM.
+                let slow = self.b.create_block();
+                let (r, c) = self.pos_of(a, NO_REG, slow);
+                let (r, c) = (self.b.ins().ineg(r), self.b.ins().ineg(c));
+                self.put_pos(dst, r, c, slow);
+                self.join(i, slow);
+            }
+            Op::Bin {
+                op: BinOp::Mul,
+                dst,
+                a,
+                b,
+            } => {
+                // k * p and p * k of an Int and a packed Pos (a Bin Mul is never two Ints or Floats);
+                // an overflow, a field outside an i32, a Frac or a Data Pos goes to the VM.
+                let slow = self.b.create_block();
+                let (k, p) = if self.kind(b) == K::Int && self.kind(a) != K::Int {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                let x = self.int(k, slow);
+                let (r, c) = self.pos_of(p, NO_REG, slow);
+                let (r, o1) = self.b.ins().smul_overflow(r, x);
+                let (c, o2) = self.b.ins().smul_overflow(c, x);
+                let of = self.b.ins().bor(o1, o2);
+                let ok = self.b.create_block();
+                self.b.ins().brif(of, slow, &[], ok, &[]);
+                self.goto(ok);
+                self.put_pos(dst, r, c, slow);
+                self.join(i, slow);
+            }
             Op::Not { dst, a } => {
                 let slow = self.b.create_block();
                 let c = self.boolean(a, slow);
@@ -2425,12 +2515,41 @@ impl Lower<'_> {
             Op::SetIndex { root, i: ix, v } => {
                 let slow = self.b.create_block();
                 let (lo, hi) = self.rd(root);
-                let c = self.is_tag(lo, T_LIST);
-                self.guard(c, slow);
+                let t = self.tag(lo);
+                let is_list = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_LIST);
+                let (list, grid, put) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.append_block_param(put, I64);
+                self.brif(is_list, list, grid);
+                // A List of its own and an Int inside it.
+                self.goto(list);
                 let n = self.int(ix, slow);
                 let (addr, _) = self.list_slot(hi, n, slow);
                 let uniq = self.unique(hi);
                 self.guard(uniq, slow);
+                self.b.ins().jump(put, &[BlockArg::Value(addr)]);
+                // A Grid of its own and a packed Pos inside it.
+                self.goto(grid);
+                let is_grid = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_GRID);
+                self.guard(is_grid, slow);
+                let (row, col) = self.pos_of(ix, NO_REG, slow);
+                let g = self.b.ins().iadd_imm_s(hi, self.lay.grid_val as i64);
+                let rows = self.load(g, 0);
+                let cols = self.load(g, 8);
+                let r_in = self.b.ins().icmp(IntCC::UnsignedLessThan, row, rows);
+                let c_in = self.b.ins().icmp(IntCC::UnsignedLessThan, col, cols);
+                let inb = self.b.ins().band(r_in, c_in);
+                self.guard(inb, slow);
+                let uniq = self.unique(hi);
+                self.guard(uniq, slow);
+                let rc = self.b.ins().imul(row, cols);
+                let idx = self.b.ins().iadd(rc, col);
+                let cells = self.b.ins().iadd_imm_s(g, 16);
+                let data = self.load(cells, self.lay.vec_ptr);
+                let off = self.b.ins().ishl_imm_s(idx, 4);
+                let addr = self.b.ins().iadd(data, off);
+                self.b.ins().jump(put, &[BlockArg::Value(addr)]);
+                self.goto(put);
+                let addr = self.b.block_params(put)[0];
                 let (vlo, vhi) = self.get(v);
                 let olo = self.load(addr, 0);
                 let ohi = self.load(addr, 8);
@@ -2446,6 +2565,21 @@ impl Lower<'_> {
                 self.set(dst, lo, hi);
                 self.jump(done);
                 self.goto(done);
+            }
+            Op::Mut { dst, spec } if self.mut_on(spec).is_some() => {
+                let s = &self.p.muts[spec as usize];
+                let (root, args) = (s.root, s.args.clone());
+                match self.mut_on(spec).unwrap() {
+                    MutOn::Push => self.push(i, dst, root, args[0]),
+                    MutOn::Pop => self.pop(i, dst, root),
+                    MutOn::Set => {
+                        let done = self.b.create_block();
+                        let (lo, hi) = self.value_or_vm(i, h_set_at as *const (), done);
+                        self.set(dst, lo, hi);
+                        self.jump(done);
+                        self.goto(done);
+                    }
+                }
             }
             Op::ConcatT { dst, a, b } => self.concat_t(dst, a, b),
             Op::ListNew { dst, like } => {
@@ -2463,6 +2597,13 @@ impl Lower<'_> {
                 let r = self.helper(h_list as *const (), self.sigs.w2, &[sa, nn]);
                 self.set(dst, r[0], r[1]);
             }
+            Op::Closure { dst, proto, start, n } => {
+                let pv = self.ic(proto as i64);
+                let sa = self.slot_addr(start);
+                let nn = self.ic(n as i64);
+                let r = self.helper(h_closure as *const (), self.sigs.w3, &[pv, sa, nn]);
+                self.set(dst, r[0], r[1]);
+            }
             Op::Data { dst, ctor, start, n } if n > 2 => {
                 let r = self.make_data(ctor, start, n);
                 self.set(dst, r.0, r.1);
@@ -2477,6 +2618,26 @@ impl Lower<'_> {
                 let c = self.b.ins().icmp(int_cc(bop), x, y);
                 let (bt, bn) = (self.blk(t as usize), self.next(i));
                 self.brif(c, bn, bt);
+                return true;
+            }
+            Op::JmpCmp {
+                op: bop @ (BinOp::Eq | BinOp::Ne),
+                a,
+                b,
+                t,
+            } => {
+                // Two packed Pos are equal when their fields are; anything else goes to the VM.
+                let slow = self.b.create_block();
+                let (alo, ahi) = self.rd(a);
+                let (blo, bhi) = self.rd(b);
+                let ma = self.b.ins().band_imm_s(alo, REC_MASK);
+                let mb = self.b.ins().band_imm_s(blo, REC_MASK);
+                let pa = self.b.ins().icmp_imm_s(IntCC::Equal, ma, POS_LO);
+                let pb = self.b.ins().icmp_imm_s(IntCC::Equal, mb, POS_LO);
+                let both = self.b.ins().band(pa, pb);
+                self.guard(both, slow);
+                let c = self.b.ins().icmp(int_cc(bop), ahi, bhi);
+                self.branch_unless(i, c, t, slow);
                 return true;
             }
             Op::CallDef { dst, proto, start } => self.call_def(i, dst, proto, start),
@@ -2959,7 +3120,40 @@ impl Lower<'_> {
         // A Range: lo + n while below hi.
         self.goto(other);
         let is_range = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_RANGE);
-        self.guard(is_range, slow);
+        let (range, grid) = (self.b.create_block(), self.b.create_block());
+        self.brif(is_range, range, grid);
+        // A Grid: cell n's Pos (row-major), with the cell second for `for p, x in g`. Its rows and
+        // columns, being in memory, fit the packed Pos's i32 fields.
+        self.goto(grid);
+        let is_grid = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_GRID);
+        self.guard(is_grid, slow);
+        let g = self.b.ins().iadd_imm_s(hi, self.lay.grid_val as i64);
+        let cells = self.b.ins().iadd_imm_s(g, 16);
+        let len = self.load(cells, self.lay.vec_len);
+        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, n, len);
+        self.guard(inb, be);
+        let cols = self.load(g, 8);
+        let row = self.b.ins().udiv(n, cols);
+        let rc = self.b.ins().imul(row, cols);
+        let col = self.b.ins().isub(n, rc);
+        let ch = self.b.ins().ishl_imm_s(col, 32);
+        let phi = self.b.ins().bor(row, ch);
+        let plo = self.ic(POS_LO);
+        if b != NO_REG {
+            let data = self.load(cells, self.lay.vec_ptr);
+            let off = self.b.ins().ishl_imm_s(n, 4);
+            let addr = self.b.ins().iadd(data, off);
+            let elo = self.load(addr, 0);
+            let ehi = self.load(addr, 8);
+            self.incref(elo, ehi);
+            self.set(a, plo, phi);
+            self.set(b, elo, ehi);
+        } else {
+            self.set(a, plo, phi);
+        }
+        self.set_int(idx, n1);
+        self.jump(bt);
+        self.goto(range);
         let rlo = self.load(hi, self.lay.range_lo);
         let rhi = self.load(hi, self.lay.range_hi);
         let v = self.b.ins().iadd(rlo, n);
@@ -3209,6 +3403,80 @@ impl Lower<'_> {
         (r[0], r[1])
     }
 
+    /// Which of the Muts native code knows spec is: one without a path, of push with one value, pop, or
+    /// add or remove (on a List, List and Set; anything else goes to the VM at run time).
+    fn mut_on(&self, spec: u32) -> Option<MutOn> {
+        let s = &self.p.muts[spec as usize];
+        let b = s.b as usize;
+        let m = &*MUTS;
+        if !s.path.is_empty() {
+            return None;
+        }
+        match s.args.len() {
+            1 if b == m[0] => Some(MutOn::Push),
+            0 if b == m[1] => Some(MutOn::Pop),
+            1 if b == m[2] || b == m[3] => Some(MutOn::Set),
+            _ => None,
+        }
+    }
+
+    /// `xs.push(x)` on a List of its own: x goes at the end in place (h_grow makes room); anything else
+    /// (a shared List, a Heap) goes to the VM.
+    fn push(&mut self, i: usize, dst: Reg, root: Reg, x: Reg) {
+        let slow = self.b.create_block();
+        let (lo, hi) = self.rd(root);
+        let c = self.is_tag(lo, T_LIST);
+        self.guard(c, slow);
+        let uniq = self.unique(hi);
+        self.guard(uniq, slow);
+        let vec = self.b.ins().iadd_imm_s(hi, self.lay.list_val as i64);
+        let len = self.load(vec, self.lay.vec_len);
+        let cap = self.load(vec, self.lay.vec_cap);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+        let (grow, put) = (self.b.create_block(), self.b.create_block());
+        self.brif(room, put, grow);
+        self.goto(grow);
+        let la = self.slot_addr(root);
+        self.helper(h_grow as *const (), self.sigs.w1, &[la]);
+        self.jump(put);
+        self.goto(put);
+        let (xlo, xhi) = self.get(x);
+        let data = self.load(vec, self.lay.vec_ptr);
+        let off = self.b.ins().ishl_imm_s(len, 4);
+        let addr = self.b.ins().iadd(data, off);
+        self.store(xlo, addr, 0);
+        self.store(xhi, addr, 8);
+        let len1 = self.b.ins().iadd_imm_s(len, 1);
+        self.store(len1, vec, self.lay.vec_len);
+        let z = self.ic(0);
+        self.set(dst, z, z);
+        self.join(i, slow);
+    }
+
+    /// `xs.pop()` on a List of its own that is not empty: its last value moves out; anything else (a
+    /// shared List, an empty one, a Heap) goes to the VM.
+    fn pop(&mut self, i: usize, dst: Reg, root: Reg) {
+        let slow = self.b.create_block();
+        let (lo, hi) = self.rd(root);
+        let c = self.is_tag(lo, T_LIST);
+        self.guard(c, slow);
+        let uniq = self.unique(hi);
+        self.guard(uniq, slow);
+        let vec = self.b.ins().iadd_imm_s(hi, self.lay.list_val as i64);
+        let len = self.load(vec, self.lay.vec_len);
+        let some = self.b.ins().icmp_imm_s(IntCC::NotEqual, len, 0);
+        self.guard(some, slow);
+        let len1 = self.b.ins().iadd_imm_s(len, -1);
+        self.store(len1, vec, self.lay.vec_len);
+        let data = self.load(vec, self.lay.vec_ptr);
+        let off = self.b.ins().ishl_imm_s(len1, 4);
+        let addr = self.b.ins().iadd(data, off);
+        let elo = self.load(addr, 0);
+        let ehi = self.load(addr, 8);
+        self.set(dst, elo, ehi);
+        self.join(i, slow);
+    }
+
     /// Whether spec is `m[k] = v` without a path (the builtin __set_index).
     fn is_map_set(&self, spec: u32) -> bool {
         let s = &self.p.muts[spec as usize];
@@ -3349,6 +3617,21 @@ impl Lower<'_> {
         (r, c)
     }
 
+    /// Sets dst to the packed Pos(r, c); a field outside an i32 (a Data Pos, made by the VM) goes to slow.
+    fn put_pos(&mut self, dst: Reg, r: V, c: V, slow: Block) {
+        for v in [r, c] {
+            let n = self.b.ins().ireduce(I32, v);
+            let s = self.b.ins().sextend(I64, n);
+            let fits = self.b.ins().icmp(IntCC::Equal, s, v);
+            self.guard(fits, slow);
+        }
+        let rl = self.b.ins().band_imm_s(r, 0xFFFF_FFFF);
+        let ch = self.b.ins().ishl_imm_s(c, 32);
+        let hi = self.b.ins().bor(rl, ch);
+        let lo = self.ic(POS_LO);
+        self.set(dst, lo, hi);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn grid(&mut self, i: usize, f: GridFn, dst: Reg, a: Reg, b: Reg, c: Reg, d: Reg) {
         let slow = self.b.create_block();
@@ -3360,17 +3643,7 @@ impl Lower<'_> {
             } else {
                 (self.b.ins().isub(ar, br), self.b.ins().isub(ac, bc))
             };
-            for v in [r, c] {
-                let n = self.b.ins().ireduce(I32, v);
-                let s = self.b.ins().sextend(I64, n);
-                let fits = self.b.ins().icmp(IntCC::Equal, s, v);
-                self.guard(fits, slow);
-            }
-            let rl = self.b.ins().band_imm_s(r, 0xFFFF_FFFF);
-            let ch = self.b.ins().ishl_imm_s(c, 32);
-            let hi = self.b.ins().bor(rl, ch);
-            let lo = self.ic(POS_LO);
-            self.set(dst, lo, hi);
+            self.put_pos(dst, r, c, slow);
             self.join(i, slow);
             return;
         }

@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Rust's native tier does day 9's slow paths itself: `k * p`, `p * k`, `-p` and `p == q` of a `Pos`,
+  `g[p] = x`, `for p, x in g`, `push`/`pop` on a List of its own, Set `add`/`remove` and building a
+  closure (DESIGN.md "Native tier"). AoC 2026 day 9, release, median of 15: part 1 108 to 93 ms, part 2
+  39 to 25; a `push`/`pop` loop 123 to 8 ms (it was slower than the VM's 77). No other solved day moved.
+  `pass/native_pos_release.loc`, `pass/native_collections_release.loc`,
+  `fail/rt_pos_scale_overflow_release.loc`, `fail/rt_pop_empty_release.loc`.
 - Faster `slice` of a Text. Rust's native tier cuts a short ASCII Text inline and calls a direct helper
   for other ASCII Texts, which reuses a long temporary nobody else holds (`slice(s ++ s, 1, -1)`); Go
   takes the result's object from the slab text-pattern captures use. AoC 2025 day 2 by brute force,

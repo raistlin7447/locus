@@ -1,0 +1,16 @@
+// expect: E-RT-EMPTY
+// flags: --release
+// pop from an empty List in a loop the Rust native tier compiles: the VM's error.
+def drain(n: Int) -> Int
+body
+  var xs = [1, 2]
+  var total = 0
+  for i in 0..n do
+    total += xs.pop()
+  end for
+  total
+end drain
+
+test pop_empty
+  drain(3) == 3
+end pop_empty
