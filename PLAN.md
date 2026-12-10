@@ -63,6 +63,9 @@
   Int literal takes type T in such a def (`var s = 0` sums Floats), and each numeric instantiation
   compiles to its own proto. `E-TYPE-CONSTRAINT`, and fixes that rewrite the def's brackets. No puzzle
   needed it; it is for the generic sum an LLM writes first. See DESIGN.md "Static type checker".
+- Bit operators (2026-12-10, AoC 2026 day 9): `& | ^ ~ << >>` on Int with their `op=` forms,
+  `bit_count`, `trailing_zeros`, lowered inline by the native tier. A small set as an Int mask took day 9
+  part 1 from 96 to 7.4 ms (Rust, release; Go 280 to 31), under Claude's Rust's 9.9. See DESIGN.md.
 
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.

@@ -371,6 +371,37 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   pin the text with a new `// message: text` header (some error's whole message), the runtime twin of
   `// fix:`: the rename round trip runs every `tools/` program's tests, so they cannot fail there.
 
+- **Bit operators on Int: `& | ^ ~ << >>`, and `bit_count`, `trailing_zeros`** (AoC 2026 day 9: each
+  cell's remaining shapes, 6 of them, were a `List[Text]`, 96 ms for part 1 in release on the Rust binary;
+  Claude's hand-written Rust kept a `u8` mask with `&`, `|`, `!`, `count_ones` and `trailing_zeros` and ran
+  9.9 ms; a Locus rewrite that emulated bits with `(m / pw[i]) % 2` and lookup tables ran 25 ms).
+  Operators rather than named builtins: C, Rust, Python, Go and JavaScript all spell them so, and
+  `m & 1 << i != 0` is what an LLM writes first. Precedence is Python's and Rust's: shifts, then `&`,
+  `^`, `|`, all between `+ -` and the comparisons, so that line tests bit i (C's `&` below `==` is the
+  trap both removed); `..` stays looser, Rust's place. Ints only, `T: Num` included: on a Bool, `& | ^ ~`
+  are E-TYPE-OPERAND with the fix `and`, `or`, `!=`, `not`, which is what was meant, and the failed
+  operator types as unknown so no second error follows. `&&` stays E-LEX-CHAR ("write `and`"); `!` keeps
+  "write `not`" and adds that `~n` flips an Int's bits (Rust's `!` on an integer). Shifts are read as
+  arithmetic, as Python reads them, which keeps Int's overflow-is-an-error rule: `x << n` is x * 2^n and
+  aborts with E-RT-OVERFLOW when that does not fit (`1 << 63` aborts; Rust's release build would give a
+  negative number silently), `x >> n` is floor(x / 2^n), so 64 and past give 0 or -1 with no error. A
+  negative count is the new E-RT-SHIFT (Python's ValueError): reading it as the other shift would hide
+  the bug that made it. `& | ^ ~` work on the 64-bit two's complement and cannot fail. `&= |= ^= <<= >>=`
+  as for the other operators. `bit_count` is Python's name (`popcount`, `popcnt`, `count_ones`,
+  `ones_count` hint at it) and counts the two's complement's 1 bits, so `bit_count(-1) == 64` as Rust's
+  `count_ones` (Python counts |n|'s, which disagrees with `~`); `trailing_zeros` is Rust's name (`ctz`,
+  `countr_zero` hint), the lowest member of a mask, 64 for 0. No `bits(m)` List of members: masks are
+  for not building Lists, and `trailing_zeros` with `rest &= rest - 1` walks them. STDLIB.md "Bits" gives
+  the small-set idiom. Go: BIT_I, BIT_SK (Int literal on the right) and BIT_NOT; Rust: BitI, BitIK,
+  BitNot. Rust's native tier lowers all three inline (`ishl` is checked by shifting back; a count outside
+  0..64 or a lost bit takes the VM's step, which gives the result or the error) and `bit_count` /
+  `trailing_zeros` of an Int to `popcnt` / `ctz`. Day 9 part 1 rewritten with masks (scratch, not in
+  AoC2026), `run --release --repeat 10`, median of part 1's own time: Rust 7.4 ms (6.2 ms of compiling
+  happens on the background thread during the first call), Rust VM alone 31 ms, Go 31 ms; the
+  `List[Text]` original 96 and 280. `pass/bit_ops.loc`, `pass/bit_ops_release.loc`,
+  `fail/rt_shift_negative{,_release}.loc`, `fail/rt_shift_overflow{,_release}.loc`,
+  `fail/type_bit_bool.loc`, `fail/hint_popcount.loc`.
+
 ## Grid and Pos (AoC day 3, both implementations)
 
 AoC is full of 2D character maps. Locus code wrote them as `lines(input).map(chars)` (a List of Lists
