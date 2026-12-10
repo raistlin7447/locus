@@ -115,6 +115,16 @@ const FOREIGN_NAMES: &[(&str, &str)] = &[
     ("find_all", "use `positions(g, x)` for a Grid, or `filter(xs, f)`"),
     ("width", "use `cols(g)` for a Grid"),
     ("height", "use `rows(g)` for a Grid"),
+    ("popcount", "use `bit_count(n)`, the number of 1 bits"),
+    ("popcnt", "use `bit_count(n)`, the number of 1 bits"),
+    ("count_ones", "use `bit_count(n)`, the number of 1 bits"),
+    ("ones_count", "use `bit_count(n)`, the number of 1 bits"),
+    ("ctz", "use `trailing_zeros(n)`, the index of the lowest 1 bit"),
+    ("countr_zero", "use `trailing_zeros(n)`, the index of the lowest 1 bit"),
+    (
+        "xor",
+        "write `a ^ b`; `&`, `|`, `~`, `<<` and `>>` are the other bit operators",
+    ),
     ("Fraction", "use `frac(n, d)`, an exact fraction"),
     ("Rational", "use `frac(n, d)`, an exact fraction"),
     ("fraction", "use `frac(n, d)`, an exact fraction"),
@@ -252,5 +262,8 @@ pub fn arm_statement_after_pattern(t: &Token) -> bool {
 }
 
 fn is_assign_op(s: &str) -> bool {
-    matches!(s, "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "++=")
+    matches!(
+        s,
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "++=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+    )
 }

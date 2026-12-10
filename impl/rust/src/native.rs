@@ -618,6 +618,16 @@ extern "sysv64" fn h_text_pat(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mu
 }
 
 /// The index of `slice` in BUILTINS.
+static BIT_COUNT: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("bit_count").expect("bit_count is a builtin"));
+static TRAILING_ZEROS: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("trailing_zeros").expect("trailing_zeros is a builtin"));
+
+/// Whether builtin b is `bit_count` or `trailing_zeros`, which compile to one instruction on an Int.
+fn bit_builtin(b: u16) -> bool {
+    b as usize == *BIT_COUNT || b as usize == *TRAILING_ZEROS
+}
+
 static SLICE: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("slice").expect("slice is a builtin"));
 
@@ -883,6 +893,7 @@ fn rw(op: &Op, p: &Proto, prog: &Program) -> Rw {
         | Op::MulI { dst, a, b }
         | Op::DivI { dst, a, b }
         | Op::ModI { dst, a, b }
+        | Op::BitI { dst, a, b, .. }
         | Op::ArithF { dst, a, b, .. }
         | Op::CmpI { dst, a, b, .. }
         | Op::CmpF { dst, a, b, .. }
@@ -901,6 +912,8 @@ fn rw(op: &Op, p: &Proto, prog: &Program) -> Rw {
         | Op::MulIK { dst, a, .. }
         | Op::DivIK { dst, a, .. }
         | Op::ModIK { dst, a, .. }
+        | Op::BitIK { dst, a, .. }
+        | Op::BitNot { dst, a }
         | Op::TestTag { dst, r: a, .. }
         | Op::Field { dst, x: a, .. }
         | Op::FieldAt { dst, x: a, .. } => {
@@ -1082,7 +1095,8 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
         | Op::SubI { dst, a, b }
         | Op::MulI { dst, a, b }
         | Op::DivI { dst, a, b }
-        | Op::ModI { dst, a, b } => {
+        | Op::ModI { dst, a, b }
+        | Op::BitI { dst, a, b, .. } => {
             set(k, a, Int);
             set(k, b, Int);
             set(k, dst, Int);
@@ -1091,7 +1105,9 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
         | Op::SubIK { dst, a, .. }
         | Op::MulIK { dst, a, .. }
         | Op::DivIK { dst, a, .. }
-        | Op::ModIK { dst, a, .. } => {
+        | Op::ModIK { dst, a, .. }
+        | Op::BitIK { dst, a, .. }
+        | Op::BitNot { dst, a } => {
             set(k, a, Int);
             set(k, dst, Int);
         }
@@ -1145,6 +1161,10 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
         Op::CallDef { dst, proto, start } => {
             range(k, start, prog.protos[proto as usize].nparams);
             set(k, dst, Any);
+        }
+        Op::CallB { dst, b, n: 1, a } if bit_builtin(b) => {
+            took(k, a[0]);
+            set(k, dst, Int);
         }
         Op::CallB { dst, n, a, .. } => {
             for &r in &a[..n as usize] {
@@ -2293,6 +2313,27 @@ impl Lower<'_> {
                 self.arith_ov(op, dst, x, y, slow);
                 self.join(i, slow);
             }
+            Op::BitI { op: bop, dst, a, b } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let y = self.int(b, slow);
+                self.bit_op(bop, dst, x, y, slow);
+                self.join(i, slow);
+            }
+            Op::BitIK { op: bop, dst, a, k } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let y = self.ic(k as i64);
+                self.bit_op(bop, dst, x, y, slow);
+                self.join(i, slow);
+            }
+            Op::BitNot { dst, a } => {
+                let slow = self.b.create_block();
+                let x = self.int(a, slow);
+                let r = self.b.ins().bnot(x);
+                self.set_int(dst, r);
+                self.join(i, slow);
+            }
             Op::DivI { dst, a, b } | Op::ModI { dst, a, b } => {
                 let slow = self.b.create_block();
                 let x = self.int(a, slow);
@@ -2660,6 +2701,25 @@ impl Lower<'_> {
                     self.def_unit(x);
                 }
                 self.set_int(dst, r[1]);
+                self.jump(done);
+                self.goto(slow);
+                self.call_b(i, dst, b, 1, a);
+                self.jump(done);
+                self.goto(done);
+            }
+            Op::CallB { dst, b, n: 1, a } if bit_builtin(b) => {
+                // bit_count or trailing_zeros of an Int: one instruction; anything else is the call below.
+                let (slow, done) = (self.b.create_block(), self.b.create_block());
+                let x = self.int(a[0], slow);
+                if a[0] & TAKE != 0 {
+                    self.def_unit(a[0]);
+                }
+                let r = if b as usize == *BIT_COUNT {
+                    self.b.ins().popcnt(x)
+                } else {
+                    self.b.ins().ctz(x)
+                };
+                self.set_int(dst, r);
                 self.jump(done);
                 self.goto(slow);
                 self.call_b(i, dst, b, 1, a);
@@ -3190,6 +3250,30 @@ impl Lower<'_> {
         let ok = self.b.create_block();
         self.b.ins().brif(of, slow, &[], ok, &[]);
         self.goto(ok);
+        self.set_int(dst, r);
+    }
+
+    /// `x op y` for a bit operator. A shift count outside 0..64, and a `<<` that loses bits (overflow),
+    /// go to slow, where the VM gives the error or the result.
+    fn bit_op(&mut self, op: BinOp, dst: Reg, x: V, y: V, slow: Block) {
+        let r = match op {
+            BinOp::BitAnd => self.b.ins().band(x, y),
+            BinOp::BitOr => self.b.ins().bor(x, y),
+            BinOp::BitXor => self.b.ins().bxor(x, y),
+            _ => {
+                let fits = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, y, 64);
+                self.guard(fits, slow);
+                if op == BinOp::Shl {
+                    let r = self.b.ins().ishl(x, y);
+                    let back = self.b.ins().sshr(r, y);
+                    let same = self.b.ins().icmp(IntCC::Equal, back, x);
+                    self.guard(same, slow);
+                    r
+                } else {
+                    self.b.ins().sshr(x, y)
+                }
+            }
+        };
         self.set_int(dst, r);
     }
 

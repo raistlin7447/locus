@@ -48,7 +48,7 @@ var borrowClasses = func() [len(opNames)]borrowClass {
 		OpRange, OpGetField, OpWith, OpIndex, OpTry, OpClosure, OpTestTag, OpFieldAt, OpFail, OpRequire,
 		OpEnsure, OpTestEq, OpCheckRet, OpJmpRelease, OpReturn, OpJmpT, OpJmpFEq, OpJmpFNe, OpJmpFLt,
 		OpJmpFLe, OpJmpFGt, OpJmpFGe, OpCheckInts, OpArithF, OpCmpI, OpCmpF, OpJmpFCmpF, OpEqT, OpJmpFEqT,
-		OpConcatT, OpIndexL, OpRetCheck, OpPosArith)
+		OpConcatT, OpIndexL, OpRetCheck, OpPosArith, OpBitI, OpBitSK, OpBitNot)
 	for op := OpAddI; op <= OpModI; op++ {
 		t[op] = slotsNone
 	}

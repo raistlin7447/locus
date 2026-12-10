@@ -531,6 +531,12 @@ func (k *checker) infer(e Expr, want bool) *Ty {
 			k.expect(e.X.P(), xt, tyBool, "`not`")
 			return tyBool
 		}
+		if e.Op == "~" {
+			if !k.bitOperand(e.Pos, "~", xt) {
+				return newVar()
+			}
+			return tyInt
+		}
 		k.whenKnown(xt, func(t *Ty) {
 			if !isNum(t) && !isPos(t) {
 				k.err(e.Pos, "E-TYPE-OPERAND", k.numFix(t), "unary `-` needs Int, Float, Frac or Pos, got %s", t)
@@ -663,6 +669,11 @@ func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
 		return tyBool
 	case "+", "-", "*", "/", "%":
 		return k.arithop(pos, op, l, r)
+	case "&", "|", "^", "<<", ">>":
+		if !k.bitOperand(pos, op, l) || !k.bitOperand(pos, op, r) {
+			return newVar() // one error, not a second one about the result
+		}
+		return tyInt
 	case "++":
 		k.expect(pos, r, l, "both sides of `"+op+"` must have one type")
 		k.whenKnown(l, func(t *Ty) {
@@ -674,6 +685,27 @@ func (k *checker) binop(pos Pos, op string, l, r *Ty) *Ty {
 	}
 	k.cmpop(pos, op, l, r)
 	return tyBool
+}
+
+// boolBitFixes are the fixes for a bit operator on a Bool: the logical operator it was meant as.
+var boolBitFixes = map[string]string{"&": "write `and` for Bools", "|": "write `or` for Bools",
+	"^": "write `!=` for Bools", "~": "write `not` for Bools"}
+
+// bitOperand checks an operand of `& | ^ << >> ~`, which take Ints only, and reports whether it is one.
+func (k *checker) bitOperand(pos Pos, op string, t *Ty) bool {
+	p := t.prune()
+	if p.isVar() {
+		return k.expect(pos, t, tyInt, "`"+op+"`")
+	}
+	if p.name == "Int" && !p.rigid {
+		return true
+	}
+	fix := ""
+	if p.name == "Bool" && !p.rigid {
+		fix = boolBitFixes[op]
+	}
+	k.err(pos, "E-TYPE-OPERAND", fix, "`%s` needs Int, got %s", op, p)
+	return false
 }
 
 func isPos(t *Ty) bool  { return t.name == "Pos" && !t.rigid }

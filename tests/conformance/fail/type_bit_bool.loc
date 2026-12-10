@@ -1,0 +1,7 @@
+// expect: E-TYPE-OPERAND
+// fix: write `and` for Bools
+// `&` is a bit operator on Ints; Bools use `and`.
+def both(a: Bool, b: Bool) -> Bool
+body
+  a & b
+end both

@@ -196,6 +196,8 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
     ("lcm", &["(Int, Int) -> Int"]),
     ("sqrt", &["(Int) -> Float", "(Float) -> Float"]),
     ("isqrt", &["(Int) -> Int"]),
+    ("bit_count", &["(Int) -> Int"]),
+    ("trailing_zeros", &["(Int) -> Int"]),
     ("floor", &["(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"]),
     ("ceil", &["(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"]),
     ("round", &["(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"]),

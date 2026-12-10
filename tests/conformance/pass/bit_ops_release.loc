@@ -1,0 +1,51 @@
+// flags: --release
+// Bit operators in loops the Rust native tier compiles, checked against values computed outside Locus.
+
+// An xorshift kept to 40 bits, so no shift overflows.
+def mix(seed: Int, n: Int) -> Int
+body
+  let mask = (1 << 40) - 1
+  var h = seed & mask
+  var acc = 0
+  for i in 0..n do
+    h = h ^ (h << 13 & mask)
+    h ^= h >> 7
+    h ^= h << 17 & mask
+    acc += bit_count(h & 255) + trailing_zeros(h | 1 << 40) - (~h & 3) + (-h >> 3 & 1)
+  end for
+  acc
+end mix
+
+// Shifts by counts from 0 to 69, of a negative and a positive value: `>>` past 63 gives -1 or 0.
+def shifts(n: Int) -> Int
+body
+  var acc = 0
+  for k in 0..70 do
+    acc = acc ^ (n >> k) ^ (-n >> k)
+    if k < 40 then
+      acc = acc + (n << k)
+    end if
+  end for
+  acc
+end shifts
+
+// The members of a mask, lowest first, by clearing the lowest set bit.
+def members(m: Int) -> List[Int]
+body
+  var rest = m
+  var out = []
+  while rest != 0 do
+    out.push(trailing_zeros(rest))
+    rest &= rest - 1
+  end while
+  out
+end members
+
+test release_bits
+  var total = 0
+  for i in 0..300 do
+    total += members(i * 37 | 1 << 20).length()
+  end for
+  mix(12345, 5000) == 19931 and shifts(9999) == 3664672255374076 and total == 2253 and
+    members(21) == [0, 2, 4]
+end release_bits

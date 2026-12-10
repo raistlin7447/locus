@@ -1236,6 +1236,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                 match op {
                     UnOp::Not => self.emit(e.pos, Op::Not { dst, a }),
                     UnOp::Neg => self.emit(e.pos, Op::Neg { dst, a }),
+                    UnOp::BitNot => self.emit(e.pos, Op::BitNot { dst, a }),
                 };
             }
             ExprKind::Binary { op, l, r } => self.binary_to(e.pos, *op, l, r, dst),
@@ -1840,6 +1841,22 @@ impl<'a, 'm> Gen<'a, 'm> {
             }
             _ => {}
         }
+        if op.is_bit()
+            && let ExprKind::Int(k) = r.kind
+            && k == k as i32 as i64
+        {
+            let a = self.expr_any(l) & !TAKE;
+            self.emit(
+                pos,
+                Op::BitIK {
+                    op,
+                    dst,
+                    a,
+                    k: k as i32,
+                },
+            );
+            return;
+        }
         let (ls, rs) = (self.scalar(l), self.scalar(r));
         if ls == Scalar::Int && rs == Scalar::Int && op.is_arith() {
             if let ExprKind::Int(k) = r.kind
@@ -1948,6 +1965,11 @@ impl<'a, 'm> Gen<'a, 'm> {
     #[allow(clippy::too_many_arguments)]
     fn binop_regs(&mut self, pos: Pos, op: BinOp, ls: Scalar, rs: Scalar, a: Reg, b: Reg, dst: Reg) {
         let (a, b) = (a & !TAKE, b & !TAKE);
+        if op.is_bit() {
+            // The checker proved both sides Ints.
+            self.emit(pos, Op::BitI { op, dst, a, b });
+            return;
+        }
         if ls == rs {
             let o = match (ls, op) {
                 (Scalar::Int, BinOp::Add) => Some(Op::AddI { dst, a, b }),

@@ -258,6 +258,12 @@ pub static BUILTINS: &[Builtin] = &[
     p("lcm", 2, 2, b_lcm),
     p("sqrt", 1, 1, b_sqrt),
     p("isqrt", 1, 1, b_isqrt),
+    p("bit_count", 1, 1, |vm, a| {
+        Ok(Value::Int(arg_int(vm, "bit_count", &a[0])?.count_ones() as i64))
+    }),
+    p("trailing_zeros", 1, 1, |vm, a| {
+        Ok(Value::Int(arg_int(vm, "trailing_zeros", &a[0])?.trailing_zeros() as i64))
+    }),
     p("floor", 1, 1, |vm, a| {
         to_int_f(vm, "floor", &a[0], f64::floor, crate::frac::floor)
     }),

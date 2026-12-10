@@ -951,6 +951,12 @@ impl<'a, 'm> Checker<'a, 'm> {
                     self.expect(x.pos, xt, BOOL, "`not`");
                     return BOOL;
                 }
+                if *op == UnOp::BitNot {
+                    if !self.bit_operand(e.pos, "~", xt) {
+                        return self.c.ty.var();
+                    }
+                    return INT;
+                }
                 self.when_known(xt, Task::Neg { pos: e.pos });
                 xt
             }
@@ -1110,6 +1116,12 @@ impl<'a, 'm> Checker<'a, 'm> {
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod) {
             return self.arithop(pos, op, l, r);
         }
+        if op.is_bit() {
+            if !self.bit_operand(pos, op.as_str(), l) || !self.bit_operand(pos, op.as_str(), r) {
+                return self.c.ty.var(); // one error, not a second one about the result
+            }
+            return INT;
+        }
         if op == BinOp::Concat {
             self.expect(pos, r, l, "both sides of `++` must have one type");
             self.when_known(l, Task::Concat { pos });
@@ -1119,6 +1131,31 @@ impl<'a, 'm> Checker<'a, 'm> {
             self.pending.push(Pending::CmpOp { pos, op, l, r });
         }
         BOOL
+    }
+
+    /// Checks an operand of `& | ^ << >> ~`, which take Ints only, and reports whether it is one.
+    fn bit_operand(&mut self, pos: Pos, op: &str, t: Ty) -> bool {
+        let p = self.c.ty.prune(t);
+        if self.c.ty.is_var(p) {
+            return self.expect(pos, t, INT, &format!("`{op}`"));
+        }
+        if !self.c.ty.is_rigid(p) && self.c.ty.name(p) == "Int" {
+            return true;
+        }
+        let fix = if !self.c.ty.is_rigid(p) && self.c.ty.name(p) == "Bool" {
+            match op {
+                "&" => "write `and` for Bools",
+                "|" => "write `or` for Bools",
+                "^" => "write `!=` for Bools",
+                "~" => "write `not` for Bools",
+                _ => "",
+            }
+        } else {
+            ""
+        };
+        let msg = format!("`{op}` needs Int, got {}", self.show(p));
+        self.err(pos, "E-TYPE-OPERAND", fix, msg);
+        false
     }
 
     fn is_pos(&self, t: Ty) -> bool {

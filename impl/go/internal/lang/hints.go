@@ -87,6 +87,13 @@ var foreignNames = map[string]string{
 	"linsolve":        "use `solve(a, b)`: x with a x = b, exactly (Fracs)",
 	"lstsq":           "use `solve(a, b)`: x with a x = b, exactly (Fracs); `None` if no x fits",
 	"height":          "use `rows(g)` for a Grid",
+	"popcount":        "use `bit_count(n)`, the number of 1 bits",
+	"popcnt":          "use `bit_count(n)`, the number of 1 bits",
+	"count_ones":      "use `bit_count(n)`, the number of 1 bits",
+	"ones_count":      "use `bit_count(n)`, the number of 1 bits",
+	"ctz":             "use `trailing_zeros(n)`, the index of the lowest 1 bit",
+	"countr_zero":     "use `trailing_zeros(n)`, the index of the lowest 1 bit",
+	"xor":             "write `a ^ b`; `&`, `|`, `~`, `<<` and `>>` are the other bit operators",
 }
 
 // gridHints are fixes for a builtin called on a Grid that it does not take.
@@ -204,7 +211,7 @@ func armStatementAfterPattern(t Token) bool {
 
 func isAssignOp(s string) bool {
 	switch s {
-	case "=", "+=", "-=", "*=", "/=", "%=", "++=":
+	case "=", "+=", "-=", "*=", "/=", "%=", "++=", "&=", "|=", "^=", "<<=", ">>=":
 		return true
 	}
 	return false
@@ -216,7 +223,7 @@ func charHint(src string) string {
 	case len(src) >= 2 && src[:2] == "&&", src[0] == '&':
 		return "write `and`"
 	case src[0] == '!':
-		return "write `not`"
+		return "write `not` (on an Int, `~n` flips its bits)"
 	case src[0] == '\'':
 		return "text literals use double quotes: \"a\""
 	case src[0] == ';':

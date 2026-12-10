@@ -67,6 +67,7 @@ key and value types from later use). The rules:
 - A `var` keeps one type. List elements, `if` branches and `match` arms whose value is used share one.
 - Both sides of `+ - * / %` (Int, Float or Frac; `+ -` also two Pos), `++` (Text or List), `==` and `<`
   have the same type, except that `* / %` scale a Pos by an Int and an Int mixes with a Frac (a Frac).
+  The bit operators `& | ^ << >> ~` take Ints only.
 - A type parameter `T` has `==`, `<`, `str` and Map keys, never fields, and arithmetic only when declared
   `T: Num` (then T is Int, Float or Frac; `Num` is the only constraint). In such a def an Int literal
   takes type T where it meets one, so `var s = 0` then `s += x` sums a `List[T]`; an Int variable stays Int.
@@ -89,14 +90,16 @@ Float, Bool and Text ones); the checker makes those failures unreachable from `l
 | Placeholder | `xs.map(_.first)` is `xs.map(fn(x) => x.first)`; see below |
 | Ranges | `0..n` (excludes n), `1..=n` (includes n); bounds must be Int, in `for` too |
 | Arithmetic | `+ - * / %`; Int `/` and `%` floor like Python: `-7 / 2 == -4`, `-7 % 3 == 2` (exact: `frac(7) / 2`); on `Pos`: `p + q`, `p - q`, `-p`, `3 * p`, `p * 3`, `p / 2`, `p % 2` (per field, floored) |
+| Bits | `a & b`, `a \| b`, `a ^ b` (xor), `~a`, `a << n`, `a >> n` on Int (64-bit two's complement); `x << n` is `x * 2^n` and overflows like `*`, `x >> n` floors; a negative n aborts |
 | Concat | `"a" ++ "b"`, `[1] ++ [2]`; `+` does not join text |
 | Compare | `== != < <= > >=` (structural; lists and records compare lexicographically). No chaining |
 | Logic | `and`, `or`, `not` (Bool only, short-circuit) |
 | Error propagation | `parse(x)?` unwraps `Some`/`Ok` or returns the `None`/`Err` from the current def |
 | Block | `do let a = 1  a + 2 end do` has the value of its last expression |
 
-Precedence, loosest first: `or`, `and`, `not`, comparisons, `..`, `+ - ++`, `* / %`, unary `-`,
-then postfix (call, `.field`, `.method()`, `[index]`, `?`, `with`).
+Precedence, loosest first: `or`, `and`, `not`, comparisons, `..`, `|`, `^`, `&`, `<< >>`, `+ - ++`,
+`* / %`, unary `-` and `~`, then postfix (call, `.field`, `.method()`, `[index]`, `?`, `with`).
+The bit operators bind as in Python and Rust: `m & 1 << i != 0` is `(m & (1 << i)) != 0`.
 A call's `(` or index's `[` must be on the same line as what precedes it, and so must a binary `-`:
 a `-` that starts a line begins a new expression, so a match arm can start with `-1 ->`.
 
@@ -150,7 +153,7 @@ let total = 0                 // immutable
 let Pair(a, b) = split_pair   // destructuring (aborts if the pattern fails)
 var count = 0                 // mutable local
 count = count + 1
-count += 1                    // also -= *= /= %= ++=; `x op= v` is `x = x op v`
+count += 1                    // also -= *= /= %= ++= &= |= ^= <<= >>=; `x op= v` is `x = x op v`
 var g = grid(input)
 g[Pos(r, c)] = "#"            // element assignment on a var
 tally[key] += 1               // index expressions are evaluated once
@@ -187,8 +190,8 @@ and returns `value`. `--release` silences it.
 
 `requires` is checked on entry and `ensures` on exit, with argument values in the report.
 Runtime failures abort with a code, message, argument values, and call stack: overflow, division by
-zero, index out of range, missing map key, contract failure, pattern failure, recursion deeper than
-1,000,000 calls, `unwrap` of `None`/`Err`, and `fail(msg)`. They cannot be caught. Use `Option` and
+zero, a negative shift count, index out of range, missing map key, contract failure, pattern failure,
+recursion deeper than 1,000,000 calls, `unwrap` of `None`/`Err`, and `fail(msg)`. They cannot be caught. Use `Option` and
 `Result` for recoverable cases. When `unwrap`, a `let Some(..)` or `fail` in a `None` arm fails on what a
 call returned, the message names the line that made the `None`/`Err` and the defs it came up through.
 

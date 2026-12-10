@@ -181,6 +181,25 @@ pub enum Op {
         a: Reg,
         b: Reg,
     },
+    /// `& | ^ << >>` (op) on two Ints the checker proved.
+    BitI {
+        op: BinOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    /// `a op k` for a bit operator and an immediate k.
+    BitIK {
+        op: BinOp,
+        dst: Reg,
+        a: Reg,
+        k: i32,
+    },
+    /// `~a` on an Int.
+    BitNot {
+        dst: Reg,
+        a: Reg,
+    },
 
     Jmp {
         t: u32,
@@ -532,6 +551,9 @@ pub fn dst_of(op: &Op) -> Option<Reg> {
         | Op::CmpF { dst, .. }
         | Op::EqT { dst, .. }
         | Op::ConcatT { dst, .. }
+        | Op::BitI { dst, .. }
+        | Op::BitIK { dst, .. }
+        | Op::BitNot { dst, .. }
         | Op::TestTag { dst, .. }
         | Op::List { dst, .. }
         | Op::Data { dst, .. }

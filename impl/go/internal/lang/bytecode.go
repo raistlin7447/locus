@@ -186,6 +186,11 @@ const (
 
 	OpToIntL // A=slot; push to_int(A), parsing a Text of digits in place (LOAD; CALL_BUILTIN to_int 1)
 
+	// Bit operators on Ints the checker proved; an operator operand is 0 &, 1 |, 2 ^, 3 <<, 4 >>.
+	OpBitI   // A=operator; pop r, l (both Int); push l op r
+	OpBitSK  // A=operator, B=immediate; replace the Int on top with top op B
+	OpBitNot // replace the Int on top with ~top
+
 	// OpLoadArg loads a local as argument C of a call to the def whose proto is B, or as capture C of a
 	// closure of lambda B that only lives for one builtin call. Codegen emits it; borrow.go then turns it
 	// into LOAD_B when that parameter or capture is only read, else into LOAD. The VM never sees it.
@@ -205,7 +210,7 @@ var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "L
 	"ADD_LLS", "SUB_LLS", "MUL_LLS", "DIV_LLS", "MOD_LLS", "ADD_LKS", "SUB_LKS", "MUL_LKS", "DIV_LKS", "MOD_LKS",
 	"INDEX_LLS", "MOVE", "CONST_S", "FIELD_STORE2", "JMP_F_EQ_T_LL", "SOME_L", "SET_INDEX_L", "CHARS_NEXT",
 	"LIST_NEXT_PAIR", "POS_ARITH", "GRID_AT", "GRID_GET_OR", "GRID_HAS",
-	"TO_INT_L", "LOAD_ARG"}
+	"TO_INT_L", "BIT_I", "BIT_SK", "BIT_NOT", "LOAD_ARG"}
 
 func (o Op) String() string { return opNames[o] }
 

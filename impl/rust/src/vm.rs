@@ -135,6 +135,35 @@ pub fn mul_int(x: i64, y: i64) -> R<i64> {
     x.checked_mul(y).ok_or_else(|| overflow("*", x, y))
 }
 
+/// Bit operator op on two Ints. `x << n` is x * 2^n and `x >> n` floors x / 2^n, so a shift that loses
+/// bits off the top overflows, and a count of 64 or more is no error for `>>`.
+#[inline]
+pub(crate) fn bit_op(op: BinOp, x: i64, y: i64) -> R<i64> {
+    match op {
+        BinOp::BitAnd => Ok(x & y),
+        BinOp::BitOr => Ok(x | y),
+        BinOp::BitXor => Ok(x ^ y),
+        BinOp::Shl if (0..64).contains(&y) && (x << y) >> y == x => Ok(x << y),
+        BinOp::Shr if (0..64).contains(&y) => Ok(x >> y),
+        _ => shift_slow(op, x, y),
+    }
+}
+
+#[cold]
+pub(crate) fn shift_slow(op: BinOp, x: i64, n: i64) -> R<i64> {
+    let sym = op.as_str();
+    if n < 0 {
+        return Err(rt("E-RT-SHIFT", format!("shift by a negative count: {x} {sym} {n}")));
+    }
+    if op == BinOp::Shr {
+        return Ok(x >> 63);
+    }
+    if x != 0 {
+        return Err(overflow(sym, x, n));
+    }
+    Ok(0)
+}
+
 #[cold]
 pub(crate) fn overflow(op: &str, x: i64, y: i64) -> Box<RtErr> {
     rt("E-RT-OVERFLOW", format!("integer overflow: {x} {op} {y}"))
@@ -927,6 +956,18 @@ impl<'p> Vm<'p> {
                     let v = tri!(mod_int(int!(a), k as i64));
                     r!(dst).set_int(v);
                 }
+                Op::BitI { op, dst, a, b } => {
+                    let v = tri!(bit_op(op, int!(a), int!(b)));
+                    r!(dst).set_int(v);
+                }
+                Op::BitIK { op, dst, a, k } => {
+                    let v = tri!(bit_op(op, int!(a), k as i64));
+                    r!(dst).set_int(v);
+                }
+                Op::BitNot { dst, a } => {
+                    let v = !int!(a);
+                    r!(dst).set_int(v);
+                }
                 Op::ArithF { op, dst, a, b } => {
                     let v = arith_f(op, float!(a), float!(b));
                     r!(dst).set_float(v);
@@ -1673,6 +1714,9 @@ impl<'p> Vm<'p> {
             Op::MulIK { dst, a, k } => r!(dst).set_int(mul_int(int!(a), k as i64)?),
             Op::DivIK { dst, a, k } => r!(dst).set_int(div_int(int!(a), k as i64)?),
             Op::ModIK { dst, a, k } => r!(dst).set_int(mod_int(int!(a), k as i64)?),
+            Op::BitI { op, dst, a, b } => r!(dst).set_int(bit_op(op, int!(a), int!(b))?),
+            Op::BitIK { op, dst, a, k } => r!(dst).set_int(bit_op(op, int!(a), k as i64)?),
+            Op::BitNot { dst, a } => r!(dst).set_int(!int!(a)),
             Op::ArithF { op, dst, a, b } => r!(dst).set_float(arith_f(op, float!(a), float!(b))),
             Op::CmpI { op, dst, a, b } => r!(dst).set_bool(holds_i(op, int!(a), int!(b))),
             Op::CmpF { op, dst, a, b } => r!(dst).set_bool(holds_f(op, float!(a), float!(b))),
@@ -2109,6 +2153,11 @@ impl<'p> Vm<'p> {
         }
         if op == BinOp::Concat {
             return self.concat(a, b);
+        }
+        if op.is_bit()
+            && let (Value::Int(x), Value::Int(y)) = (a, b)
+        {
+            return Ok(Value::Int(bit_op(op, *x, *y)?));
         }
         arith(self.prog, op, a, b)
     }

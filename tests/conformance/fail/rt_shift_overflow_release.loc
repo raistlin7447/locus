@@ -1,0 +1,16 @@
+// expect: E-RT-OVERFLOW
+// flags: --release
+// message: integer overflow: 3 << 62
+// `<<` overflowing in a loop the Rust native tier compiles: the VM's error.
+def widest(x: Int) -> Int
+body
+  var m = 0
+  for k in 0..70 do
+    m = m | x << k
+  end for
+  m
+end widest
+
+test shift_overflow
+  widest(3) != 0
+end shift_overflow
