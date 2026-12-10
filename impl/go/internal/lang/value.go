@@ -2,10 +2,11 @@ package lang
 
 import (
 	"fmt"
+	"hash/maphash"
 	"maps"
 	"math"
+	"math/bits"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -303,20 +304,29 @@ func keepWhere(xs []Value, keep []bool) []Value {
 }
 
 // keyIndex maps a key to its position in a Map's or Set's slice. Int keys, the common case, live in
-// an intTable, which hashes a word instead of hkey's string-bearing struct; so do the packed values of
-// one constructor (the first one added), keyed by their N, and texts of up to 7 bytes, keyed by their
-// bytes and length (shortKey). Longer texts live in a map keyed by the string itself.
+// an intTable, which hashes a word; so do the packed values of one constructor (the first one added),
+// keyed by their N, and texts of up to 7 bytes, keyed by their bytes and length (shortKey). Longer
+// texts live in a map keyed by the string itself. Every other key lives in hashed (hashTable), which
+// get and getOrPut search by comparing the keys at the positions it holds, so they take the slice the
+// positions index.
 type keyIndex struct {
 	ints   intTable
 	pk     unsafe.Pointer // the packed header whose values live in packs
 	packs  intTable
 	shorts intTable
 	texts  map[string]int
-	other  map[hkey]int
+	hashed *hashTable // nil until a key of another kind is added
 }
 
-// table is the intTable that holds v and v's key in it, or nil for texts and other. With put, a packed
-// v claims packs if no constructor has.
+// hashTable maps keyHash of a key to its position. Two keys whose hashes collide are told apart by
+// keyEq: the first one added lives in first, later ones in clash.
+type hashTable struct {
+	first intTable
+	clash map[int64][]int32
+}
+
+// table is the intTable that holds v and v's key in it, or nil for texts and hashed keys. With put, a
+// packed v claims packs if no constructor has.
 func (x *keyIndex) table(v Value, put bool) (*intTable, int64) {
 	if v.IsInt() {
 		return &x.ints, v.N
@@ -366,7 +376,8 @@ func le32(s string) uint32 {
 	return uint32(s[0]) | uint32(s[1])<<8 | uint32(s[2])<<16 | uint32(s[3])<<24
 }
 
-func (x *keyIndex) get(v Value) (int, bool) {
+// get returns v's position; keys is the slice the positions index.
+func (x *keyIndex) get(v Value, keys []Value) (int, bool) {
 	if t, k := x.table(v, false); t != nil {
 		return t.get(k)
 	}
@@ -377,12 +388,14 @@ func (x *keyIndex) get(v Value) (int, bool) {
 		i, ok := x.texts[v.S()]
 		return i, ok
 	}
-	i, ok := x.other[keyOf(v)]
-	return i, ok
+	if x.hashed == nil {
+		return 0, false
+	}
+	return x.hashed.get(int64(keyHash(v)), v, keys)
 }
 
 // getOrPut returns v's position if present; otherwise it records v at position at and reports false.
-func (x *keyIndex) getOrPut(v Value, at int) (int, bool) {
+func (x *keyIndex) getOrPut(v Value, at int, keys []Value) (int, bool) {
 	if t, k := x.table(v, true); t != nil {
 		return t.getOrPut(k, at)
 	}
@@ -400,17 +413,13 @@ func (x *keyIndex) getOrPut(v Value, at int) (int, bool) {
 		x.texts[s] = at
 		return 0, false
 	}
-	if x.other == nil {
-		x.other = map[hkey]int{}
+	if x.hashed == nil {
+		x.hashed = &hashTable{}
 	}
-	k := keyOf(v)
-	if i, ok := x.other[k]; ok {
-		return i, true
-	}
-	x.other[k] = at
-	return 0, false
+	return x.hashed.getOrPut(int64(keyHash(v)), v, at, keys)
 }
 
+// put records v, which is not yet in the index, at position i.
 func (x *keyIndex) put(v Value, i int) {
 	if t, k := x.table(v, true); t != nil {
 		t.put(k, i)
@@ -427,13 +436,14 @@ func (x *keyIndex) put(v Value, i int) {
 		x.texts[v.S()] = i
 		return
 	}
-	if x.other == nil {
-		x.other = map[hkey]int{}
+	if x.hashed == nil {
+		x.hashed = &hashTable{}
 	}
-	x.other[keyOf(v)] = i
+	x.hashed.put(int64(keyHash(v)), i)
 }
 
-func (x *keyIndex) del(v Value) {
+// del removes v, which is in the index at position i.
+func (x *keyIndex) del(v Value, i int) {
 	if t, k := x.table(v, false); t != nil {
 		t.del(k)
 		return
@@ -446,12 +456,95 @@ func (x *keyIndex) del(v Value) {
 		}
 		return
 	}
-	delete(x.other, keyOf(v))
+	x.hashed.del(int64(keyHash(v)), i)
 }
 
 func (x *keyIndex) clone() keyIndex {
-	return keyIndex{ints: x.ints.clone(), pk: x.pk, packs: x.packs.clone(), shorts: x.shorts.clone(),
-		texts: maps.Clone(x.texts), other: maps.Clone(x.other)}
+	c := keyIndex{ints: x.ints.clone(), pk: x.pk, packs: x.packs.clone(), shorts: x.shorts.clone(),
+		texts: maps.Clone(x.texts)}
+	if x.hashed != nil {
+		c.hashed = x.hashed.clone()
+	}
+	return c
+}
+
+// The hashTable methods take h, the keyHash of the key v.
+
+func (t *hashTable) get(h int64, v Value, keys []Value) (int, bool) {
+	if i, ok := t.first.get(h); ok {
+		if keyEq(keys[i], v) {
+			return i, true
+		}
+		for _, j := range t.clash[h] {
+			if keyEq(keys[j], v) {
+				return int(j), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// getOrPut returns v's position if present; otherwise it records v at position at and reports false.
+func (t *hashTable) getOrPut(h int64, v Value, at int, keys []Value) (int, bool) {
+	i, ok := t.first.getOrPut(h, at)
+	if !ok {
+		return 0, false
+	}
+	if keyEq(keys[i], v) {
+		return i, true
+	}
+	for _, j := range t.clash[h] {
+		if keyEq(keys[j], v) {
+			return int(j), true
+		}
+	}
+	t.addClash(h, at)
+	return 0, false
+}
+
+// put records a key that is not yet in the table at position i.
+func (t *hashTable) put(h int64, i int) {
+	if _, ok := t.first.getOrPut(h, i); ok {
+		t.addClash(h, i)
+	}
+}
+
+func (t *hashTable) addClash(h int64, at int) {
+	if t.clash == nil {
+		t.clash = map[int64][]int32{}
+	}
+	t.clash[h] = append(t.clash[h], int32(at))
+}
+
+// del removes the key at position i.
+func (t *hashTable) del(h int64, i int) {
+	c := t.clash[h]
+	if j, _ := t.first.get(h); j == i {
+		if len(c) == 0 {
+			t.first.del(h)
+			return
+		}
+		t.first.put(h, int(c[len(c)-1]))
+		c = c[:len(c)-1]
+	} else if k := slices.Index(c, int32(i)); k >= 0 {
+		c = slices.Delete(c, k, k+1)
+	}
+	if len(c) == 0 {
+		delete(t.clash, h)
+	} else {
+		t.clash[h] = c
+	}
+}
+
+func (t *hashTable) clone() *hashTable {
+	c := &hashTable{first: t.first.clone()}
+	if t.clash != nil {
+		c.clash = make(map[int64][]int32, len(t.clash))
+		for h, p := range t.clash {
+			c.clash[h] = slices.Clone(p)
+		}
+	}
+	return c
 }
 
 type HeapObj struct {
@@ -896,124 +989,163 @@ func cloneShallow(v Value) Value {
 
 // ---- hashing ----
 
-type hkey struct {
-	k uint8
-	c int32
-	n int64
-	s string
+// Keys that are not Ints, packed values or Texts live in keyIndex's hashed table under keyHash, a hash
+// of the value's structure, and a hit is confirmed with keyEq against the stored key: no key is turned
+// into text. keyEq is exact structural equality. Unlike ==, a Float compares by its bits (NaN finds
+// NaN, -0.0 is not 0.0) and an Int is never a Frac; Sets and Maps compare regardless of order.
+
+var hashSeed = maphash.MakeSeed()
+
+const hashMul = 0x9E3779B97F4A7C15
+
+// mix64 spreads x's bits over the whole word (the splitmix64 finalizer).
+func mix64(x uint64) uint64 {
+	x ^= x >> 30
+	x *= 0xBF58476D1CE4E5B9
+	x ^= x >> 27
+	x *= 0x94D049BB133111EB
+	return x ^ x>>31
 }
 
-const (
-	hkInt uint8 = iota + 1
-	hkBool
-	hkFloat
-	hkUnit
-	hkData1
-	hkData2
-	hkEnc
-	hkFrac
-)
+// hashStep folds the next part's hash x into h; the order of the parts matters.
+func hashStep(h, x uint64) uint64 { return (bits.RotateLeft64(h, 27) ^ x) * hashMul }
 
-func keyOf(v Value) hkey {
-	switch v.K() {
-	case KInt:
-		return hkey{k: hkInt, n: v.N}
-	case KBool:
-		return hkey{k: hkBool, n: v.N}
-	case KFloat:
-		return hkey{k: hkFloat, n: v.N}
-	case KUnit:
-		return hkey{k: hkUnit}
-	case KFrac:
-		if f := v.fr(); f.d == int64(int32(f.d)) {
-			return hkey{k: hkFrac, c: int32(f.d), n: f.n}
-		}
-	case KData:
-		switch n := v.nfields(); {
-		case n == 1 && v.field(0).IsInt():
-			return hkey{k: hkData1, c: int32(v.tag()), n: v.field(0).N}
-		case n == 2 && v.field(0).IsInt() && v.field(1).IsInt():
-			a, b := v.field(0).N, v.field(1).N
-			if a == int64(int32(a)) && b == int64(int32(b)) {
-				return hkey{k: hkData2, c: int32(v.tag()), n: a<<32 | int64(uint32(b))}
-			}
-		}
+// partHash is keyHash for an element or field, with Ints taken as they are.
+func partHash(x Value) uint64 {
+	if x.IsInt() {
+		return uint64(x.N)
 	}
-	var sb strings.Builder
-	encode(&sb, v)
-	return hkey{k: hkEnc, s: sb.String()}
+	return keyHash(x)
 }
 
-func encode(sb *strings.Builder, v Value) {
-	switch v.K() {
+// keyHash is the same for any two values keyEq calls equal.
+func keyHash(v Value) uint64 {
+	k := v.K()
+	h := uint64(k+1) * hashMul
+	switch k {
 	case KText:
-		sb.WriteString(strconv.Quote(v.S()))
+		return maphash.String(hashSeed, v.S())
 	case KData:
-		sb.WriteString("#")
-		sb.WriteString(strconv.Itoa(v.tag()))
-		sb.WriteString("(")
+		h = hashStep(h, uint64(v.tag()))
 		for i := 0; i < v.nfields(); i++ {
-			encode(sb, v.field(i))
-			sb.WriteString(",")
+			h = hashStep(h, partHash(v.field(i)))
 		}
-		sb.WriteString(")")
 	case KList:
-		sb.WriteString("[")
 		for _, x := range v.L().items {
-			encode(sb, x)
-			sb.WriteString(",")
+			h = hashStep(h, partHash(x))
 		}
-		sb.WriteString("]")
 	case KSet:
-		// order-independent: sort encoded members
-		parts := make([]string, 0, v.St().n())
+		var sum uint64
 		for _, x := range v.St().live() {
-			var s strings.Builder
-			encode(&s, x)
-			parts = append(parts, s.String())
+			sum += mix64(partHash(x))
 		}
-		sort.Strings(parts)
-		sb.WriteString("{" + strings.Join(parts, ",") + "}")
+		h = hashStep(h, sum)
 	case KMap:
-		parts := make([]string, 0, v.M().n())
+		var sum uint64
 		vals := v.M().liveVals()
-		for i, k := range v.M().live() {
-			var s strings.Builder
-			encode(&s, k)
-			s.WriteString(":")
-			encode(&s, vals[i])
-			parts = append(parts, s.String())
+		for i, x := range v.M().live() {
+			sum += mix64(hashStep(partHash(x), partHash(vals[i])))
 		}
-		sort.Strings(parts)
-		sb.WriteString("{" + strings.Join(parts, ",") + "}")
+		h = hashStep(h, sum)
 	case KGrid:
 		g := v.G()
-		fmt.Fprintf(sb, "G%d,%d[", g.rows, g.cols)
+		h = hashStep(hashStep(h, uint64(g.rows)), uint64(g.cols))
 		for _, x := range g.cells {
-			encode(sb, x)
-			sb.WriteString(",")
+			h = hashStep(h, partHash(x))
 		}
-		sb.WriteString("]")
 	case KRange:
-		fmt.Fprintf(sb, "%d..%d", v.R().lo, v.R().hi)
+		h = hashStep(hashStep(h, uint64(v.R().lo)), uint64(v.R().hi))
 	case KFrac:
-		sb.WriteString(fracShow(v.fr().n, v.fr().d))
+		h = hashStep(hashStep(h, uint64(v.fr().n)), uint64(v.fr().d))
 	default:
-		fmt.Fprintf(sb, "%d:%d", v.K(), v.N)
+		h = hashStep(h, uint64(v.N))
 	}
+	return mix64(h)
+}
+
+// keyEq reports whether a and b are the same key.
+func keyEq(a, b Value) bool {
+	if a == b {
+		return true
+	}
+	k := a.K()
+	if k != b.K() {
+		return false
+	}
+	switch k {
+	case KText:
+		return a.S() == b.S()
+	case KData:
+		n := a.nfields()
+		if a.tag() != b.tag() || n != b.nfields() {
+			return false
+		}
+		for i := 0; i < n; i++ {
+			if !keyEq(a.field(i), b.field(i)) {
+				return false
+			}
+		}
+		return true
+	case KList:
+		return keysEq(a.L().items, b.L().items)
+	case KSet:
+		x, y := a.St(), b.St()
+		if x.n() != y.n() {
+			return false
+		}
+		for _, it := range x.live() {
+			if !y.has(it) {
+				return false
+			}
+		}
+		return true
+	case KMap:
+		x, y := a.M(), b.M()
+		if x.n() != y.n() {
+			return false
+		}
+		xv := x.liveVals()
+		for i, k := range x.live() {
+			if v, ok := y.get(k); !ok || !keyEq(v, xv[i]) {
+				return false
+			}
+		}
+		return true
+	case KGrid:
+		x, y := a.G(), b.G()
+		return x.rows == y.rows && x.cols == y.cols && keysEq(x.cells, y.cells)
+	case KRange:
+		return *a.R() == *b.R()
+	case KFrac:
+		return a.fr().n == b.fr().n && a.fr().d == b.fr().d
+	}
+	return a.N == b.N
+}
+
+func keysEq(x, y []Value) bool {
+	if len(x) != len(y) {
+		return false
+	}
+	for i := range x {
+		if x[i] != y[i] && !keyEq(x[i], y[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- map / set operations ----
 
-func (m *MapObj) get(k Value) (Value, bool) {
-	if i, ok := m.idx.get(k); ok {
-		return m.vals[i], true
+func (m *MapObj) get(k Value) (v Value, ok bool) {
+	i, ok := m.idx.get(k, m.keys)
+	if ok {
+		v = m.vals[i]
 	}
-	return Value{}, false
+	return
 }
 
 func (m *MapObj) set(k, v Value) {
-	if i, ok := m.idx.getOrPut(k, len(m.keys)); ok {
+	if i, ok := m.idx.getOrPut(k, len(m.keys), m.keys); ok {
 		m.vals[i] = v
 		return
 	}
@@ -1056,11 +1188,11 @@ func (m *MapObj) compact() {
 }
 
 func (m *MapObj) remove(k Value) bool {
-	i, ok := m.idx.get(k)
+	i, ok := m.idx.get(k, m.keys)
 	if !ok {
 		return false
 	}
-	m.idx.del(k)
+	m.idx.del(k, i)
 	if i == len(m.keys)-1 {
 		// The last key: drop it, and any holes it leaves at the end.
 		n := i
@@ -1100,10 +1232,10 @@ func (m *MapObj) keepWhere(keep []bool) {
 	}
 }
 
-func (s *SetObj) has(v Value) bool { _, ok := s.idx.get(v); return ok }
+func (s *SetObj) has(v Value) bool { _, ok := s.idx.get(v, s.items); return ok }
 
 func (s *SetObj) add(v Value) bool {
-	if _, ok := s.idx.getOrPut(v, len(s.items)); ok {
+	if _, ok := s.idx.getOrPut(v, len(s.items), s.items); ok {
 		return false
 	}
 	s.items = append(s.items, share(v))
@@ -1149,11 +1281,11 @@ func (s *SetObj) keepWhere(keep []bool) {
 }
 
 func (s *SetObj) remove(v Value) bool {
-	i, ok := s.idx.get(v)
+	i, ok := s.idx.get(v, s.items)
 	if !ok {
 		return false
 	}
-	s.idx.del(v)
+	s.idx.del(v, i)
 	if i == len(s.items)-1 {
 		n := i
 		for n > 0 && s.holes.isDead(n-1) {
@@ -1550,3 +1682,13 @@ const (
 	pairID
 	posID
 )
+
+// layoutPad is 32 bytes of code that only keeps (*VM).run, the dispatch loop, starting on a 64-byte
+// boundary; at 32 mod 64 the same instructions make AoC 2026 days 3 and 9 2-5% slower (DESIGN.md,
+// "Composite map keys"). After changing this package, check the address `go tool nm` gives for
+// lang.(*VM).run and keep or drop the pad so that it is a multiple of 64.
+//
+//go:noinline
+func layoutPad(x int) int { return x*3 + 1 }
+
+var _ = layoutPad(1)

@@ -857,6 +857,38 @@ In fresh runs (`timings.ps1`, 11 runs, release) day 7 is 1.97 / 13.89 to 1.63 / 
 1.59 / 9.95 to 1.53 / 9.81 ms in Rust, where compiling to native code dominates part 2. Every other day
 is level in both, warm A/B and fresh.
 
+### Composite map keys (AoC 2026 day 10, Go)
+
+Day 10 part 2's A* keeps a Map from each joint state, a `List[Int]` of robot cells, to its best cost.
+Go keyed every value that is not an Int, a packed record or a Text by `encode`, which wrote the value
+out as text with `fmt.Fprintf` (`%d:%d` per Int), then used that string as a Go map key. `encode` was
+29% of part 2's profile, most of it `fmt`.
+
+- **Go: a structural hash, confirmed by structural equality.** `keyHash` folds a value's parts into
+  64 bits (Int elements as they are, Texts through `hash/maphash`, Sets and Maps as a sum of their
+  members' mixed hashes, so order does not matter). `hashTable` maps that hash to the key's position
+  in the Map's or Set's key slice (an `intTable`), and a hit is confirmed with `keyEq` against the
+  stored key, so `get` and `getOrPut` take that slice. Keys whose hashes collide are kept apart in
+  `clash`. `keyEq` is the equality `encode` gave: structural, Floats by their bits (NaN finds NaN,
+  -0.0 is not 0.0), an Int never a Frac. The table hangs off `keyIndex` by a pointer, allocated with
+  the first such key, because an inline one made every Map 64 bytes bigger and Map-heavy days slower.
+- **Rust already did this.** `key_hash` and `key_eq` (value.rs) hash and compare structurally into an
+  open-addressing `KeyIndex`; nothing is formatted. It was not changed.
+
+Day 10 part 2, release, warm, interleaved medians: 1412 to 681 ms (both modes about 0.48 of before).
+`pass/composite_keys.loc` pins List, record, Option, Set and Map keys, element order, removal,
+compaction and copies; `TestHashClash` gives every key one hash to exercise `clash`.
+
+The change moved code. `(*VM).run` started at 32 mod 64 instead of on a 64-byte boundary, and with
+the same instructions days 3 and 9 ran 2-5% slower. A throwaway build that shifted it back made them
+level again, so `layoutPad` at the end of value.go keeps `run` on the boundary. Check
+`go tool nm bin\go\locus.exe` for `lang.(*VM).run` after changing the package. Linking with
+`-funcalign=64` keeps every function aligned instead: days 3 and 9 ran 1-2% faster than before, but
+day 7 default mode ran 6% slower in its linear solver, whose code is unchanged, so it was not taken.
+What is left: day 7 parts 1-2 are 0-3% slower and day 5 part 2 2.5-4% slower. Go benchmarks of
+`get`/`getOrPut` on the same Text and Int keys run level against the old source, so that is code
+placement in the VM, not the key path.
+
 ### `slice` of a Text (AoC 2025 day 2, both implementations)
 
 Brute-forcing 2025 day 2 slices 2.8M short texts per part: part 1 compares `slice(s, 0, n / 2)` with
