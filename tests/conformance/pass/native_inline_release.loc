@@ -1,0 +1,83 @@
+// flags: --release
+// What the Rust native tier does in place: `contains` on a List, word by word for a value without an
+// object, and calls of small defs lowered into the caller. Each must give the VM's answers.
+
+type Shape = union
+  Dot
+  Line(len: Int)
+  Cell(r: Int, ch: Text)
+end Shape
+
+def ek(p: Pos, d: Pos) -> Pos
+body
+  2 * p + Pos(1, 1) + d
+end ek
+
+def links(s: Text) -> List[Pos]
+body
+  match s
+    "|" -> [Pos(-1, 0), Pos(1, 0)]
+    "-" -> [Pos(0, -1), Pos(0, 1)]
+    _ -> []
+  end match
+end links
+
+def bit(m: Int, i: Int) -> Bool
+body
+  (m / [1, 2, 4, 8][i]) % 2 == 1
+end bit
+
+def has(xs: List[Int], x: Int) -> Bool
+body
+  xs.contains(x)
+end has
+
+def walk(n: Int) -> Int
+body
+  var total = 0
+  for i in 0..n do
+    let p = ek(Pos(i % 7, i % 3), Pos(1, -1))
+    if links(if i % 2 == 0 then "|" else "-" end if).contains(Pos(0, 1)) then
+      total += 1
+    end if
+    if bit(i % 16, i % 4) then
+      total += p.r
+    end if
+    if has([3, 5, 9], i % 11) then
+      total += 100
+    end if
+  end for
+  total
+end walk
+
+test contains_by_kind
+  [1, 2, 3].contains(2) and not [1, 2, 3].contains(4) and [true].contains(true) and not [false].contains(true)
+    and ["a", "bc", ""].contains("bc") and ["a", "bc", ""].contains("") and not ["ab"].contains("a")
+    and ["a long text past fourteen bytes"].contains("a long text past fourteen bytes")
+    and not ["a long text past fourteen bytes"].contains("a")
+    and [Pos(1, 2), Pos(-3, 4)].contains(Pos(-3, 4)) and not [Pos(1, 2)].contains(Pos(2, 1))
+    and [Pos(3_000_000_000, 1), Pos(1, 1)].contains(Pos(1, 1))
+    and [Pos(3_000_000_000, 1)].contains(Pos(3_000_000_000, 1)) and not [Pos(3_000_000_000, 1)].contains(Pos(1, 1))
+    and [Some(1), None].contains(None) and [Some(1), None].contains(Some(1)) and not [Some(2)].contains(Some(1))
+    and [Some("x")].contains(Some("x")) and not [Some("x")].contains(Some("y"))
+    and [Dot, Line(3)].contains(Line(3)) and not [Dot, Line(3)].contains(Line(4)) and [Line(3), Dot].contains(Dot)
+    and [Cell(1, "a")].contains(Cell(1, "a")) and not [Cell(1, "a")].contains(Cell(1, "b"))
+    and [Pair("a", 1)].contains(Pair("a", 1)) and [1.5, 2.5].contains(2.5) and not [1.5].contains(2.0)
+    and [frac(3), frac(1, 2)].contains(frac(3)) and [[1], [2, 3]].contains([2, 3])
+end contains_by_kind
+
+test contains_beyond_lists
+  (1..5).contains(4) and set_of([1, 2]).contains(2) and "abc".contains("bc") and map_of([pair(1, 2)]).contains(1)
+    and grid("ab").contains(Pos(0, 1)) and not [].contains(1)
+end contains_beyond_lists
+
+test inlined_defs
+  walk(20000) == (0..20000).map(fn(i) => do
+    let p = 2 * Pos(i % 7, i % 3) + Pos(1, 1) + Pos(1, -1)
+    let a = if i % 2 == 1 then 1 else 0 end if
+    let m = i % 16
+    let b = if (m / [1, 2, 4, 8][i % 4]) % 2 == 1 then p.r else 0 end if
+    let c = if [3, 5, 9].contains(i % 11) then 100 else 0 end if
+    a + b + c
+  end do).sum()
+end inlined_defs

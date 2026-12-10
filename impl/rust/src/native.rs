@@ -570,6 +570,10 @@ enum MutOn {
     Set,
 }
 
+/// The index of `contains` in BUILTINS.
+static CONTAINS: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("contains").expect("contains is a builtin"));
+
 /// The index of `to_int` in BUILTINS.
 static TO_INT: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("to_int").expect("to_int is a builtin"));
@@ -1592,6 +1596,7 @@ impl Compiler {
                 sigs,
                 entry,
                 consts: Default::default(),
+                inlined: 0,
             };
             l.entry(regs, ent, &fl);
             l.body(&fl);
@@ -1772,7 +1777,30 @@ struct Lower<'a> {
     sigs: Sigs,
     entry: Block,
     consts: std::collections::HashMap<i64, V>,
+    /// Instructions of callees lowered in place so far (`inline_def`).
+    inlined: usize,
 }
+
+/// A proto's own part of `Lower` (with `p`), swapped out while a callee's body is lowered in place.
+struct Frame {
+    pid: u32,
+    var: Vec<Variable>,
+    sp: V,
+    m_reg: Vec<MemFlagsData>,
+    k: Vec<K>,
+    after: Vec<K>,
+    caps: V,
+    blk: Vec<Option<Block>>,
+    err: Block,
+    fail: Block,
+    ret: Block,
+    rel: Vec<bool>,
+}
+
+/// The most instructions a def may have to be lowered in place at its calls, and the most a function
+/// takes in from all its calls.
+const INLINE_MAX: usize = 64;
+const INLINE_BUDGET: usize = 640;
 
 impl Lower<'_> {
     /// The constant v, made once in the entry block (which dominates every use).
@@ -2644,6 +2672,7 @@ impl Lower<'_> {
                 self.branch_unless(i, c, t, slow);
                 return true;
             }
+            Op::CallDef { dst, proto, start } if self.can_inline(proto) => self.inline_def(i, dst, proto, start),
             Op::CallDef { dst, proto, start } => self.call_def(i, dst, proto, start),
             Op::CallB { dst, b, n: 1, a } if b as usize == *TO_INT => {
                 // to_int of a short Text of digits parses in h_to_int; anything else is the call below.
@@ -2667,6 +2696,7 @@ impl Lower<'_> {
                 self.goto(done);
             }
             Op::CallB { dst, b, n: 3, a } if b as usize == *SLICE => self.slice_t(i, dst, b, a),
+            Op::CallB { dst, b, n: 2, a } if b as usize == *CONTAINS => self.list_contains(i, dst, b, a),
             Op::CallB { dst, b, n, a } => self.call_b(i, dst, b, n, a),
             Op::Global { dst, g } => {
                 // A constant already computed is read in place; the first read computes it in the VM.
@@ -2824,6 +2854,86 @@ impl Lower<'_> {
             }
         }
         false
+    }
+
+    /// `xs.contains(x)` on a List, for an x without an object: equal values of those kinds have the same
+    /// variant and the same words (`equal`), less padding, so the elements are compared word by word
+    /// under a mask for x's kind. An element with an object (which could be a Frac equal to an Int) or
+    /// anything else goes to the builtin, as does any other `contains`.
+    fn list_contains(&mut self, i: usize, dst: Reg, b: u16, a: [Reg; 3]) {
+        let (slow, done) = (self.b.create_block(), self.b.create_block());
+        let (llo, lhi) = self.rd(a[0]);
+        let is_list = self.is_tag(llo, T_LIST);
+        self.guard(is_list, slow);
+        let (xlo, xhi) = self.rd(a[1]);
+        let t = self.tag(xlo);
+        // Per kind of x: the bits of the first word and of the second that make the value.
+        let eq = |l: &mut Self, k: i64| l.b.ins().icmp_imm_s(IntCC::Equal, t, k);
+        let (is_bool, is_int, is_somei) = (eq(self, T_BOOL), eq(self, T_INT), eq(self, T_SOMEI));
+        let (is_st, is_somes, is_tag) = (eq(self, T_STEXT), eq(self, T_SOMES), eq(self, 5));
+        let (is_rec2, is_rec1) = (eq(self, T_REC2), eq(self, T_REC1));
+        let int_like = self.b.ins().bor(is_int, is_somei);
+        let text = self.b.ins().bor(is_st, is_somes);
+        let rec = self.b.ins().bor(is_rec2, is_rec1);
+        let recs = self.b.ins().bor(rec, is_tag);
+        let ok = self.b.ins().bor(int_like, text);
+        let ok = self.b.ins().bor(ok, recs);
+        let ok = self.b.ins().bor(ok, is_bool);
+        self.guard(ok, slow);
+        let all = self.ic(-1);
+        let (m_ff, m_ffff, m_rec) = (self.ic(0xFF), self.ic(0xFFFF), self.ic(REC_MASK));
+        let z = self.ic(0);
+        let mlo = self.b.ins().select(int_like, m_ff, all);
+        let mlo = self.b.ins().select(is_bool, m_ffff, mlo);
+        let mlo = self.b.ins().select(recs, m_rec, mlo);
+        let no_hi = self.b.ins().bor(is_bool, is_tag);
+        let mhi = self.b.ins().select(no_hi, z, all);
+        let xl = self.b.ins().band(xlo, mlo);
+        let xh = self.b.ins().band(xhi, mhi);
+        let vec = self.b.ins().iadd_imm_s(lhi, self.lay.list_val as i64);
+        let len = self.load(vec, self.lay.vec_len);
+        let data = self.load(vec, self.lay.vec_ptr);
+        let end = self.b.ins().ishl_imm_s(len, 4);
+        let end = self.b.ins().iadd(data, end);
+        let (head, body, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let fin = self.b.create_block();
+        self.b.append_block_param(head, I64);
+        self.b.append_block_param(fin, I8);
+        self.b.ins().jump(head, &[BlockArg::Value(data)]);
+        self.b.switch_to_block(head);
+        let at = self.b.block_params(head)[0];
+        let past = self.b.ins().icmp(IntCC::Equal, at, end);
+        let no = self.b.ins().iconst(I8, 0);
+        self.b.ins().brif(past, fin, &[BlockArg::Value(no)], body, &[]);
+        self.goto(body);
+        let elo = self.load(at, 0);
+        let ehi = self.load(at, 8);
+        let el = self.b.ins().band(elo, mlo);
+        let eh = self.b.ins().band(ehi, mhi);
+        let same_lo = self.b.ins().icmp(IntCC::Equal, el, xl);
+        let same_hi = self.b.ins().icmp(IntCC::Equal, eh, xh);
+        let same = self.b.ins().band(same_lo, same_hi);
+        let yes = self.b.ins().iconst(I8, 1);
+        self.b.ins().brif(same, fin, &[BlockArg::Value(yes)], next, &[]);
+        self.goto(next);
+        let et = self.tag(elo);
+        let obj = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, et, T_RC);
+        let at1 = self.b.ins().iadd_imm_s(at, 16);
+        self.b.ins().brif(obj, slow, &[], head, &[BlockArg::Value(at1)]);
+        self.b.seal_block(head);
+        self.goto(fin);
+        let found = self.b.block_params(fin)[0];
+        for &r in &a[..2] {
+            if r & TAKE != 0 {
+                self.set(r & !TAKE, z, z);
+            }
+        }
+        self.set_bool(dst, found);
+        self.jump(done);
+        self.goto(slow);
+        self.call_b(i, dst, b, 2, a);
+        self.jump(done);
+        self.goto(done);
     }
 
     /// `Op::CallB` through h_callb.
@@ -3691,6 +3801,152 @@ impl Lower<'_> {
             self.set(dst, dlo, dhi);
             self.jump(done);
         }
+        self.goto(slow);
+        self.step(i);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// Whether a call of proto is lowered in place: a small def that calls no def itself and has no loop
+    /// (so it cannot recurse, and its code is about the size of a call), within the function's budget.
+    fn can_inline(&self, proto: u32) -> bool {
+        let c = &self.prog.protos[proto as usize];
+        let n = c.code.len();
+        n > 0
+            && n <= INLINE_MAX
+            && self.inlined + n <= INLINE_BUDGET
+            && proto != self.pid
+            && (self.release || !(c.prov_ret || !c.prov_sites.is_empty()))
+            && c.code
+                .iter()
+                .enumerate()
+                .all(|(j, op)| !matches!(op, Op::CallDef { .. }) && !is_back_edge(op, j))
+    }
+
+    fn swap_frame(&mut self, fp: &mut Frame) {
+        std::mem::swap(&mut self.pid, &mut fp.pid);
+        std::mem::swap(&mut self.var, &mut fp.var);
+        std::mem::swap(&mut self.sp, &mut fp.sp);
+        std::mem::swap(&mut self.m_reg, &mut fp.m_reg);
+        std::mem::swap(&mut self.k, &mut fp.k);
+        std::mem::swap(&mut self.after, &mut fp.after);
+        std::mem::swap(&mut self.caps, &mut fp.caps);
+        std::mem::swap(&mut self.blk, &mut fp.blk);
+        std::mem::swap(&mut self.err, &mut fp.err);
+        std::mem::swap(&mut self.fail, &mut fp.fail);
+        std::mem::swap(&mut self.ret, &mut fp.ret);
+        std::mem::swap(&mut self.rel, &mut fp.rel);
+    }
+
+    /// A call of a small def (`can_inline`) lowered in place: the callee's instructions run on a spill
+    /// area of their own in this function, so its slow paths are the VM's handlers on its own registers,
+    /// and an error adds its frame and then this one to the trace, as a native call does. The checks of
+    /// a call's depth stay; when they fail, the VM makes the call (and reports the error).
+    fn inline_def(&mut self, i: usize, dst: Reg, proto: u32, start: Reg) {
+        let prog = self.prog;
+        let c = &prog.protos[proto as usize];
+        self.inlined += c.code.len();
+        let fl = flow(c, prog, self.release);
+        let (slow, done, cont) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(cont, I64);
+        self.b.append_block_param(cont, I64);
+        let sp = self.b.ins().get_stack_pointer(I64);
+        let lim = self.b.ins().load(I64, self.m_vm, self.vm, OFF_STACK_LIMIT as i32);
+        let deep_ok = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, sp, lim);
+        let nd = self.b.ins().load(I64, self.m_vm, self.vm, OFF_NDEPTH as i32);
+        let nm = self.b.ins().load(I64, self.m_vm, self.vm, OFF_NMAX as i32);
+        let room = self.b.ins().icmp(IntCC::SignedLessThan, nd, nm);
+        let ok = self.b.ins().band(deep_ok, room);
+        self.guard(ok, slow);
+        let nd1 = self.b.ins().iadd_imm_s(nd, 1);
+        self.b.ins().store(self.m_vm, nd1, self.vm, OFF_NDEPTH as i32);
+        // The arguments move into the callee's parameters.
+        let np = c.nparams;
+        let args: Vec<(V, V)> = (start..start + np).map(|r| self.rd(r)).collect();
+        for r in start..start + np {
+            self.def_unit(r);
+        }
+        let nregs = c.nregs as usize;
+        let slot = self.b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            ((nregs + 3) * 16) as u32,
+            4,
+        ));
+        let csp = self.b.ins().stack_addr(I64, slot, 0);
+        let var: Vec<Variable> = (0..nregs).map(|_| self.b.declare_var(I64)).collect();
+        let base = self.b.func.dfg.alias_regions.len() as u32;
+        let m_reg: Vec<MemFlagsData> = (0..nregs as u32)
+            .map(|r| {
+                let id = self.b.func.dfg.alias_regions.insert(AliasRegionData {
+                    user_id: 16 + base + r,
+                    description: "register".into(),
+                });
+                MemFlagsData::trusted().with_alias_region(Some(id))
+            })
+            .collect();
+        let blk: Vec<Option<Block>> = (0..c.code.len())
+            .map(|j| fl.leader[j].then(|| self.b.create_block()))
+            .collect();
+        let (err, fail, ret) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(err, I64);
+        self.b.append_block_param(ret, I64);
+        self.b.append_block_param(ret, I64);
+        let caps = self.ic(0);
+        let mut fr = Frame {
+            pid: proto,
+            var,
+            sp: csp,
+            m_reg,
+            k: fl.init.clone(),
+            after: fl.init.clone(),
+            caps,
+            blk,
+            err,
+            fail,
+            ret,
+            rel: vec![false; nregs],
+        };
+        let caller_p = std::mem::replace(&mut self.p, c);
+        self.swap_frame(&mut fr);
+        for r in 0..c.nregs {
+            if r < np {
+                let (lo, hi) = args[r as usize];
+                self.def(r, lo, hi);
+            } else {
+                self.def_unit(r);
+            }
+        }
+        let b0 = self.blk(0);
+        self.jump(b0);
+        self.body(&fl);
+        // The callee's exits: an error adds its frame, then this call's; a return releases its registers.
+        self.b.switch_to_block(self.err);
+        let ip = self.b.block_params(self.err)[0];
+        let f = self.ic(h_unwind as *const () as i64);
+        let pid = self.ic(proto as i64);
+        self.b.ins().call_indirect(self.sigs.unwind, f, &[self.vm, pid, ip]);
+        self.jump(self.fail);
+        self.b.switch_to_block(self.fail);
+        self.b.ins().store(self.m_vm, nd, self.vm, OFF_NDEPTH as i32);
+        let at = self.ic(i as i64);
+        self.b.ins().jump(fr.err, &[BlockArg::Value(at)]);
+        self.b.switch_to_block(self.ret);
+        let (lo, hi) = (self.b.block_params(self.ret)[0], self.b.block_params(self.ret)[1]);
+        for q in 0..c.nregs {
+            if self.rel[q as usize] {
+                let a = self.load_reg(q, Self::off(q));
+                let b = self.load_reg(q, Self::off(q) + 8);
+                self.release_bits(a, b);
+            }
+        }
+        self.b.ins().store(self.m_vm, nd, self.vm, OFF_NDEPTH as i32);
+        self.b.ins().jump(cont, &[BlockArg::Value(lo), BlockArg::Value(hi)]);
+        self.swap_frame(&mut fr);
+        self.p = caller_p;
+        self.goto(cont);
+        let (rlo, rhi) = (self.b.block_params(cont)[0], self.b.block_params(cont)[1]);
+        self.set(dst, rlo, rhi);
+        self.jump(done);
         self.goto(slow);
         self.step(i);
         self.jump(done);

@@ -1001,6 +1001,19 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   frames with the VM's (E-RT-DEPTH at the same call), and below a stack limit calls go through the VM, so
   deep recursion behaves as before. Values keep the VM's ownership: a copy increments a reference count,
   an overwrite releases the old value, and a return releases every register.
+- **Small defs are lowered into their callers** (`inline_def`). A def of at most 64 instructions that
+  calls no def and has no loop is compiled in place at each call, within 640 such instructions per
+  function: its instructions are lowered with `Lower`'s per-proto state (proto, registers, blocks,
+  exits) swapped for its own, on a spill area of its own in the caller's frame, so a slow path runs the
+  VM's handler on its registers and an error adds its frame and then the caller's, as a native call
+  does. The checks of a call's depth stay (when one fails, the VM makes the call). A native call costs
+  about 7 ns (3M calls of day 9's `ek`: 64 to 44 ms; the same arithmetic written in place, 29 to 34);
+  day 9 itself gained little, since its calls were a small part of its time.
+- **`xs.contains(x)` on a List** compares words in a loop when x has no object (a Bool, Int, short
+  Text, packed record or `Some`, a constructor without fields): equal values of those kinds have the
+  same variant and the same words less padding, so each element is compared under a mask for x's kind.
+  An element with an object (a Frac can equal an Int), an x with one, or another collection takes the
+  builtin. Day 9 part 1 calls it about 3M times: 68 to 41 ms.
 - **Compile only what is hot, off the main thread.** Each proto has a budget of VM work (20,000 loop
   back edges, a call counting 4); when it is spent, a background thread compiles it while the VM goes on,
   and the VM switches at the next call or, for a running loop, at its next back edge (on-stack
