@@ -1075,11 +1075,15 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   not written), and on the copy of the step that starts the loop. `xs[i]` where `xs` is a constant
   whose value is a literal List (`const links = [5, 10, 6, 12, 3, 9]`, `const dirs = [Pos(-1, 0),
   ...]`) is `Op::IndexK`: the constant is read in place, so no register holds the List and nothing
-  takes or drops a reference to it. `for q in neighbors(g, p)` (and `neighbors8`) is `Op::NearStep`, a
-  loop step that finds the next position inside the grid itself (natively: the offsets packed two bits
-  each in a constant, tried in a small loop), so the List of positions is never built or freed; a grid
-  in a `var` the loop body may change keeps the builtin call, which evaluates the grid once. In day 9
-  part 1 the builtin call and the free were 10% of the time.
+  takes or drops a reference to it. `for q in neighbors(g, p)` (and `neighbors8`) is a loop of
+  `Op::Grid` with `GridFn::Near`, which finds the next position inside the grid itself and moves an
+  offset register past it (natively: the offsets packed two bits each in a constant, tried in a small
+  loop), then a `JmpCmpIK` on that offset back to the top, so the List of positions is never built or
+  freed; a grid in a `var` the loop body may change keeps the builtin call, which evaluates the grid
+  once. In day 9 part 1 the builtin call and the free were 10% of the time. A loop-step instruction of
+  its own (with the jump built in) was tried first: its case in the VM's dispatch loop, even with its
+  work out of line, made day 2 part 1 11% slower in the VM (0.139 to 0.155 ms) by changing the code of
+  the loop around every other instruction; `Op::Grid`'s case already calls out of line.
 - **Dead registers are released on the way into a loop.** Codegen reuses registers across kinds, so a
   temporary that held a `Pos` or a List before a loop and Ints inside it is "may hold an object" at the
   loop's head, and every write to it in the loop checked for an object to release. A backward liveness

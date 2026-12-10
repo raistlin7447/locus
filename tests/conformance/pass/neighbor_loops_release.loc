@@ -1,6 +1,6 @@
 // flags: --release
 // `for q in neighbors(g, p)` and `neighbors8` loop without building the List of positions (Rust's
-// NearStep): the same positions in the same order as the List, at corners and edges, around a Pos
+// GridFn::Near): the same positions in the same order as the List, at corners and edges, around a Pos
 // outside the grid or far from it, with `break` and `continue`, and when the body changes the grid.
 
 def as_list(g: Grid[Text], p: Pos, all8: Bool) -> List[Pos]

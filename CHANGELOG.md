@@ -3,7 +3,7 @@
 ## Unreleased
 - Rust's native tier on AoC 2026 day 9 as committed (masks, 64-entry tables, `back(k)`, `for k, d in
   dirs`, `g.neighbors(p)`, duplicate pushes): `for q in neighbors(g, p)` and `neighbors8` loop without
-  building the List (`Op::NearStep`; a `var` grid the body may change keeps the builtin); `xs[i]` of a
+  building the List (`GridFn::Near`; a `var` grid the body may change keeps the builtin); `xs[i]` of a
   constant whose value is a literal List reads it in place (`Op::IndexK`); a `for` loop's Int variables
   (a List's index and Int elements, a Range's values) keep their kind; a small def lowered in place
   keeps only the depth check, empties registers that never hold an object once per function, and leaves

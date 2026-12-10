@@ -1190,16 +1190,6 @@ impl<'p> Vm<'p> {
                     };
                     r!(dst).set(v);
                 }
-                Op::IndexK { dst, k, i } => {
-                    let v = match (&proto.consts[k as usize], &*r!(i)) {
-                        (Value::List(l), Value::Int(i)) => match l.get(*i as usize) {
-                            Some(v) if *i >= 0 => v.clone(),
-                            _ => err!(index_error(*i, l.len())),
-                        },
-                        (c, i) => tri!(self.index(c, i)),
-                    };
-                    r!(dst).set(v);
-                }
                 Op::Index { dst, x, i } => {
                     let v = tri!(self.index(r!(x), r!(i)));
                     r!(dst).set(v);
@@ -1412,26 +1402,6 @@ impl<'p> Vm<'p> {
                     r!(c).set_int(n);
                     ip = if n < int!(end) { top } else { exit } as usize;
                 }
-                Op::NearStep {
-                    g,
-                    p,
-                    idx,
-                    x,
-                    all8,
-                    top,
-                    exit,
-                } => {
-                    back_edge!();
-                    let i = int!(idx) as usize;
-                    match tri!(crate::builtins::near_from(self, r!(g), r!(p), i, all8)) {
-                        Some((j, q)) => {
-                            r!(x).set(q);
-                            r!(idx).set_int(j as i64);
-                            ip = top as usize;
-                        }
-                        None => ip = exit as usize,
-                    }
-                }
                 Op::ListStep { src, idx, x, top, exit } => {
                     back_edge!();
                     let i = int!(idx);
@@ -1591,6 +1561,10 @@ impl<'p> Vm<'p> {
                 Op::Grid { f, dst, a, b, c, d } => {
                     // SAFETY: the operands are registers of this frame, as r! reads them.
                     let v = tri!(unsafe { grid_op(prog, f, regs, a, b, c, d) });
+                    r!(dst).set(v);
+                }
+                Op::IndexK { dst, k, i } => {
+                    let v = tri!(self.index_k(&proto.consts[k as usize], r!(i)));
                     r!(dst).set(v);
                 }
             }
@@ -2022,15 +1996,6 @@ impl<'p> Vm<'p> {
                 r!(c).set_int(n);
                 return Ok(n < int!(end));
             }
-            Op::NearStep { g, p, idx, x, all8, .. } => {
-                let i = int!(idx) as usize;
-                let Some((j, q)) = crate::builtins::near_from(self, r!(g), r!(p), i, all8)? else {
-                    return Ok(false);
-                };
-                r!(x).set(q);
-                r!(idx).set_int(j as i64);
-                return Ok(true);
-            }
             Op::ListStep { src, idx, x, .. } => {
                 let i = int!(idx);
                 let Value::List(l) = &*r!(src) else {
@@ -2301,6 +2266,18 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `Op::IndexK`: element i of constant c (a List), out of the dispatch loop.
+    #[inline(never)]
+    fn index_k(&self, c: &Value, i: &Value) -> R<Value> {
+        match (c, i) {
+            (Value::List(l), Value::Int(i)) => match l.get(*i as usize) {
+                Some(v) if *i >= 0 => Ok(v.clone()),
+                _ => Err(index_error(*i, l.len())),
+            },
+            (c, i) => self.index(c, i),
+        }
+    }
+
     fn index(&self, c: &Value, idx: &Value) -> R<Value> {
         match c {
             Value::Grid(g) => Ok(g.cells[grid_index(self.prog, g, idx)?].clone()),
@@ -2393,6 +2370,19 @@ unsafe fn grid_op(p: &Program, f: GridFn, regs: *mut Value, a: Reg, b: Reg, c: R
     let reg = |x: Reg| unsafe { &*regs.add((x & !TAKE) as usize) };
     if matches!(f, GridFn::Add | GridFn::Sub) {
         return pos_arith(f == GridFn::Sub, reg(a), reg(b));
+    }
+    if matches!(f, GridFn::Near | GridFn::Near8) {
+        let all8 = f == GridFn::Near8;
+        let Value::Int(i) = *reg(c) else {
+            unreachable!("a neighbour step's offset is an Int")
+        };
+        let (next, v) = match crate::builtins::near_from(p, reg(a), reg(b), i as usize, all8)? {
+            Some((j, q)) => (j, q),
+            None => (if all8 { 9 } else { 5 }, Value::Unit),
+        };
+        // SAFETY: the caller's contract (c is a register of the frame).
+        unsafe { (*regs.add((c & !TAKE) as usize)).set_int(next as i64) };
+        return Ok(v);
     }
     let Value::Grid(g) = reg(a) else {
         unreachable!("a Grid instruction on a value that is not a Grid")

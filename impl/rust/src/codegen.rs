@@ -2765,7 +2765,7 @@ impl<'a, 'm> Gen<'a, 'm> {
         }
     }
 
-    /// `for q in neighbors(g, p)` (or `neighbors8`) as a loop of `Op::NearStep`, so the List of
+    /// `for q in neighbors(g, p)` (or `neighbors8`) as a loop of `GridFn::Near` steps, so the List of
     /// positions is never built. A grid in a local is read in place: a `let`, or a `var` the body
     /// cannot change (the caller checks).
     fn for_near(&mut self, pos: Pos, pat: &Pattern, g: &Expr, p: &Expr, all8: bool, body: &Block) {
@@ -2803,17 +2803,20 @@ impl<'a, 'm> Gen<'a, 'm> {
             self.patch(j);
         }
         self.patch(entry);
-        let (g, p) = (gr, pr);
-        let step = Op::NearStep {
-            g,
-            p,
-            idx,
-            x,
-            all8,
-            top,
-            exit: 0,
-        };
-        self.emit(pos, step);
+        let f = if all8 { GridFn::Near8 } else { GridFn::Near };
+        let (a, b, c, d) = (gr, pr, idx, NO_REG);
+        self.emit(pos, Op::Grid { f, dst: x, a, b, c, d });
+        // Back to the top while the step found a position (its offset is then at most the count).
+        let k = if all8 { 8 } else { 4 };
+        self.emit(
+            pos,
+            Op::JmpCmpIK {
+                op: BinOp::Gt,
+                a: idx,
+                k,
+                t: top,
+            },
+        );
         for j in lp.breaks {
             self.patch(j);
         }

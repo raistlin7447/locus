@@ -809,8 +809,7 @@ pub fn is_back_edge(op: &Op, i: usize) -> bool {
         | Op::IterStep { .. }
         | Op::ListStep { .. }
         | Op::CharsStep { .. }
-        | Op::ListPairStep { .. }
-        | Op::NearStep { .. } => true,
+        | Op::ListPairStep { .. } => true,
         _ => false,
     }
 }
@@ -836,8 +835,7 @@ fn succs(op: &Op, i: usize, release: bool) -> Option<Vec<usize>> {
         | Op::IterStep { top, exit, .. }
         | Op::ListStep { top, exit, .. }
         | Op::CharsStep { top, exit, .. }
-        | Op::ListPairStep { top, exit, .. }
-        | Op::NearStep { top, exit, .. } => vec![top as usize, exit as usize],
+        | Op::ListPairStep { top, exit, .. } => vec![top as usize, exit as usize],
         Op::Ret { .. } | Op::Fail { .. } => vec![],
         Op::SwitchTag { .. } => return Some(vec![]), // filled in by the caller, which has the table
         _ => return None,
@@ -971,9 +969,12 @@ fn rw(op: &Op, p: &Proto, prog: &Program) -> Rw {
             r(&mut w, &[lo, hi]);
             o(&mut w, &[dst]);
         }
-        Op::Grid { dst, a, b, c, d, .. } => {
+        Op::Grid { f, dst, a, b, c, d } => {
             r(&mut w, &[a, b, c, d]);
             o(&mut w, &[dst]);
+            if matches!(f, GridFn::Near | GridFn::Near8) {
+                o(&mut w, &[c]);
+            }
         }
         Op::With { dst, x, spec } => {
             r(&mut w, &[x]);
@@ -1041,10 +1042,6 @@ fn rw(op: &Op, p: &Proto, prog: &Program) -> Rw {
         Op::IterStep { src, idx, a, b, .. } => {
             r(&mut w, &[src, idx]);
             o(&mut w, &[src, idx, a, b]);
-        }
-        Op::NearStep { g, p, idx, x, .. } => {
-            r(&mut w, &[g, p, idx]);
-            o(&mut w, &[x, idx]);
         }
     }
     for v in [&mut w.reads, &mut w.outs, &mut w.moved] {
@@ -1180,6 +1177,16 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
         | Op::Index { dst, .. }
         | Op::IndexL { dst, .. }
         | Op::IndexK { dst, .. } => set(k, dst, Any),
+        Op::Grid {
+            f: GridFn::Near | GridFn::Near8,
+            dst,
+            c,
+            ..
+        } => {
+            // A position inside a grid (always a packed Pos), or Unit.
+            set(k, c, Int);
+            set(k, dst, Scal);
+        }
         Op::Grid { f, dst, .. } => set(k, dst, if f == GridFn::Has { Bool } else { Any }),
         Op::With { dst, spec, .. } => {
             let w = &p.withs[spec as usize];
@@ -1232,10 +1239,6 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
             set(k, idx, Int);
             // Checked only when the loop goes on.
             k[(idx + 1) as usize] = k[(idx + 1) as usize].join(Int);
-            set(k, x, Any);
-        }
-        Op::NearStep { idx, x, .. } => {
-            set(k, idx, Int);
             set(k, x, Any);
         }
         Op::ListPairStep { idx, a, .. } => {
@@ -3529,18 +3532,6 @@ impl Lower<'_> {
                 self.chars_step(i, src, idx, x, top, exit);
                 return true;
             }
-            Op::NearStep {
-                g,
-                p,
-                idx,
-                x,
-                all8,
-                top,
-                exit,
-            } => {
-                self.near_step(i, [g, p, idx, x], all8, top, exit);
-                return true;
-            }
             Op::IterStep {
                 src,
                 idx,
@@ -3995,12 +3986,11 @@ impl Lower<'_> {
         self.slow_branch_via(i, h_quick as *const (), slow, bt, be);
     }
 
-    /// `Op::NearStep` on a Grid and a packed Pos: the offsets from idx on are tried in a small loop
-    /// (each offset's row and column steps, plus one, are two bits of a constant), and the first
-    /// position inside the grid goes in x. Anything else goes to the VM.
-    fn near_step(&mut self, i: usize, [g, p, idx, x]: [Reg; 4], all8: bool, top: u32, exit: u32) {
-        let slow = self.b.create_block();
-        let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
+    /// A neighbour step (`GridFn::Near`) on a Grid and a packed Pos: the offsets from idx on are tried in a
+    /// small loop (each offset's row and column steps, plus one, are two bits of a constant), and the
+    /// first position inside the grid goes in x. Anything else goes to the VM.
+    fn near(&mut self, i: usize, all8: bool, [x, g, p, idx]: [Reg; 4]) {
+        let (slow, done) = (self.b.create_block(), self.b.create_block());
         let n = self.int(idx, slow);
         let (glo, ghi) = self.rd(g);
         let ok = self.is_tag(glo, T_GRID);
@@ -4022,8 +4012,8 @@ impl Lower<'_> {
         self.b.switch_to_block(head);
         let k = self.b.block_params(head)[0];
         let more = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, k, offs.len() as i64);
-        let try_b = self.b.create_block();
-        self.brif(more, try_b, be);
+        let (try_b, none) = (self.b.create_block(), self.b.create_block());
+        self.brif(more, try_b, none);
         self.goto(try_b);
         let sh = self.b.ins().ishl_imm_s(k, 1);
         let step = |l: &mut Self, m: i64, base: V| {
@@ -4050,8 +4040,18 @@ impl Lower<'_> {
         let lo = self.ic(POS_LO);
         self.set(x, lo, hi);
         self.set_int(idx, k1);
-        self.jump(bt);
-        self.slow_branch(i, slow, bt, be);
+        self.jump(done);
+        // None left: x is Unit and idx one past the last offset.
+        self.goto(none);
+        let z = self.ic(0);
+        self.set(x, z, z);
+        let end = self.ic(offs.len() as i64 + 1);
+        self.set_int(idx, end);
+        self.jump(done);
+        self.goto(slow);
+        self.step(i);
+        self.jump(done);
+        self.goto(done);
     }
 
     /// Falls through when c holds, else jumps to t; the slow path asks the VM.
@@ -4541,6 +4541,10 @@ impl Lower<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn grid(&mut self, i: usize, f: GridFn, dst: Reg, a: Reg, b: Reg, c: Reg, d: Reg) {
+        if matches!(f, GridFn::Near | GridFn::Near8) {
+            self.near(i, f == GridFn::Near8, [dst, a, b, c]);
+            return;
+        }
         let slow = self.b.create_block();
         if matches!(f, GridFn::Add | GridFn::Sub) {
             let (ar, ac) = self.pos_of(a, NO_REG, slow);

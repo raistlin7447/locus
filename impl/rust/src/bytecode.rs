@@ -448,18 +448,6 @@ pub enum Op {
         top: u32,
         exit: u32,
     },
-    /// `for x in neighbors(g, p)` (`neighbors8` with all8), so the List is never built: from offset idx
-    /// on, the first position around the Pos in p that is inside the Grid in g goes in x, idx moves past
-    /// its offset, and the loop jumps to top; when none is left it falls through.
-    NearStep {
-        g: Reg,
-        p: Reg,
-        idx: Reg,
-        x: Reg,
-        all8: bool,
-        top: u32,
-        exit: u32,
-    },
 }
 
 const _: () = assert!(std::mem::size_of::<Op>() == 28);
@@ -484,8 +472,7 @@ pub fn target_mut(op: &mut Op) -> Option<&mut u32> {
         | Op::IterStep { top, .. }
         | Op::ListStep { top, .. }
         | Op::CharsStep { top, .. }
-        | Op::ListPairStep { top, .. }
-        | Op::NearStep { top, .. } => Some(top),
+        | Op::ListPairStep { top, .. } => Some(top),
         _ => None,
     }
 }
@@ -496,8 +483,7 @@ fn step_exit(op: &mut Op) -> Option<&mut u32> {
         | Op::IterStep { exit, .. }
         | Op::ListStep { exit, .. }
         | Op::CharsStep { exit, .. }
-        | Op::ListPairStep { exit, .. }
-        | Op::NearStep { exit, .. } => Some(exit),
+        | Op::ListPairStep { exit, .. } => Some(exit),
         _ => None,
     }
 }
@@ -610,6 +596,12 @@ pub enum GridFn {
     Has,
     Add,
     Sub,
+    /// A step of `for x in neighbors(g, p)` (`neighbors8` for Near8), so the List is never built: from
+    /// offset c (an Int register) on, the first position around the Pos in b that is inside the Grid in
+    /// a goes in dst and c moves past its offset; when none is left, c becomes one past the last offset
+    /// and dst Unit. A `JmpCmpIK` on c follows.
+    Near,
+    Near8,
 }
 
 #[derive(Clone, Debug)]
