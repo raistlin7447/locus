@@ -172,7 +172,7 @@ func (vm *VM) call1(fn Value, x Value) Value {
 		if c.proto.NParams == 1 {
 			base := vm.sp
 			vm.push(x)
-			vm.enter(c.proto, base, c.caps, false)
+			vm.enterClosure(c.proto, base, c.caps, false)
 			return vm.run(len(vm.frames) - 1)
 		}
 	}
@@ -186,7 +186,7 @@ func (vm *VM) call2(fn Value, x, y Value) Value {
 			base := vm.sp
 			vm.push(x)
 			vm.push(y)
-			vm.enter(c.proto, base, c.caps, false)
+			vm.enterClosure(c.proto, base, c.caps, false)
 			return vm.run(len(vm.frames) - 1)
 		}
 	}
@@ -201,8 +201,16 @@ func (vm *VM) callProto(p *Proto, caps []Value, args []Value) Value {
 	for _, a := range args {
 		vm.push(a)
 	}
-	vm.enter(p, base, caps, false)
+	vm.enterClosure(p, base, caps, false)
 	return vm.run(len(vm.frames) - 1)
+}
+
+// enterClosure enters a lambda's frame and copies its captures into their slots (see lookupCapture).
+func (vm *VM) enterClosure(p *Proto, base int, caps []Value, dropCallee bool) {
+	vm.enter(p, base, caps, dropCallee)
+	for i, s := range p.CapSlots {
+		vm.stack[base+int(s)] = caps[i]
+	}
 }
 
 func (vm *VM) enter(p *Proto, base int, caps []Value, dropCallee bool) {
@@ -330,7 +338,7 @@ func (vm *VM) run(stopAt int) Value {
 				if argc != f.proto.NParams {
 					panic(rtErr("E-RT-ARITY", "%s takes %d arguments, got %d", f.proto.Name, f.proto.NParams, argc))
 				}
-				vm.enter(f.proto, vm.sp-argc, f.caps, true)
+				vm.enterClosure(f.proto, vm.sp-argc, f.caps, true)
 				fr = &vm.frames[len(vm.frames)-1]
 				ip, base = fr.ip, fr.base
 				code = fr.proto.Code

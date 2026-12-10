@@ -444,6 +444,24 @@ locusverify` build checks on every return that no borrowed, still unfrozen argum
 the result. Rust needs none of this: its `Rc` counts are exact, so a reference that has been dropped
 does not force a copy. `pass/borrowed_args.loc` pins the behaviour.
 
+**Borrowed captures (Go, AoC 2026 day 9).** A lambda's captures were shared when its closure was built,
+so a borrowed parameter or a `var` read inside `dirs.all(fn(d) => do ... cand[q] ... end do)` was frozen
+by the capture, and the caller's next write copied it: day 9's `fits` borrowed a 140x140
+`Grid[List[Text]]`, but its check lambda captured it, and every `cand[p] = keep` in `deduce` copied all
+19,600 cells (part 1 1.5 s, `share` + `cloneShallow` 41% plus GC). A lambda whose body only reads, like
+`filter(fn(s) => fits(...))`, cost nothing because it is compiled inline as a loop (no closure); a `do`
+body is not inlined. Now a capture is a slot of the lambda's own frame, filled from the closure on entry,
+so fused local reads (`cand[q]` as `INDEX_LL`) apply to it, and `borrow.go` decides each capture as it
+does a parameter. The closure is built with `LOAD_ARG` (capture index) instead of `LOAD` only when it is
+written in place as the function argument of a builtin that only calls it (`callsOnly`: `map`, `filter`,
+`any`, `all`, `count`, `find`, `fold`, `scan`, `flat_map`, `sort_by`, `sort_by_desc`, `min_by`,
+`max_by`, `bfs`; none keeps the function, none mutates its first argument) and no later argument can
+change a captured var; any other closure (stored, returned, passed to a def or a user function value)
+can outlive the call, so it still shares. Builtins that may keep a value (`push`, `get_or`, `repeat`,
+`grid`...) are left out, since a closure kept there would carry an unfrozen capture. Day 9 part 1:
+1.5 s to 0.27 s, about what rewriting `fits` as a `for` loop gave. `pass/borrowed_captures.loc` pins
+value semantics around both kinds of closure; the `-tags locusverify` check covers lambdas' returns.
+
 ## Go VM performance notes
 
 Profiling AoC day 4 (a 541k-step scan loop) showed the Go VM about 4x slower than CPython on the same

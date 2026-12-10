@@ -186,10 +186,10 @@ const (
 
 	OpToIntL // A=slot; push to_int(A), parsing a Text of digits in place (LOAD; CALL_BUILTIN to_int 1)
 
-	// OpLoadArg loads a local as argument C of a call to the def whose proto is B. Codegen emits it;
-	// borrow.go then turns it into LOAD_B when that parameter only reads its argument, else into LOAD.
-	// The VM never sees it.
-	OpLoadArg // A=slot, B=callee proto index, C=parameter index
+	// OpLoadArg loads a local as argument C of a call to the def whose proto is B, or as capture C of a
+	// closure of lambda B that only lives for one builtin call. Codegen emits it; borrow.go then turns it
+	// into LOAD_B when that parameter or capture is only read, else into LOAD. The VM never sees it.
+	OpLoadArg // A=slot, B=callee proto index, C=parameter or capture index
 )
 
 var opNames = [...]string{"CONST", "UNIT", "TRUE", "FALSE", "LOAD", "LOAD_B", "LOAD_MOVE", "STORE", "LOAD_CAP",
@@ -309,9 +309,12 @@ type Proto struct {
 	// ListVars are the slots of `var`s holding Lists. A List still in one when the frame returns, and
 	// never shared, is unreachable, so the VM keeps it for `repeat` to reuse (see VM.recycle).
 	ListVars []int32
-	// Borrowed marks the parameters that only read their argument, which callers pass without sharing
-	// (see borrow.go). Only defs have it.
+	// Borrowed marks the parameters (of a def) or captures (of a lambda) that are only read, which
+	// callers pass without sharing (see borrow.go).
 	Borrowed []bool
+	// CapSlots are the slots a lambda's captures are copied into on entry; CapNames their names.
+	CapSlots []int32
+	CapNames []string
 }
 
 func (p *Proto) Disasm(prog *Program) string {

@@ -18,6 +18,12 @@ import (
 // itself, so its next mutation still copies. It is a fixed point because a def that passes a parameter
 // on to another def (or to itself) borrows it only if that def does: every parameter starts borrowed,
 // and the loop clears the ones that cannot be until nothing changes.
+//
+// A lambda's captures are borrowed the same way, when its closure only lives for one builtin call
+// (`dirs.all(fn(d) => ...)`, see callsOnly in compiler.go): each capture is a slot of the lambda's
+// frame, filled from the closure on entry, and the closure is built from the caller's slots with
+// LOAD_ARG. A closure that can outlive the call (stored, returned, passed to a def) is built with LOAD
+// as before, so its captures are shared and its borrowed slots hold frozen values.
 
 // borrowClass says how an instruction uses its slot operands.
 type borrowClass uint8
@@ -68,12 +74,19 @@ var borrowClasses = func() [len(opNames)]borrowClass {
 	return t
 }()
 
-// borrowParams decides every def's Borrowed parameters and rewrites each LOAD_ARG to LOAD_B or LOAD.
+// borrowParams decides every def's Borrowed parameters and every lambda's Borrowed captures, and
+// rewrites each LOAD_ARG to LOAD_B or LOAD.
 func borrowParams(prog *Program) {
 	var defs []*Proto
 	for _, p := range prog.Protos {
-		if p.Def != nil && !p.IsLambda {
-			p.Borrowed = make([]bool, p.NParams)
+		n := 0
+		if p.IsLambda {
+			n = len(p.CapSlots)
+		} else if p.Def != nil {
+			n = p.NParams
+		}
+		if n > 0 {
+			p.Borrowed = make([]bool, n)
 			for i := range p.Borrowed {
 				p.Borrowed[i] = true
 			}
@@ -85,8 +98,8 @@ func borrowParams(prog *Program) {
 		for _, p := range defs {
 			for _, in := range p.Code {
 				for _, s := range escapingSlots(prog, in) {
-					if s >= 0 && int(s) < p.NParams && p.Borrowed[s] {
-						p.Borrowed[s] = false
+					if k := borrowIndex(p, s); k >= 0 && p.Borrowed[k] {
+						p.Borrowed[k] = false
 						changed = true
 					}
 				}
@@ -106,7 +119,23 @@ func borrowParams(prog *Program) {
 	}
 }
 
-// argBorrowed reports whether a LOAD_ARG passes its local to a borrowed parameter.
+// borrowIndex is the parameter (def) or capture (lambda) that slot s holds, or -1.
+func borrowIndex(p *Proto, s int32) int {
+	if p.IsLambda {
+		for k, c := range p.CapSlots {
+			if c == s {
+				return k
+			}
+		}
+		return -1
+	}
+	if s >= 0 && int(s) < p.NParams {
+		return int(s)
+	}
+	return -1
+}
+
+// argBorrowed reports whether a LOAD_ARG passes its local to a borrowed parameter or capture.
 func argBorrowed(prog *Program, in Instr) bool {
 	b := prog.Protos[in.B].Borrowed
 	return int(in.C) < len(b) && b[in.C]
@@ -115,7 +144,7 @@ func argBorrowed(prog *Program, in Instr) bool {
 // escapingSlots lists the slots whose value in may let escape unshared or change in place.
 func escapingSlots(prog *Program, in Instr) []int32 {
 	if in.Op == OpLoadArg {
-		if argBorrowed(prog, in) {
+		if argBorrowed(prog, in) || prog.Protos[in.B].IsLambda { // a closure's LOAD shares what it captures
 			return nil
 		}
 		return []int32{in.A}
@@ -132,19 +161,25 @@ func escapingSlots(prog *Program, in Instr) []int32 {
 	return []int32{in.A, in.B, in.C, in.D}
 }
 
-// verifyBorrowed checks, in a `-tags locusverify` build, what borrowing relies on: a def returning r
-// leaves no borrowed argument reachable from r unless the argument was shared on the way. A failure is
-// a bug in borrowParams, never in the program.
+// verifyBorrowed checks, in a `-tags locusverify` build, what borrowing relies on: a def or lambda
+// returning r leaves no borrowed argument or capture reachable from r unless it was shared on the way.
+// A failure is a bug in borrowParams, never in the program.
 func (vm *VM) verifyBorrowed(fr *frame, r Value) {
-	for i, b := range fr.proto.Borrowed {
-		v := vm.stack[fr.base+i]
+	p := fr.proto
+	for i, b := range p.Borrowed {
+		slot, name := i, ""
+		if p.IsLambda {
+			slot, name = int(p.CapSlots[i]), "capture "+p.CapNames[i]
+		} else {
+			name = "parameter " + p.Def.Params[i].Name
+		}
+		v := vm.stack[fr.base+slot]
 		if !b || v.p == nil || v.K() < KList || v.K() > KGrid || isFrozen(v) {
 			continue
 		}
 		budget := 100000
 		if reaches(r, v.p, &budget) {
-			panic(fmt.Sprintf("locusverify: %s returned its borrowed parameter %s unshared", fr.proto.Name,
-				fr.proto.Def.Params[i].Name))
+			panic(fmt.Sprintf("locusverify: %s returned its borrowed %s unshared", p.Name, name))
 		}
 	}
 }

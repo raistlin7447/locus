@@ -470,8 +470,9 @@
   of `deduce`'s `cand[p] = keep` writes copied all 19,600 cells. Rewriting `fits` as a `for` loop: 1.40 s
   to 0.26 s (Rust VM 110 to 92 ms). The `filter(fn(s) => fits(g, cand, p, s))` lambda in `deduce` itself
   does not cost anything.
-  Ranked (nothing done yet; for the user to pick):
-  1. Go: a lambda that does not outlive the call (passed straight to `all`/`any`/`map`/`filter`/... ) should
+  Ranked:
+  1. Done: Go borrows the captures of a closure passed straight to a builtin that only calls it (day 9
+     part 1 1.5 s to 0.27 s; DESIGN.md "Borrowed captures"). Was: a lambda that does not outlive the call (passed straight to `all`/`any`/`map`/`filter`/... ) should
      not share what it captures from a borrowed parameter or local. Measured 5.7x on day 9 part 1 (Go 1.48 s
      to ~0.26 s, below Python's 0.20 s only with more work); `xs.all(fn(d) => ...)` in a helper is how an
      LLM writes a check.

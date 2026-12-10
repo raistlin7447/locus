@@ -1,0 +1,180 @@
+// A lambda captures a collection by value: neither the lambda nor the function that built it sees the
+// other's later changes, whether the lambda only lives for one call (`xs.all(fn(x) => ...)`) or is
+// kept, returned or passed on. An implementation may skip copying when the closure cannot outlive the
+// call and only reads what it captured (DESIGN.md, "Read-only parameters (Go)"); these cases break if
+// it skips wrongly. The lambdas use `do` blocks so that they stay closures.
+
+def same(xs: List[Int]) -> List[Int]
+body
+  xs
+end same
+
+def apply(f: Fn(Int) -> List[Int], x: Int) -> List[Int]
+body
+  f(x)
+end apply
+
+def keep(f: Fn(Int) -> List[Int]) -> List[Fn(Int) -> List[Int]]
+body
+  [f]
+end keep
+
+def reader(xs: List[Int]) -> Fn(Int) -> Int
+body
+  fn(i) => do
+    let j = i
+    xs[j]
+  end do
+end reader
+
+// Reads its borrowed parameter only through a lambda that lives for one call.
+def all_open(g: Grid[Int], p: Pos) -> Bool
+body
+  [Pos(0, 1), Pos(1, 0)].all(fn(d) => do
+    let q = p + d
+    not g.contains(q) or g[q] == 0
+  end do)
+end all_open
+
+test a_reading_lambda_sees_the_var_as_captured
+  do
+    var g = grid(3, 3, 0)
+    var opens = []
+    for c in 0..3 do
+      opens.push(all_open(g, Pos(0, 0)))
+      g[Pos(1, 0)] = c % 2
+    end for
+    g[Pos(1, 2)] = 1
+    let n = [0, 1, 2].count(fn(i) => do
+      let r = g[Pos(1, i)]
+      r == 1
+    end do)
+    g[Pos(2, 2)] = 5
+    opens == [true, true, false] and n == 1 and g[Pos(1, 2)] == 1 and g[Pos(2, 2)] == 5
+  end do
+end a_reading_lambda_sees_the_var_as_captured
+
+// Each case has its own var: once anything shares a collection, every later change copies it anyway.
+test a_returned_capture_keeps_its_value
+  do
+    var a = [1, 2]
+    var b = [1, 2]
+    var c = [1, 2]
+    var d = [1, 2]
+    let whole = [0, 1].map(fn(i) => do
+      let k = i
+      a
+    end do)
+    let passed = [0].map(fn(i) => do
+      let k = i
+      same(b)
+    end do)
+    let boxed = [0].map(fn(i) => do
+      let k = i
+      [c]
+    end do)
+    let early = [0, 1].map(fn(i) => do
+      if i == 0 then
+        return d
+      end if
+      []
+    end do)
+    a.push(3)
+    b[0] = 9
+    c.push(3)
+    d[0] = 9
+    d.push(3)
+    whole == [[1, 2], [1, 2]] and passed == [[1, 2]] and boxed == [[[1, 2]]] and early == [[1, 2], []]
+      and a == [1, 2, 3] and b == [9, 2] and c == [1, 2, 3] and d == [9, 2, 3]
+  end do
+end a_returned_capture_keeps_its_value
+
+test a_returned_element_keeps_its_value
+  do
+    var rows = [[1], [2]]
+    let got = [0, 1].map(fn(i) => do
+      let k = i
+      rows[k]
+    end do)
+    rows[0].push(5)
+    rows[1] = []
+    got == [[1], [2]] and rows == [[1, 5], []]
+  end do
+end a_returned_element_keeps_its_value
+
+test a_copy_made_in_the_lambda_is_its_own
+  do
+    var ys = [1]
+    let grown = [7, 8].map(fn(i) => do
+      var zs = ys
+      zs.push(i)
+      zs
+    end do)
+    ys.push(2)
+    grown == [[1, 7], [1, 8]] and ys == [1, 2]
+  end do
+end a_copy_made_in_the_lambda_is_its_own
+
+test a_kept_lambda_keeps_its_capture
+  do
+    var xs = [1, 2]
+    let f = fn(i) => do
+      let j = i
+      xs[j]
+    end do
+    let g = reader(xs)
+    let h = fn(i) => do
+      let j = i
+      xs
+    end do
+    let applied = apply(h, 0)
+    let kept = keep(h)
+    xs[0] = 5
+    xs.push(3)
+    f(0) == 1 and g(0) == 1 and h(0) == [1, 2] and applied == [1, 2] and kept[0](0) == [1, 2]
+      and xs == [5, 2, 3]
+  end do
+end a_kept_lambda_keeps_its_capture
+
+test a_nested_lambda_keeps_its_capture
+  do
+    var ys = [1, 2]
+    let fs = [0, 1].map(fn(i) => do
+      let k = i
+      fn(j) => do
+        let m = j + k
+        ys
+      end do
+    end do)
+    let sums = [0, 1].map(fn(i) => do
+      let k = i
+      [0, 1].fold(0, fn(a, j) => do
+        let m = j
+        a + ys[m] + k
+      end do)
+    end do)
+    ys.push(3)
+    fs[0](0) == [1, 2] and fs[1](0) == [1, 2] and sums == [3, 5] and ys == [1, 2, 3]
+  end do
+end a_nested_lambda_keeps_its_capture
+
+test builtins_that_only_call_see_the_var_as_captured
+  do
+    var w = [3, 1, 2]
+    let sorted = [0, 1, 2].sort_by(fn(i) => do
+      let k = i
+      w[k]
+    end do)
+    let low = [0, 1, 2].min_by(fn(i) => do
+      let k = i
+      w[k]
+    end do)
+    let seen = bfs(0, fn(i) => do
+      let k = i
+      if k + 1 < w.length() then [k + 1] else [] end if
+    end do)
+    w[0] = 0
+    w.push(4)
+    sorted == [1, 2, 0] and low == 1 and seen.length() == 3 and w == [0, 1, 2, 4]
+  end do
+end builtins_that_only_call_see_the_var_as_captured
