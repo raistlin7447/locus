@@ -459,7 +459,7 @@ written in place as the function argument of a builtin that only calls it (`call
 change a captured var; any other closure (stored, returned, passed to a def or a user function value)
 can outlive the call, so it still shares. Builtins that may keep a value (`push`, `get_or`, `repeat`,
 `grid`...) are left out, since a closure kept there would carry an unfrozen capture. Day 9 part 1:
-1.5 s to 0.27 s, about what rewriting `fits` as a `for` loop gave. `pass/borrowed_captures.loc` pins
+1.5 s to 0.29 s, about what rewriting `fits` as a `for` loop gave. `pass/borrowed_captures.loc` pins
 value semantics around both kinds of closure; the `-tags locusverify` check covers lambdas' returns.
 
 ## Go VM performance notes
