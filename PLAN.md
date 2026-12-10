@@ -551,7 +551,7 @@
      `broadcast_moves` rewritten with it: body 25 lines to 4, 916164000 as before. Release, part 2, median
      of 5 in one process, 5 rounds interleaved with the committed solution on the same binary (medians of
      the rounds): Rust tier 394 to 224 ms, Go 1455 to 883 ms. The builtin calls `h` once per state and
-     keeps g and the queue in the host language; the hand-written loop called `h` three times per pop.
+     keeps g and the queue in the host language; the hand-written loop called `h` twice per pop and once per push.
   2. Go: `encode` (value.go) formats every Int map/set key with `fmt.Fprintf("%d:%d")`; on part 2 (List[Int]
      keys in `best`) `encode` is 29% of the profile, `fmt` most of that. `strconv.AppendInt` into the
      builder (or a hash of List[Int] that skips text) should take a quarter off Go's 1.45 s.
