@@ -7,6 +7,11 @@
   39 to 25; a `push`/`pop` loop 123 to 8 ms (it was slower than the VM's 77). No other solved day moved.
   `pass/native_pos_release.loc`, `pass/native_collections_release.loc`,
   `fail/rt_pos_scale_overflow_release.loc`, `fail/rt_pop_empty_release.loc`.
+- Go: a lambda passed straight to a builtin that only calls it (`xs.all(fn(d) => do ... end do)`, also
+  `map`, `filter`, `any`, `count`, `find`, `fold`, `scan`, `flat_map`, `sort_by`, `min_by`, `max_by`,
+  `bfs`) no longer shares the collections it captures, so the caller's next write does not copy them.
+  AoC 2026 day 9 part 1 (a helper checking a 140x140 grid through such a lambda): 1.5 s to 0.29 s. No
+  change in Rust, whose reference counts are exact. `pass/borrowed_captures.loc`.
 - Faster `slice` of a Text. Rust's native tier cuts a short ASCII Text inline and calls a direct helper
   for other ASCII Texts, which reuses a long temporary nobody else holds (`slice(s ++ s, 1, -1)`); Go
   takes the result's object from the slab text-pattern captures use. AoC 2025 day 2 by brute force,

@@ -38,12 +38,13 @@ type local struct {
 	// enumOf >= 0 marks a fused `enumerate` loop's Pair parameter, which is never built unless used
 	// whole: slot holds its second field and enumOf its first plus one (see inlineHO).
 	enumOf int
+	// captured marks a lambda's copy of a name from an enclosing function (see lookupCapture).
+	captured bool
 }
 
 type capture struct {
-	name      string
-	fromLocal bool
-	idx       int
+	name string
+	idx  int // the slot in the enclosing function
 }
 
 type loopCtx struct {
@@ -59,6 +60,10 @@ type funcState struct {
 	scopes   []map[string]*local
 	caps     []capture
 	capIdx   map[string]int
+	capLocal []*local // the slot each capture is copied into when the lambda is entered
+	// callOnly is the lambda, written in place as an argument, that the builtin being compiled only
+	// calls: its closure cannot outlive the call (see lambda).
+	callOnly *Lambda
 	loops    []*loopCtx
 	effects  map[string]bool // declared effects of the enclosing def (nil = consts and tests: pure)
 	owner    string          // def / const / test name for diagnostics
@@ -511,7 +516,23 @@ func releaseChecks(cs []typeCheck) []typeCheck {
 func (fs *funcState) push() { fs.scopes = append(fs.scopes, map[string]*local{}) }
 func (fs *funcState) pop()  { fs.scopes = fs.scopes[:len(fs.scopes)-1] }
 
+// lookupLocal finds name among this function's locals; in a lambda, a name from an enclosing function
+// is a local too, holding the captured copy.
 func (fs *funcState) lookupLocal(name string) *local {
+	if l := fs.scopeLocal(name); l != nil {
+		return l
+	}
+	if fs.parent == nil {
+		return nil
+	}
+	if i, ok := fs.lookupCapture(name); ok {
+		return fs.capLocal[i]
+	}
+	return nil
+}
+
+// scopeLocal finds name among the locals this function declares.
+func (fs *funcState) scopeLocal(name string) *local {
 	for i := len(fs.scopes) - 1; i >= 0; i-- {
 		if l, ok := fs.scopes[i][name]; ok {
 			return l
@@ -521,20 +542,21 @@ func (fs *funcState) lookupLocal(name string) *local {
 }
 
 // lookupCapture finds name in an enclosing function and threads a capture through every lambda between.
+// Each capture gets a slot of the lambda's own, which the VM fills from the closure on entry, so a
+// capture is read like any local: fused reads apply, and borrow.go can borrow it (see lambda).
 func (fs *funcState) lookupCapture(name string) (int, bool) {
 	if i, ok := fs.capIdx[name]; ok {
 		return i, true
 	}
-	if fs.parent == nil {
+	if fs.parent == nil || !fs.isCapturable(name) {
 		return 0, false
 	}
-	if l := fs.parent.lookupLocal(name); l != nil {
-		fs.caps = append(fs.caps, capture{name: name, fromLocal: true, idx: l.slot})
-	} else if pi, ok := fs.parent.lookupCapture(name); ok {
-		fs.caps = append(fs.caps, capture{name: name, fromLocal: false, idx: pi})
-	} else {
-		return 0, false
-	}
+	l := fs.parent.lookupLocal(name)
+	fs.caps = append(fs.caps, capture{name: name, idx: l.slot})
+	s := fs.newSlot()
+	fs.capLocal = append(fs.capLocal, &local{slot: s, enumOf: -1, captured: true})
+	fs.proto.CapSlots = append(fs.proto.CapSlots, int32(s))
+	fs.proto.CapNames = append(fs.proto.CapNames, name)
 	fs.capIdx[name] = len(fs.caps) - 1
 	return len(fs.caps) - 1, true
 }
@@ -801,14 +823,14 @@ func (fs *funcState) placeRoot(e Expr, what string) (*local, []Expr, bool) {
 			continue
 		case *Ident:
 			l := fs.lookupLocal(x.Name)
+			if l != nil && l.captured {
+				fs.c.errAt(x.Pos, fs.owner, "E-MUT-CAPTURED", "", "`%s` is captured by this fn and cannot be %s",
+					x.Name, what)
+				return nil, nil, false
+			}
 			if l == nil {
-				if _, ok := fs.lookupCapture(x.Name); ok {
-					fs.c.errAt(x.Pos, fs.owner, "E-MUT-CAPTURED", "", "`%s` is captured by this fn and cannot be %s",
-						x.Name, what)
-				} else {
-					fs.c.errAt(x.Pos, fs.owner, "E-MUT-NOT-VAR", "", "`%s` is not a local variable and cannot be %s",
-						x.Name, what)
-				}
+				fs.c.errAt(x.Pos, fs.owner, "E-MUT-NOT-VAR", "", "`%s` is not a local variable and cannot be %s",
+					x.Name, what)
 				return nil, nil, false
 			}
 			if !l.mutable {
@@ -1130,6 +1152,19 @@ func (fs *funcState) listIndex(e *Index) {
 	}
 }
 
+// callsOnly gives, for each builtin that only calls a function argument (never keeps or returns it,
+// and does not mutate its first argument), that argument's index.
+var callsOnly = map[string]int{"map": 1, "flat_map": 1, "filter": 1, "any": 1, "all": 1, "count": 1,
+	"find": 1, "fold": 2, "scan": 2, "sort_by": 1, "sort_by_desc": 1,
+	"min_by": 1, "max_by": 1, "bfs": 1}
+
+func callsOnlyArg(name string) int {
+	if i, ok := callsOnly[name]; ok {
+		return i
+	}
+	return -1
+}
+
 // localSlot is the slot of e when it is a plain local of this function, or -1.
 func (fs *funcState) localSlot(e Expr) int {
 	if id, ok := e.(*Ident); ok {
@@ -1158,10 +1193,6 @@ func (fs *funcState) ident(e *Ident, asCallee bool) {
 			return
 		}
 		fs.emit(e.Pos, OpLoad, l.slot)
-		return
-	}
-	if ci, ok := fs.lookupCapture(e.Name); ok {
-		fs.emit(e.Pos, OpLoadCap, ci)
 		return
 	}
 	if gi, ok := fs.c.prog.GlobalIdx[e.Name]; ok {
@@ -1335,13 +1366,6 @@ func (fs *funcState) call(e *Call) {
 			fs.emit(e.Pos, OpCall, len(e.Args))
 			return
 		}
-		if _, ok := fs.capIdx[name]; ok || fs.isCapturable(name) {
-			ci, _ := fs.lookupCapture(name)
-			fs.emit(id.Pos, OpLoadCap, ci)
-			fs.args(e.Args)
-			fs.emit(e.Pos, OpCall, len(e.Args))
-			return
-		}
 	}
 	if _, ok := fs.c.prog.Defs[name]; ok {
 		di := fs.c.defProto(name, e)
@@ -1419,6 +1443,12 @@ func (fs *funcState) call(e *Call) {
 		for i, a := range e.Args {
 			if i == 0 && b.Borrow {
 				fs.borrowOrExpr(a)
+			} else if lam, ok := a.(*Lambda); ok && callsOnlyArg(name) == i && allInlineable(e.Args[i+1:]...) {
+				// Nothing can change a var the lambda captures before the builtin returns.
+				saved := fs.callOnly
+				fs.callOnly = lam
+				fs.expr(a)
+				fs.callOnly = saved
 			} else {
 				fs.expr(a)
 			}
@@ -1436,7 +1466,7 @@ func (fs *funcState) call(e *Call) {
 
 func (fs *funcState) isCapturable(name string) bool {
 	for f := fs.parent; f != nil; f = f.parent {
-		if f.lookupLocal(name) != nil {
+		if f.scopeLocal(name) != nil {
 			return true
 		}
 	}
@@ -2311,11 +2341,14 @@ func (fs *funcState) lambda(e *Lambda) {
 	p.RetCheck = typeCheck{skip: true}
 	inner.expr(e.Body)
 	inner.epilogue(e.Pos, nil)
-	for _, cp := range inner.caps {
-		if cp.fromLocal {
-			fs.emit(e.Pos, OpLoad, cp.idx)
+	// A closure that only lives for the builtin call it is passed to may borrow what it captures, like a
+	// def's parameter: LOAD_ARG (A=slot, B=the lambda's proto, C=capture index) becomes LOAD_B when the
+	// lambda only reads that capture (borrow.go).
+	for i, cp := range inner.caps {
+		if e == fs.callOnly {
+			fs.emit(e.Pos, OpLoadArg, cp.idx, idx, i)
 		} else {
-			fs.emit(e.Pos, OpLoadCap, cp.idx)
+			fs.emit(e.Pos, OpLoad, cp.idx)
 		}
 	}
 	fs.emit(e.Pos, OpClosure, idx, len(inner.caps))
