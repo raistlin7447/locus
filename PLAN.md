@@ -504,6 +504,11 @@
   (Pos `Neg` 929k, list `push`/`pop`, grid `SetIndex`, grid iteration, small def calls). COMPARISON.md
   reports Go's binary: day 9 Go 1.48 s against Rust 111 ms; on days 6-8 the Rust binary is level with or
   ahead of Claude's Rust (day 7 part 1 1.6 against 8.6 ms).
+  After A-D merged (6fa39e6), day 9 rewritten with masks and the bit operators (d491a69 in AoC2026): release,
+  Rust part 1 40 to 20 ms, part 2 20 to 27; Go 176 to 122 and 79 to 91. Part 2's loss is `on[p] |= b` on a
+  Grid element: the native tier leaves compound assignment to an element on the slow path (`Index` + `Mut`,
+  ~19k each in `propagate`); spelled `on[p] = on[p] | b` it is 23 ms with no slow paths. Lower `x[i] op= v`
+  like `x[i] = x[i] op v`.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
