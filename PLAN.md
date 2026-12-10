@@ -509,6 +509,29 @@
   Grid element: the native tier leaves compound assignment to an element on the slow path (`Index` + `Mut`,
   ~19k each in `propagate`); spelled `on[p] = on[p] | b` it is 23 ms with no slow paths. Lower `x[i] op= v`
   like `x[i] = x[i] op v`.
+  Done (2026-12-10, branch claude/day09-7ms-0d883b, CHANGELOG and DESIGN.md "Native tier"): `x[i] op= v`
+  compiles as `x[i] = x[i] op v` in both implementations; the Rust native tier releases shared values
+  inline, frees Lists without per-element dispatch, answers List `is_empty`/`length` inline, loops over
+  `neighbors(g, p)` without the List (`GridFn::Near`), reads constant tables in place (`Op::IndexK`), keeps
+  loop variables' Int kinds, slims small defs lowered in place, and releases dead registers on loop
+  entry. Measured with a sampling profiler (a thread that suspends the main one and maps its instruction
+  pointer to Cranelift source locations, one per bytecode instruction; kept out of the tree).
+  The machine has two speed states about 1.7x apart (the bit-operator session's 7.4 ms reference and the
+  20 / 27 ms in TIMINGS.md were taken in the slow one), so every comparison was interleaved. Slow state,
+  release, median of 20 in one process: the committed solution's part 1 18.6 to 10.9 ms against 11.2 for
+  the 7.4 ms reference (the bit-operator session's rewrite on the base binary), so 7.2 ms on that scale;
+  part 2 25.2 to 17.7. Fresh runs as TIMINGS.md takes them: 19.2 to 12.7 and 26.7 to 19.3. The same
+  rewrite on the new binary: 7.2 ms (11.2 before). Go: part 1 122 to 122 (only the compound assignment
+  applies), part 2 86 to 84. Go's "79 to 91" was the two speed states: in one state, the previous
+  solution's part 2 takes 144 ms and the mask rewrite 86.
+  What is left is the solution's algorithm: it pushes a cell again when it is already on the stack, so
+  part 1 pops 66,021 cells where a `queued` grid (`var queued = grid(g.rows(), g.cols(), false)`, set on
+  push, cleared on pop, checked before pushing) pops 42,637; with that change part 1 is 7.97 ms (the
+  base binary's reference is 11.2), 27% less. Per pop the committed solution now costs about what the
+  rewrite does (165 against 169 ns). Every other AoC 2026 day and AoC 2025 days 1-2 are level or faster
+  on both binaries (in-process medians; day 4 part 2 9.4 to 8.2 ms, day 3 part 2 13.7 to 13.0), except
+  Go day 6 part 1 in release, 1.54 to 1.60 ms, whose bytecode and VM source are unchanged (default mode
+  1.53 to 1.51): binary layout.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.

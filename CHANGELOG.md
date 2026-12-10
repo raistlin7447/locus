@@ -9,10 +9,10 @@
   keeps only the depth check, empties registers that never hold an object once per function, and leaves
   scalar arguments alone; registers that die before a loop are released on the way in (liveness); and an
   Int or Float written over one stores only its payload (DESIGN.md "Native tier"). Day 9, release, median
-  of 20 in one process: part 1 18.4 to 11.2 ms (the bit-operator session's own rewrite, the 7.4 ms
-  reference, measured 11.2 to 11.6 on the base binary at the same time), part 2 25.5 to 18.3; fresh
-  runs as TIMINGS.md takes them: 21.8 to 12.9 and 26.8 to 19.8. Day 3 part 2 13.8 to 13.1. Freeing a
-  List from native code drops only its elements with an object: day 4 part 2 9.4 to 8.2 ms.
+  of 20 in one process: part 1 18.6 to 10.9 ms (the bit-operator session's own rewrite, the 7.4 ms
+  reference, measured 11.2 on the base binary at the same time), part 2 25.2 to 17.7; fresh runs as
+  TIMINGS.md takes them: 19.2 to 12.7 and 26.7 to 19.3. Day 3 part 2 13.7 to 13.0. Freeing a List from
+  native code drops only its elements with an object: day 4 part 2 9.4 to 8.2 ms.
   `pass/neighbor_loops_release.loc`, `pass/const_tables_release.loc`,
   `fail/rt_const_table_index_release.loc`.
 - `x[i] op= v` on a Grid or a List element compiles as `x[i] = x[i] op v` would (the index once, then
