@@ -1555,7 +1555,7 @@ func bfsFrom(vm *VM, m *MapObj, a []Value) Value {
 		hi := len(m.keys)
 		for i := lo; i < hi; i++ {
 			for _, y := range seq("bfs", vm.call1(f, share(m.keys[i]))) {
-				if _, seen := m.idx.getOrPut(y, len(m.keys)); !seen {
+				if _, seen := m.idx.getOrPut(y, len(m.keys), m.keys); !seen {
 					m.keys = append(m.keys, share(y))
 					m.vals = append(m.vals, Int(d))
 				}

@@ -1183,7 +1183,7 @@ func uniqueChild(c Value, idx Value) Value {
 		return l.items[i]
 	case KMap:
 		m := c.M()
-		i, ok := m.idx.get(idx)
+		i, ok := m.idx.get(idx, m.keys)
 		if !ok {
 			if m.dflt == nil {
 				panic(rtErr("E-RT-KEY", "key %s is not in the map", Show(idx)))

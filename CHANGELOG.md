@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Go keys Maps and Sets by composite values (Lists, records, Options, Sets, Maps, Grids, Ranges,
+  Fracs, records not packed into a word) with a structural 64-bit hash confirmed by structural equality, instead of
+  writing each key out as text with `fmt` (DESIGN.md "Composite map keys"). Equality is unchanged.
+  Rust already hashed structurally. AoC 2026 day 10 part 2, release, warm: 1412 to 681 ms. Every other
+  AoC 2026 day and AoC 2025 days 1-2 are level, except day 7 (0-3% slower) and day 5 part 2 (2.5-4%
+  slower). Benchmarks of the key path on their keys are level, so that is code placement.
+  `pass/composite_keys.loc`.
 - Rust's native tier on AoC 2026 day 9 as committed (masks, 64-entry tables, `back(k)`, `for k, d in
   dirs`, `g.neighbors(p)`, duplicate pushes): `for q in neighbors(g, p)` and `neighbors8` loop without
   building the List (`GridFn::Near`; a `var` grid the body may change keeps the builtin); `xs[i]` of a

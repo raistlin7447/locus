@@ -547,6 +547,11 @@
   2. Go: `encode` (value.go) formats every Int map/set key with `fmt.Fprintf("%d:%d")`; on part 2 (List[Int]
      keys in `best`) `encode` is 29% of the profile, `fmt` most of that. `strconv.AppendInt` into the
      builder (or a hash of List[Int] that skips text) should take a quarter off Go's 1.45 s.
+     Done: Go hashes such keys structurally and confirms with structural equality, building no text
+     (DESIGN.md "Composite map keys"); Rust already did. Part 2, release, warm, interleaved medians:
+     1412 to 681 ms. Days 3 and 9 slowed 2-5% because `(*VM).run` moved off a 64-byte boundary;
+     `layoutPad` puts it back. Left: day 7 0-3% and day 5 part 2 2.5-4% slower, with the key path
+     level in Go benchmarks on their keys (code placement).
   3. Rust native tier: `broadcast_moves`'s closures (`h`, the `map` lambda inside it) did not compile
      (`LOCUS_NATIVE_STATS`: 5 of 14 functions), so 895k closure `Call`s, 640k `Mut`s (Map set, Heap push with
      List keys) and 1.02M `JmpCmp Ne` on two List[Int] take the slow path.
