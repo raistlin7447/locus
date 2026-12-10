@@ -66,6 +66,9 @@ struct Gen<'a, 'm> {
     /// where every such parameter is Int; others ("name[Float]") are added as uses need them.
     insts: HashMap<String, u32>,
     inst_queue: std::collections::VecDeque<(&'m Def, u32, Vec<crate::types::Ty>)>,
+    /// Constants whose value is a literal List (`const dirs = [Pos(-1, 0), ...]`), which `dirs[i]`
+    /// reads in place (Op::IndexK).
+    const_lists: HashMap<String, Value>,
 }
 
 /// Generates the program; diagnostics go to c.diags.
@@ -79,6 +82,7 @@ pub fn generate(c: &mut Compiler) -> Program {
         def_protos: HashMap::new(),
         insts: HashMap::new(),
         inst_queue: Default::default(),
+        const_lists: HashMap::new(),
     };
     let mut prog = Program {
         file: m.file.clone(),
@@ -114,6 +118,16 @@ pub fn generate(c: &mut Compiler) -> Program {
     for name in g.c.global_names.clone() {
         prog.globals.push((name, g.protos.len() as u32));
         g.protos.push(Proto::default());
+    }
+    for k in &m.consts {
+        if g.c.globals.contains_key(&k.name) && !g.const_lists.contains_key(&k.name) {
+            g.new_func(String::new(), None, &k.name);
+            let v = g.const_value(&k.x);
+            g.fs.pop();
+            if let Some(v @ Value::List(_)) = v {
+                g.const_lists.insert(k.name.clone(), v);
+            }
+        }
     }
     for (i, &di) in def_order.iter().enumerate() {
         let d = &m.defs[di];
@@ -243,6 +257,24 @@ impl<'a, 'm> Gen<'a, 'm> {
     fn end_func(&mut self) -> Proto {
         let mut p = self.fs.pop().unwrap().proto;
         thread_jumps(&mut p.code);
+        // A loop's first step is a copy of its last (the jump into the loop, threaded): the copy leaves
+        // the loop variables with the same kinds.
+        let mut copies = vec![];
+        for &(i, r, k) in &p.dst_kinds {
+            let op = p.code[i as usize];
+            if crate::bytecode::target_mut(&mut op.clone()).is_some() {
+                let s = format!("{op:?}");
+                for (j, o) in p.code.iter().enumerate() {
+                    if j != i as usize
+                        && std::mem::discriminant(o) == std::mem::discriminant(&op)
+                        && format!("{o:?}") == s
+                    {
+                        copies.push((j as u32, r, k));
+                    }
+                }
+            }
+        }
+        p.dst_kinds.extend(copies);
         p
     }
 
@@ -269,6 +301,23 @@ impl<'a, 'm> Gen<'a, 'm> {
             Some(t) => *t = to,
             None => panic!("patch of {op:?}"),
         }
+    }
+
+    /// The index of constant List v (one of `const_lists`) in this proto's constants, added once.
+    fn const_list_idx(&mut self, v: Value) -> u32 {
+        let p = &mut self.f().proto;
+        let Value::List(l) = &v else {
+            unreachable!("a constant List")
+        };
+        for (i, k) in p.consts.iter().enumerate() {
+            if let Value::List(m) = k
+                && std::rc::Rc::ptr_eq(l, m)
+            {
+                return i as u32;
+            }
+        }
+        p.consts.push(v);
+        (p.consts.len() - 1) as u32
     }
 
     fn const_idx(&mut self, v: Value) -> u32 {
@@ -1229,17 +1278,47 @@ impl<'a, 'm> Gen<'a, 'm> {
 
     /// For the native tier: the instruction just emitted, if it wrote dst, has the static kind s.
     fn note_kind(&mut self, s: Scalar, dst: Reg) {
+        let p = &self.f().proto;
+        if let Some(i) = p.code.len().checked_sub(1)
+            && crate::bytecode::dst_of(&p.code[i]) == Some(dst & !TAKE)
+        {
+            self.note_reg_kind(i, dst, s);
+        }
+    }
+
+    /// For the native tier: instruction i leaves register r holding a value of static kind s.
+    fn note_reg_kind(&mut self, i: usize, r: Reg, s: Scalar) {
         let kind = match s {
             Scalar::Int => Kind::Int,
             Scalar::Float => Kind::Float,
             Scalar::Bool => Kind::Bool,
             _ => return,
         };
-        let p = &mut self.f().proto;
-        if let Some(i) = p.code.len().checked_sub(1)
-            && crate::bytecode::dst_of(&p.code[i]) == Some(dst & !TAKE)
-        {
-            p.dst_kinds.push((i as u32, kind));
+        self.f().proto.dst_kinds.push((i as u32, r & !TAKE, kind));
+    }
+
+    /// The static kinds of a `for` loop's variables over iter, one or two of them (`for i, x in xs`).
+    fn loop_kinds(&self, iter: &Expr, two: bool) -> (Scalar, Scalar) {
+        let Some(t) = self.c.ty_at(iter) else {
+            return (Scalar::Any, Scalar::Any);
+        };
+        if self.c.ty.is_var(t) || self.c.ty.is_rigid(t) {
+            return (Scalar::Any, Scalar::Any);
+        }
+        let elem = || {
+            if self.c.ty.nargs(t) > 0 {
+                self.c.ty.scalar(self.c.ty.arg(t, 0))
+            } else {
+                Scalar::Any
+            }
+        };
+        match (self.c.ty.name(t), two) {
+            ("List", false) => (elem(), Scalar::Any),
+            ("List", true) => (Scalar::Int, elem()),
+            ("Range", false) => (Scalar::Int, Scalar::Any),
+            ("Range", true) => (Scalar::Int, Scalar::Int),
+            ("Grid", true) => (Scalar::Any, elem()),
+            _ => (Scalar::Any, Scalar::Any),
         }
     }
 
@@ -1353,6 +1432,17 @@ impl<'a, 'm> Gen<'a, 'm> {
                     return;
                 }
                 let typed = self.ty_name(x).as_deref() == Some("List") && self.scalar(idx) == Scalar::Int;
+                if typed
+                    && let Some(name) = x.ident()
+                    && self.lookup_local(name).is_none()
+                    && !self.is_capturable(name)
+                    && let Some(v) = self.const_lists.get(name).cloned()
+                {
+                    let k = self.const_list_idx(v);
+                    let i = self.expr_any(idx) & !TAKE;
+                    self.emit(e.pos, Op::IndexK { dst, k, i });
+                    return;
+                }
                 let ops = self.operands(&[x, idx]);
                 let (xr, ir) = (ops[0] & !TAKE, ops[1] & !TAKE);
                 if typed {
@@ -2480,6 +2570,28 @@ impl<'a, 'm> Gen<'a, 'm> {
             self.for_pairs(pos, &pats[0], &args[0], body);
             return;
         }
+        if pats.len() == 1
+            && matches!(pats[0].kind, PatKind::Bind(_) | PatKind::Wild)
+            && let ExprKind::Call { func, args, method } = &iter.kind
+            && let Some(name @ ("neighbors" | "neighbors8")) = func.ident()
+            && args.len() == 2
+            && !self.c.defs.contains_key(name)
+            && self.c.ctor(name).is_none()
+            && !(!method && (self.lookup_local(name).is_some() || self.is_capturable(name)))
+            && self.ty_name(&args[0]).as_deref() == Some("Grid")
+            && self.ty_name(&args[1]).as_deref() == Some("Pos")
+            && !(args[0]
+                .ident()
+                .and_then(|n| self.lookup_local(n))
+                .is_some_and(|l| l.mutable)
+                && body
+                    .stmts
+                    .iter()
+                    .any(|s| !matches!(s, Stmt::Let { x, .. } | Stmt::Expr { x, .. } if !may_mutate(x))))
+        {
+            self.for_near(pos, &pats[0], &args[0], &args[1], name == "neighbors8", body);
+            return;
+        }
         let outer = self.push();
         let simple = pats.iter().all(|p| matches!(p.kind, PatKind::Bind(_) | PatKind::Wild));
         if let ExprKind::Range { lo, hi, inclusive } = &iter.kind
@@ -2593,7 +2705,7 @@ impl<'a, 'm> Gen<'a, 'm> {
             self.patch(j);
         }
         self.patch(entry);
-        match pair_fields {
+        let step = match pair_fields {
             Some((fa, _)) => self.emit(
                 pos,
                 Op::ListPairStep {
@@ -2626,6 +2738,13 @@ impl<'a, 'm> Gen<'a, 'm> {
                 },
             ),
         };
+        if pair_fields.is_none() {
+            let (ka, kb) = self.loop_kinds(iter, b != NO_REG);
+            self.note_reg_kind(step, a, ka);
+            if b != NO_REG {
+                self.note_reg_kind(step, b, kb);
+            }
+        }
         for j in lp.breaks {
             self.patch(j);
         }
@@ -2644,6 +2763,65 @@ impl<'a, 'm> Gen<'a, 'm> {
                 format!("variable `{name}` must be snake_case"),
             );
         }
+    }
+
+    /// `for q in neighbors(g, p)` (or `neighbors8`) as a loop of `Op::NearStep`, so the List of
+    /// positions is never built. A grid in a local is read in place: a `let`, or a `var` the body
+    /// cannot change (the caller checks).
+    fn for_near(&mut self, pos: Pos, pat: &Pattern, g: &Expr, p: &Expr, all8: bool, body: &Block) {
+        let outer = self.push();
+        let borrowed = self.local_reg(g).is_some();
+        let gr = match self.local_reg(g) {
+            Some(r) => r,
+            None => {
+                let t = self.alloc();
+                let m = self.mark();
+                self.expr_to(g, t);
+                self.reset(m);
+                t
+            }
+        };
+        let pr = self.alloc();
+        let m = self.mark();
+        self.expr_to(p, pr);
+        self.reset(m);
+        let idx = self.alloc();
+        let x = self.alloc();
+        self.emit(pos, Op::IntK { dst: idx, v: 0 });
+        let entry = self.emit(pos, Op::Jmp { t: 0 });
+        let top = self.here();
+        if let PatKind::Bind(n) = &pat.kind {
+            self.check_var_name(pat.pos, n);
+            self.bind(n, x, false);
+        }
+        self.f().loops.push(LoopCtx::default());
+        let m = self.push();
+        self.block(body, None);
+        self.pop(m);
+        let lp = self.f().loops.pop().unwrap();
+        for j in lp.continues {
+            self.patch(j);
+        }
+        self.patch(entry);
+        let (g, p) = (gr, pr);
+        let step = Op::NearStep {
+            g,
+            p,
+            idx,
+            x,
+            all8,
+            top,
+            exit: 0,
+        };
+        self.emit(pos, step);
+        for j in lp.breaks {
+            self.patch(j);
+        }
+        self.emit(pos, Op::Clear { r: pr });
+        if !borrowed {
+            self.emit(pos, Op::Clear { r: gr });
+        }
+        self.pop(outer);
     }
 
     /// `for pat in pairs(xs)` as two index loops, so the pair list is never built. A `Pair(a, b)` pattern

@@ -1190,6 +1190,16 @@ impl<'p> Vm<'p> {
                     };
                     r!(dst).set(v);
                 }
+                Op::IndexK { dst, k, i } => {
+                    let v = match (&proto.consts[k as usize], &*r!(i)) {
+                        (Value::List(l), Value::Int(i)) => match l.get(*i as usize) {
+                            Some(v) if *i >= 0 => v.clone(),
+                            _ => err!(index_error(*i, l.len())),
+                        },
+                        (c, i) => tri!(self.index(c, i)),
+                    };
+                    r!(dst).set(v);
+                }
                 Op::Index { dst, x, i } => {
                     let v = tri!(self.index(r!(x), r!(i)));
                     r!(dst).set(v);
@@ -1401,6 +1411,26 @@ impl<'p> Vm<'p> {
                     let n = int!(c) + 1;
                     r!(c).set_int(n);
                     ip = if n < int!(end) { top } else { exit } as usize;
+                }
+                Op::NearStep {
+                    g,
+                    p,
+                    idx,
+                    x,
+                    all8,
+                    top,
+                    exit,
+                } => {
+                    back_edge!();
+                    let i = int!(idx) as usize;
+                    match tri!(crate::builtins::near_from(self, r!(g), r!(p), i, all8)) {
+                        Some((j, q)) => {
+                            r!(x).set(q);
+                            r!(idx).set_int(j as i64);
+                            ip = top as usize;
+                        }
+                        None => ip = exit as usize,
+                    }
                 }
                 Op::ListStep { src, idx, x, top, exit } => {
                     back_edge!();
@@ -1843,6 +1873,16 @@ impl<'p> Vm<'p> {
                 };
                 r!(dst).set(v);
             }
+            Op::IndexK { dst, k, i } => {
+                let v = match (&proto.consts[k as usize], &*r!(i)) {
+                    (Value::List(l), Value::Int(i)) => match l.get(*i as usize) {
+                        Some(v) if *i >= 0 => v.clone(),
+                        _ => return Err(index_error(*i, l.len())),
+                    },
+                    (c, i) => self.index(c, i)?,
+                };
+                r!(dst).set(v);
+            }
             Op::Index { dst, x, i } => {
                 let v = self.index(r!(x), r!(i))?;
                 r!(dst).set(v);
@@ -1981,6 +2021,15 @@ impl<'p> Vm<'p> {
                 let n = int!(c) + 1;
                 r!(c).set_int(n);
                 return Ok(n < int!(end));
+            }
+            Op::NearStep { g, p, idx, x, all8, .. } => {
+                let i = int!(idx) as usize;
+                let Some((j, q)) = crate::builtins::near_from(self, r!(g), r!(p), i, all8)? else {
+                    return Ok(false);
+                };
+                r!(x).set(q);
+                r!(idx).set_int(j as i64);
+                return Ok(true);
             }
             Op::ListStep { src, idx, x, .. } => {
                 let i = int!(idx);

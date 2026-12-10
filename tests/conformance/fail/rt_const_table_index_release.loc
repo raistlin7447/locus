@@ -1,0 +1,19 @@
+// expect: E-RT-INDEX
+// flags: --release
+// An index past a constant List read in place (`links[i]`): the VM's error and trace.
+// message: index 6 is out of range for a list of length 6
+
+const links = [5, 10, 6, 12, 3, 9]
+
+def total(n: Int) -> Int
+body
+  var t = 0
+  for i in 0..n do
+    t += links[i / 1000]
+  end for
+  t
+end total
+
+test past_the_table
+  total(7000) > 0
+end past_the_table

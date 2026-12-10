@@ -1,0 +1,99 @@
+// flags: --release
+// Indexing a constant whose value is a literal List (`dirs[k]`) in loops the Rust native tier compiles:
+// Int, Float, Pos and Text elements, a local or a lambda's parameter that hides the constant, and loop
+// variables that hold Ints next to registers reused for other kinds.
+
+const dirs = [Pos(-1, 0), Pos(0, 1), Pos(1, 0), Pos(0, -1)]
+const links = [5, 10, 6, 12, 3, 9]
+const weights = [1.0, 2.5, 4.0]
+const names = ["up", "right", "down", "left"]
+
+def walk(n: Int) -> Pos
+body
+  var p = Pos(0, 0)
+  for i in 0..n do
+    p = p + dirs[i * 7 % 4]
+  end for
+  p
+end walk
+
+def table_sum(n: Int) -> Int
+body
+  var total = 0
+  for i in 0..n do
+    let m = links[i % 6]
+    total += m & links[(i + 1) % 6] | links[5 - i % 6] << 1
+  end for
+  total
+end table_sum
+
+def weighted(n: Int) -> Float
+body
+  var total = 0.0
+  for i in 0..n do
+    total += weights[i % 3]
+  end for
+  total
+end weighted
+
+def spelled(n: Int) -> Int
+body
+  var len = 0
+  for i in 0..n do
+    len += names[i % 4].length()
+  end for
+  len
+end spelled
+
+def hidden(n: Int) -> Int
+body
+  let links = [1, 1, 1, 1, 1, 1]
+  var total = 0
+  for i in 0..n do
+    total += links[i % 6]
+  end for
+  total + [0, 1, 2].map(fn(links) => links * 2).sum()
+end hidden
+
+// `for k, d in xs` with k an Int, then the same registers reused for a Pos and a List.
+def mixed(n: Int) -> Int
+body
+  var total = 0
+  for r in 0..n do
+    for k, d in dirs do
+      total += k * (d.r + 2 * d.c)
+    end for
+    let q = dirs[r % 4] + Pos(r, r)
+    let xs = [q.r, q.c]
+    for i, x in xs do
+      total += i * x
+    end for
+  end for
+  total
+end mixed
+
+test walk_by_table
+  walk(4000) == Pos(0, 0) and walk(4001) == Pos(-1, 0)
+end walk_by_table
+
+test int_table
+  table_sum(600) == 100 * ((5 & 10 | 9 << 1) + (10 & 6 | 3 << 1) + (6 & 12 | 12 << 1) + (12 & 3 | 6 << 1)
+    + (3 & 9 | 10 << 1) + (9 & 5 | 5 << 1))
+end int_table
+
+test float_table
+  weighted(3000) == 7500.0
+end float_table
+
+test text_table
+  spelled(4000) == 1000 * (2 + 5 + 4 + 4)
+end text_table
+
+test hidden_by_a_local_and_a_parameter
+  hidden(600) == 606
+end hidden_by_a_local_and_a_parameter
+
+test loop_kinds
+  // Per round: k * (r + 2c) over dirs is 0 * -1 + 1 * 2 + 2 * 1 + 3 * -2 = -2; then q.c for xs.
+  mixed(400) == -2 * 400 + (0..400).map(fn(r) => r + [0, 1, 0, -1][r % 4]).sum()
+end loop_kinds

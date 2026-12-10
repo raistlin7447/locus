@@ -311,6 +311,13 @@ pub enum Op {
         x: Reg,
         i: Reg,
     },
+    /// `xs[i]` of a constant whose value is a literal List, constant k: read in place, with IndexL's
+    /// checks and errors.
+    IndexK {
+        dst: Reg,
+        k: u32,
+        i: Reg,
+    },
     /// A Grid or Pos operation on operands the checker proved (see GridFn); one instruction, so the
     /// dispatch loop grows by one small case.
     Grid {
@@ -441,7 +448,21 @@ pub enum Op {
         top: u32,
         exit: u32,
     },
+    /// `for x in neighbors(g, p)` (`neighbors8` with all8), so the List is never built: from offset idx
+    /// on, the first position around the Pos in p that is inside the Grid in g goes in x, idx moves past
+    /// its offset, and the loop jumps to top; when none is left it falls through.
+    NearStep {
+        g: Reg,
+        p: Reg,
+        idx: Reg,
+        x: Reg,
+        all8: bool,
+        top: u32,
+        exit: u32,
+    },
 }
+
+const _: () = assert!(std::mem::size_of::<Op>() == 28);
 
 /// The jump target of an instruction, if it has one.
 pub fn target_mut(op: &mut Op) -> Option<&mut u32> {
@@ -463,7 +484,8 @@ pub fn target_mut(op: &mut Op) -> Option<&mut u32> {
         | Op::IterStep { top, .. }
         | Op::ListStep { top, .. }
         | Op::CharsStep { top, .. }
-        | Op::ListPairStep { top, .. } => Some(top),
+        | Op::ListPairStep { top, .. }
+        | Op::NearStep { top, .. } => Some(top),
         _ => None,
     }
 }
@@ -474,7 +496,8 @@ fn step_exit(op: &mut Op) -> Option<&mut u32> {
         | Op::IterStep { exit, .. }
         | Op::ListStep { exit, .. }
         | Op::CharsStep { exit, .. }
-        | Op::ListPairStep { exit, .. } => Some(exit),
+        | Op::ListPairStep { exit, .. }
+        | Op::NearStep { exit, .. } => Some(exit),
         _ => None,
     }
 }
@@ -562,6 +585,7 @@ pub fn dst_of(op: &Op) -> Option<Reg> {
         | Op::FieldAt { dst, .. }
         | Op::Index { dst, .. }
         | Op::IndexL { dst, .. }
+        | Op::IndexK { dst, .. }
         | Op::Grid { dst, .. }
         | Op::With { dst, .. }
         | Op::Call { dst, .. }
@@ -681,9 +705,10 @@ pub struct Proto {
     pub withs: Vec<WithSpec>,
     /// (message, code) of failures: a pattern that does not match, a match with no arm.
     pub fails: Vec<(String, String)>,
-    /// Instructions whose result (`dst_of`) the checker proved an Int, Float or Bool, for the native
-    /// tier; the VM does not read them.
-    pub dst_kinds: Vec<(u32, crate::value::Kind)>,
+    /// Registers that an instruction leaves holding what the checker proved an Int, Float or Bool (its
+    /// result, or a loop step's variables when the loop goes on), for the native tier; the VM does not
+    /// read them.
+    pub dst_kinds: Vec<(u32, Reg, crate::value::Kind)>,
     /// A def that returns an Option or Result (prov.rs).
     pub prov_ret: bool,
     /// The calls whose result such a def returns as its own, by pc.

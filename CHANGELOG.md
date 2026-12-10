@@ -1,6 +1,19 @@
 # Changelog
 
 ## Unreleased
+- Rust's native tier on AoC 2026 day 9 as committed (masks, 64-entry tables, `back(k)`, `for k, d in
+  dirs`, `g.neighbors(p)`, duplicate pushes): `for q in neighbors(g, p)` and `neighbors8` loop without
+  building the List (`Op::NearStep`; a `var` grid the body may change keeps the builtin); `xs[i]` of a
+  constant whose value is a literal List reads it in place (`Op::IndexK`); a `for` loop's Int variables
+  (a List's index and Int elements, a Range's values) keep their kind; a small def lowered in place
+  keeps only the depth check, empties registers that never hold an object once per function, and leaves
+  scalar arguments alone; registers that die before a loop are released on the way in (liveness); and an
+  Int or Float written over one stores only its payload (DESIGN.md "Native tier"). Day 9, release, median
+  of 20 in one process: part 1 18.4 to 11.2 ms (the bit-operator session's own rewrite, the 7.4 ms
+  reference, measured 11.2 to 11.6 on the base binary at the same time), part 2 25.5 to 18.3; fresh
+  runs as TIMINGS.md takes them: 21.8 to 12.9 and 26.8 to 19.8. Day 3 part 2 13.8 to 13.1.
+  `pass/neighbor_loops_release.loc`, `pass/const_tables_release.loc`,
+  `fail/rt_const_table_index_release.loc`.
 - `x[i] op= v` on a Grid or a List element compiles as `x[i] = x[i] op v` would (the index once, then
   the typed read and the plain element write) instead of a generic read and the `__set_index` builtin,
   in both implementations; Maps keep their path. In Rust's native tier the old form ran every such

@@ -1047,7 +1047,11 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   within 640 such instructions per function: its instructions are lowered with `Lower`'s per-proto state (proto, registers, blocks,
   exits) swapped for its own, on a spill area of its own in the caller's frame, so a slow path runs the
   VM's handler on its registers and an error adds its frame and then the caller's, as a native call
-  does. The checks of a call's depth stay (when one fails, the VM makes the call). A native call costs
+  does. The check of a call's depth stays (when it fails, the VM makes the call), but the callee calls
+  nothing and needs no native stack, so the depth is not counted up and down and the stack limit is not
+  read; a callee register that never holds an object is emptied once, at the function's entry, rather
+  than at each call, and an argument that holds no object is not emptied after it moves. Day 9's
+  `back(k)`, `1 << ((k + 2) % 4)` called 8 times a cell, went from 16% to 6% of part 1. A native call costs
   about 7 ns: 3M calls of day 9's `ek` went from 64 to 44 ms (its arithmetic written in place takes
   about 30). Day 9 itself gained little, since its calls were a small part of its time. A def that
   calls builtins spends its time in them, and lowering it again costs compile time that a short part
@@ -1065,6 +1069,28 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   write. The generic read and `__set_index` it used before have no inline lowering, so day 9's
   `on[p] |= b` ran through the VM (part 2 16.1 to 11.3 ms with the release change above). A Map element
   keeps the generic path, whose helpers already handle its default.
+- **Loop variables, constant tables and neighbour loops** (AoC 2026 day 9 with masks). Codegen records
+  the kinds the checker proved for a `for` loop's variables (a List's index and Int elements, a
+  Range's values) at the loop's step, for the edge that goes on looping only (at the exit they were
+  not written), and on the copy of the step that starts the loop. `xs[i]` where `xs` is a constant
+  whose value is a literal List (`const links = [5, 10, 6, 12, 3, 9]`, `const dirs = [Pos(-1, 0),
+  ...]`) is `Op::IndexK`: the constant is read in place, so no register holds the List and nothing
+  takes or drops a reference to it. `for q in neighbors(g, p)` (and `neighbors8`) is `Op::NearStep`, a
+  loop step that finds the next position inside the grid itself (natively: the offsets packed two bits
+  each in a constant, tried in a small loop), so the List of positions is never built or freed; a grid
+  in a `var` the loop body may change keeps the builtin call, which evaluates the grid once. In day 9
+  part 1 the builtin call and the free were 10% of the time.
+- **Dead registers are released on the way into a loop.** Codegen reuses registers across kinds, so a
+  temporary that held a `Pos` or a List before a loop and Ints inside it is "may hold an object" at the
+  loop's head, and every write to it in the loop checked for an object to release. A backward liveness
+  pass finds the registers that no successor reads before writing; at a block's end that enters a loop
+  (a forward edge to the target of a back edge), those that may hold an object are released there,
+  once, and enter the loop empty. Doing this at every block's end was slower (day 3 part 2: 13.9 to
+  14.7 ms), since a register that holds an object in every iteration then paid a release and two
+  stores per iteration instead of one check. An entry from the VM in the middle of a loop releases the
+  dead registers the kinds call empty, which the VM's frame may still hold.
+- **An Int or Float written over one** leaves the tag word in the spill area as it is: only the
+  payload is stored.
 - **`xs.contains(x)` on a List** compares words in a loop when x has no object (a Bool, Int, short
   Text, packed record or `Some`, a constructor without fields): equal values of those kinds have the
   same variant and the same words less padding, so each element is compared under a mask for x's kind.

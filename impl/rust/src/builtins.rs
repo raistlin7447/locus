@@ -642,6 +642,24 @@ fn b_positions(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     ))
 }
 
+/// For `Op::NearStep`: from offset i of `neighbors` (or `neighbors8` with all8) on, the first position
+/// around p inside g, and the offset after it; None when none is left. Errors are the builtin's.
+pub fn near_from(vm: &Vm, g: &Value, p: &Value, i: usize, all8: bool) -> R<Option<(usize, Value)>> {
+    let (f, offs): (&str, &[(i64, i64)]) = if all8 {
+        ("neighbors8", &AROUND8)
+    } else {
+        ("neighbors", &SIDES)
+    };
+    let g = arg_grid(vm, f, g)?;
+    let (r, c) = arg_pos(vm, f, p)?;
+    for (k, (dr, dc)) in offs.iter().enumerate().skip(i) {
+        if g.at(r + dr, c + dc).is_some() {
+            return Ok(Some((k + 1, Value::pos(r + dr, c + dc))));
+        }
+    }
+    Ok(None)
+}
+
 fn near(vm: &mut Vm, f: &str, a: &mut [Value], offs: &[(i64, i64)]) -> R<Value> {
     let g = arg_grid(vm, f, &a[0])?;
     let (r, c) = arg_pos(vm, f, &a[1])?;

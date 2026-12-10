@@ -809,7 +809,8 @@ pub fn is_back_edge(op: &Op, i: usize) -> bool {
         | Op::IterStep { .. }
         | Op::ListStep { .. }
         | Op::CharsStep { .. }
-        | Op::ListPairStep { .. } => true,
+        | Op::ListPairStep { .. }
+        | Op::NearStep { .. } => true,
         _ => false,
     }
 }
@@ -835,7 +836,8 @@ fn succs(op: &Op, i: usize, release: bool) -> Option<Vec<usize>> {
         | Op::IterStep { top, exit, .. }
         | Op::ListStep { top, exit, .. }
         | Op::CharsStep { top, exit, .. }
-        | Op::ListPairStep { top, exit, .. } => vec![top as usize, exit as usize],
+        | Op::ListPairStep { top, exit, .. }
+        | Op::NearStep { top, exit, .. } => vec![top as usize, exit as usize],
         Op::Ret { .. } | Op::Fail { .. } => vec![],
         Op::SwitchTag { .. } => return Some(vec![]), // filled in by the caller, which has the table
         _ => return None,
@@ -927,6 +929,10 @@ fn rw(op: &Op, p: &Proto, prog: &Program) -> Rw {
         | Op::Index { dst, x: a, i: b }
         | Op::IndexL { dst, x: a, i: b } => {
             r(&mut w, &[a, b]);
+            o(&mut w, &[dst]);
+        }
+        Op::IndexK { dst, i, .. } => {
+            r(&mut w, &[i]);
             o(&mut w, &[dst]);
         }
         Op::Neg { dst, a }
@@ -1035,6 +1041,10 @@ fn rw(op: &Op, p: &Proto, prog: &Program) -> Rw {
         Op::IterStep { src, idx, a, b, .. } => {
             r(&mut w, &[src, idx]);
             o(&mut w, &[src, idx, a, b]);
+        }
+        Op::NearStep { g, p, idx, x, .. } => {
+            r(&mut w, &[g, p, idx]);
+            o(&mut w, &[x, idx]);
         }
     }
     for v in [&mut w.reads, &mut w.outs, &mut w.moved] {
@@ -1165,9 +1175,11 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
                 set(k, s, Any);
             }
         }
-        Op::Field { dst, .. } | Op::FieldAt { dst, .. } | Op::Index { dst, .. } | Op::IndexL { dst, .. } => {
-            set(k, dst, Any)
-        }
+        Op::Field { dst, .. }
+        | Op::FieldAt { dst, .. }
+        | Op::Index { dst, .. }
+        | Op::IndexL { dst, .. }
+        | Op::IndexK { dst, .. } => set(k, dst, Any),
         Op::Grid { f, dst, .. } => set(k, dst, if f == GridFn::Has { Bool } else { Any }),
         Op::With { dst, spec, .. } => {
             let w = &p.withs[spec as usize];
@@ -1222,6 +1234,10 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
             k[(idx + 1) as usize] = k[(idx + 1) as usize].join(Int);
             set(k, x, Any);
         }
+        Op::NearStep { idx, x, .. } => {
+            set(k, idx, Int);
+            set(k, x, Any);
+        }
         Op::ListPairStep { idx, a, .. } => {
             set(k, idx, Int);
             set(k, a, Any);
@@ -1248,24 +1264,117 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
     }
 }
 
+/// Per register of p: whether it never holds a value with an object (its kind is never Any).
+fn scalar_regs(fl: &Flow, p: &Proto, prog: &Program) -> Vec<bool> {
+    let n = p.code.len();
+    let mut ok: Vec<bool> = fl.init.iter().map(|&k| k != K::Any).collect();
+    let mut note = |k: &[K]| {
+        for (r, &x) in k.iter().enumerate() {
+            if x == K::Any {
+                ok[r] = false;
+            }
+        }
+    };
+    for l in 0..n {
+        let Some(ks) = &fl.kinds[l] else { continue };
+        let mut k = ks.clone();
+        let mut i = l;
+        loop {
+            note(&k);
+            effect_at(&fl.hints, i, p, prog, &mut k);
+            note(&k);
+            if i + 1 >= n || fl.leader[i + 1] {
+                break;
+            }
+            i += 1;
+        }
+    }
+    ok
+}
+
+/// The exit of a loop step that writes its variables only when the loop goes on.
+fn step_exit(op: &Op) -> Option<usize> {
+    match *op {
+        Op::ListStep { exit, top, .. } | Op::IterStep { exit, top, .. } if exit != top => Some(exit as usize),
+        _ => None,
+    }
+}
+
 /// The proto's blocks: which instructions start one, and the register kinds on entry to each.
 struct Flow {
     leader: Vec<bool>,
     kinds: Vec<Option<Vec<K>>>,
     osr: Vec<usize>,
-    /// Per instruction: the kind the checker proved for its result (Proto::dst_kinds).
-    hints: Vec<Option<K>>,
+    /// Per instruction: the registers it leaves with a kind the checker proved (Proto::dst_kinds).
+    hints: Vec<Vec<(Reg, K)>>,
     /// The kinds on entry: parameters of a def have their declared kinds.
     init: Vec<K>,
+    /// Per instruction that ends a block (other than a return): the registers it does not use that no
+    /// successor reads before writing. One that may hold an object is released there (`body`), so a
+    /// loop whose body reuses a register for Ints does not inherit the object kind from before it.
+    kills: Vec<Vec<Reg>>,
+    /// Per instruction: the registers read before being written from there on (bit r of word r / 64).
+    live: Vec<Vec<u64>>,
+}
+
+/// Whether register r is in the bit set s.
+fn has(s: &[u64], r: Reg) -> bool {
+    s[(r / 64) as usize] >> (r % 64) & 1 != 0
+}
+
+/// Backward liveness of the proto's registers: per instruction, those read before written from it on.
+fn liveness(p: &Proto, prog: &Program, succ: &dyn Fn(usize) -> Option<Vec<usize>>) -> Vec<Vec<u64>> {
+    let n = p.code.len();
+    let words = (p.nregs as usize).div_ceil(64).max(1);
+    let mut uses: Vec<Vec<Reg>> = vec![];
+    let mut defs: Vec<Vec<Reg>> = vec![];
+    for op in &p.code {
+        let w = rw(op, p, prog);
+        let mut u = w.reads.clone();
+        if let Op::Ret { r, .. } = *op {
+            u.push(r & !TAKE);
+        }
+        uses.push(u);
+        defs.push(w.outs.iter().copied().filter(|r| !w.reads.contains(r)).collect());
+    }
+    let nexts: Vec<Vec<usize>> = (0..n)
+        .map(|i| match succ(i) {
+            Some(ss) => ss.into_iter().filter(|&s| s < n).collect(),
+            None if i + 1 < n => vec![i + 1],
+            None => vec![],
+        })
+        .collect();
+    let mut live = vec![vec![0u64; words]; n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in (0..n).rev() {
+            let mut s = vec![0u64; words];
+            for &j in &nexts[i] {
+                for (a, b) in s.iter_mut().zip(&live[j]) {
+                    *a |= b;
+                }
+            }
+            for &r in &defs[i] {
+                s[(r / 64) as usize] &= !(1 << (r % 64));
+            }
+            for &r in &uses[i] {
+                s[(r / 64) as usize] |= 1 << (r % 64);
+            }
+            if s != live[i] {
+                live[i] = s;
+                changed = true;
+            }
+        }
+    }
+    live
 }
 
 /// effect, then the checker's kind for the instruction's result.
-fn effect_at(fl_hints: &[Option<K>], i: usize, p: &Proto, prog: &Program, k: &mut [K]) {
+fn effect_at(fl_hints: &[Vec<(Reg, K)>], i: usize, p: &Proto, prog: &Program, k: &mut [K]) {
     effect(&p.code[i], p, prog, k);
-    if let Some(h) = fl_hints[i]
-        && let Some(d) = dst_of(&p.code[i])
-    {
-        k[d as usize] = h;
+    for &(r, h) in &fl_hints[i] {
+        k[r as usize] = h;
     }
 }
 
@@ -1302,9 +1411,48 @@ fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
         }
     }
     let nregs = p.nregs as usize;
-    let mut hints = vec![None; n];
-    for &(i, k) in &p.dst_kinds {
-        hints[i as usize] = kind_of(k);
+    let live = liveness(p, prog, &succ);
+    // Loop heads: the targets of back edges.
+    let mut head = vec![false; n + 1];
+    for (i, op) in p.code.iter().enumerate() {
+        if is_back_edge(op, i)
+            && let Some(ss) = succ(i)
+        {
+            for s in ss.into_iter().filter(|&s| s <= i) {
+                head[s] = true;
+            }
+        }
+    }
+    let mut kills = vec![vec![]; n];
+    for i in 0..n {
+        let ss = succ(i);
+        let last = ss.is_some() || i + 1 >= n || leader[i + 1];
+        let ss = match ss {
+            Some(ss) if ss.is_empty() => continue,
+            Some(ss) => ss,
+            None if i + 1 < n => vec![i + 1],
+            None => continue,
+        };
+        // Only where control enters a loop: there the release runs once, not once per iteration.
+        if !last || !ss.iter().any(|&s| s > i && head[s]) {
+            continue;
+        }
+        let w = rw(&p.code[i], p, prog);
+        for r in 0..p.nregs {
+            if !ss.iter().any(|&s| s < n && has(&live[s], r))
+                && !w.reads.contains(&r)
+                && !w.outs.contains(&r)
+                && !w.moved.contains(&r)
+            {
+                kills[i].push(r);
+            }
+        }
+    }
+    let mut hints = vec![vec![]; n];
+    for &(i, r, k) in &p.dst_kinds {
+        if let Some(k) = kind_of(k) {
+            hints[i as usize].push((r, k));
+        }
     }
     let mut kinds: Vec<Option<Vec<K>>> = vec![None; n + 1];
     let mut init = vec![K::Scal; nregs];
@@ -1324,6 +1472,17 @@ fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
         let mut k = kinds[l].clone().unwrap();
         let mut i = l;
         loop {
+            for &r in &kills[i] {
+                if k[r as usize] == K::Any {
+                    k[r as usize] = K::Scal;
+                }
+            }
+            // A loop step's hints hold where the loop goes on, not at its exit (`step_exit`).
+            let exit_kinds = step_exit(&p.code[i]).filter(|_| !hints[i].is_empty()).map(|e| {
+                let mut k0 = k.clone();
+                effect(&p.code[i], p, prog, &mut k0);
+                (e, k0)
+            });
             effect_at(&hints, i, p, prog, &mut k);
             let ss = succ(i);
             let ss = match ss {
@@ -1338,6 +1497,10 @@ fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
                 if s >= n {
                     continue;
                 }
+                let k = match &exit_kinds {
+                    Some((e, k0)) if *e == s => k0,
+                    _ => &k,
+                };
                 let changed = match &mut kinds[s] {
                     None => {
                         kinds[s] = Some(k.clone());
@@ -1345,7 +1508,7 @@ fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
                     }
                     Some(old) => {
                         let mut ch = false;
-                        for (o, &x) in old.iter_mut().zip(&k) {
+                        for (o, &x) in old.iter_mut().zip(k) {
                             let j = o.join(x);
                             if j != *o {
                                 *o = j;
@@ -1368,6 +1531,8 @@ fn flow(p: &Proto, prog: &Program, release: bool) -> Flow {
         osr,
         hints,
         init,
+        kills,
+        live,
     }
 }
 
@@ -1799,6 +1964,7 @@ impl Compiler {
                 gvs: Default::default(),
                 pinned: false,
                 inlined: 0,
+                cleared: vec![],
             };
             l.entry(regs, ent, &fl);
             l.body(&fl);
@@ -2103,6 +2269,9 @@ struct Lower<'a> {
     pinned: bool,
     /// Instructions of callees lowered in place so far (`inline_def`).
     inlined: usize,
+    /// Registers the instruction being lowered has emptied so far (`def_unit`): their spill places no
+    /// longer hold what their kind says.
+    cleared: Vec<Reg>,
 }
 
 /// What an address in compiled code refers to. Every address goes in through a relocation (`addr`,
@@ -2313,6 +2482,7 @@ impl Lower<'_> {
     fn def_unit(&mut self, r: Reg) {
         let z = self.ic(0);
         self.def(r, z, z);
+        self.cleared.push(r & !TAKE);
     }
 
     fn tag(&mut self, lo: V) -> V {
@@ -2370,13 +2540,28 @@ impl Lower<'_> {
         self.goto(done);
     }
 
-    /// Writes register r, releasing what it held (`Value::set`).
+    /// Writes register r, releasing what it held (`Value::set`). An Int or Float written over one
+    /// leaves the first word (the tag) in the spill area as it is.
     fn set(&mut self, r: Reg, lo: V, hi: V) {
-        if self.kind(r) == K::Any {
+        let (before, after) = (self.kind(r), self.after[(r & !TAKE) as usize]);
+        if before == K::Any {
             let (olo, ohi) = self.rd(r);
             self.release_bits(olo, ohi);
         }
+        if before == after && matches!(after, K::Int | K::Float) && !self.cleared.contains(&(r & !TAKE)) {
+            self.store_reg(r, hi, Self::off(r) + 8);
+            self.cache(r, lo, hi);
+            return;
+        }
         self.def(r, lo, hi);
+    }
+
+    /// Takes a reference for an element (lo, hi) copied into dst, unless the checker proved dst's kind
+    /// a scalar's.
+    fn incref_into(&mut self, dst: Reg, lo: V, hi: V) {
+        if !matches!(self.after[(dst & !TAKE) as usize], K::Int | K::Float | K::Bool) {
+            self.incref(lo, hi);
+        }
     }
 
     fn set_int(&mut self, r: Reg, n: V) {
@@ -2587,6 +2772,18 @@ impl Lower<'_> {
             for (k, e) in ents {
                 self.goto(e);
                 if let Some(kk) = &fl.kinds[k] {
+                    // A dead register may hold an object the kinds no longer say it has (a release at a
+                    // block's end that the VM did not make): release it now.
+                    for r in 0..self.p.nregs {
+                        if kk[r as usize] == K::Scal && !has(&fl.live[k], r) {
+                            let lo = self.load_reg(r, Self::off(r));
+                            let hi = self.load_reg(r, Self::off(r) + 8);
+                            self.release_bits(lo, hi);
+                            let z = self.ic(0);
+                            self.store_reg(r, z, Self::off(r));
+                            self.store_reg(r, z, Self::off(r) + 8);
+                        }
+                    }
                     self.after = kk.clone();
                     for r in 0..self.p.nregs {
                         self.recache(r);
@@ -2644,6 +2841,18 @@ impl Lower<'_> {
                 continue;
             }
             let op = self.p.code[i];
+            self.cleared.clear();
+            for &r in &fl.kills[i] {
+                if self.k[r as usize] == K::Any {
+                    // Dead from here on: released now, so the register enters what follows empty.
+                    let (lo, hi) = self.rd(r);
+                    self.release_bits(lo, hi);
+                    let z = self.ic(0);
+                    self.store_reg(r, z, Self::off(r));
+                    self.store_reg(r, z, Self::off(r) + 8);
+                    self.k[r as usize] = K::Scal;
+                }
+            }
             self.after = self.k.clone();
             effect_at(&fl.hints, i, self.p, self.prog, &mut self.after);
             let ends = self.op(i, &op);
@@ -2950,7 +3159,17 @@ impl Lower<'_> {
                 self.guard(c, slow);
                 let n = self.int(ix, slow);
                 let (elo, ehi) = self.list_elem(hi, n, slow);
-                self.incref(elo, ehi);
+                self.incref_into(dst, elo, ehi);
+                self.set(dst, elo, ehi);
+                self.join(i, slow);
+            }
+            Op::IndexK { dst, k, i: ix } if matches!(self.p.consts[k as usize], Value::List(_)) => {
+                // The constant List's pointer is fixed: no tag check and no reference to take for it.
+                let slow = self.b.create_block();
+                let hi = self.addr(Sym::Const(self.pid, k), 0);
+                let n = self.int(ix, slow);
+                let (elo, ehi) = self.list_elem(hi, n, slow);
+                self.incref_into(dst, elo, ehi);
                 self.set(dst, elo, ehi);
                 self.join(i, slow);
             }
@@ -3274,7 +3493,7 @@ impl Lower<'_> {
                 self.guard(inb, be);
                 let elo = self.load(addr, 0);
                 let ehi = self.load(addr, 8);
-                self.incref(elo, ehi);
+                self.incref_into(x, elo, ehi);
                 self.set(x, elo, ehi);
                 let n1 = self.b.ins().iadd_imm_s(n, 1);
                 self.set_int(idx, n1);
@@ -3308,6 +3527,18 @@ impl Lower<'_> {
             }
             Op::CharsStep { src, idx, x, top, exit } => {
                 self.chars_step(i, src, idx, x, top, exit);
+                return true;
+            }
+            Op::NearStep {
+                g,
+                p,
+                idx,
+                x,
+                all8,
+                top,
+                exit,
+            } => {
+                self.near_step(i, [g, p, idx, x], all8, top, exit);
                 return true;
             }
             Op::IterStep {
@@ -3702,7 +3933,7 @@ impl Lower<'_> {
         self.guard(inb, be);
         let elo = self.load(addr, 0);
         let ehi = self.load(addr, 8);
-        self.incref(elo, ehi);
+        self.incref_into(if b != NO_REG { b } else { a }, elo, ehi);
         if b != NO_REG {
             self.set_int(a, n);
             self.set(b, elo, ehi);
@@ -3739,7 +3970,7 @@ impl Lower<'_> {
             let addr = self.b.ins().iadd(data, off);
             let elo = self.load(addr, 0);
             let ehi = self.load(addr, 8);
-            self.incref(elo, ehi);
+            self.incref_into(b, elo, ehi);
             self.set(a, plo, phi);
             self.set(b, elo, ehi);
         } else {
@@ -3762,6 +3993,65 @@ impl Lower<'_> {
         self.set_int(idx, n1);
         self.jump(bt);
         self.slow_branch_via(i, h_quick as *const (), slow, bt, be);
+    }
+
+    /// `Op::NearStep` on a Grid and a packed Pos: the offsets from idx on are tried in a small loop
+    /// (each offset's row and column steps, plus one, are two bits of a constant), and the first
+    /// position inside the grid goes in x. Anything else goes to the VM.
+    fn near_step(&mut self, i: usize, [g, p, idx, x]: [Reg; 4], all8: bool, top: u32, exit: u32) {
+        let slow = self.b.create_block();
+        let (bt, be) = (self.blk(top as usize), self.blk(exit as usize));
+        let n = self.int(idx, slow);
+        let (glo, ghi) = self.rd(g);
+        let ok = self.is_tag(glo, T_GRID);
+        self.guard(ok, slow);
+        let (r, c) = self.pos_of(p, NO_REG, slow);
+        let gv = self.b.ins().iadd_imm_s(ghi, self.lay.grid_val as i64);
+        let rows = self.load(gv, 0);
+        let cols = self.load(gv, 8);
+        let offs: &[(i64, i64)] = if all8 {
+            &[(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+        } else {
+            &[(-1, 0), (0, -1), (0, 1), (1, 0)]
+        };
+        let pack = |f: fn(&(i64, i64)) -> i64| offs.iter().enumerate().fold(0, |m, (k, o)| m | (f(o) + 1) << (2 * k));
+        let (drs, dcs) = (pack(|o| o.0), pack(|o| o.1));
+        let head = self.b.create_block();
+        self.b.append_block_param(head, I64);
+        self.b.ins().jump(head, &[BlockArg::Value(n)]);
+        self.b.switch_to_block(head);
+        let k = self.b.block_params(head)[0];
+        let more = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, k, offs.len() as i64);
+        let try_b = self.b.create_block();
+        self.brif(more, try_b, be);
+        self.goto(try_b);
+        let sh = self.b.ins().ishl_imm_s(k, 1);
+        let step = |l: &mut Self, m: i64, base: V| {
+            let mv = l.ic(m);
+            let v = l.b.ins().ushr(mv, sh);
+            let v = l.b.ins().band_imm_s(v, 3);
+            let v = l.b.ins().iadd(base, v);
+            l.b.ins().iadd_imm_s(v, -1)
+        };
+        let rr = step(self, drs, r);
+        let cc = step(self, dcs, c);
+        let r_in = self.b.ins().icmp(IntCC::UnsignedLessThan, rr, rows);
+        let c_in = self.b.ins().icmp(IntCC::UnsignedLessThan, cc, cols);
+        let inb = self.b.ins().band(r_in, c_in);
+        let k1 = self.b.ins().iadd_imm_s(k, 1);
+        let found = self.b.create_block();
+        self.b.ins().brif(inb, found, &[], head, &[BlockArg::Value(k1)]);
+        self.b.seal_block(head);
+        self.goto(found);
+        // Inside the grid, both fields fit the packed Pos's i32s.
+        let rl = self.b.ins().band_imm_s(rr, 0xFFFF_FFFF);
+        let ch = self.b.ins().ishl_imm_s(cc, 32);
+        let hi = self.b.ins().bor(rl, ch);
+        let lo = self.ic(POS_LO);
+        self.set(x, lo, hi);
+        self.set_int(idx, k1);
+        self.jump(bt);
+        self.slow_branch(i, slow, bt, be);
     }
 
     /// Falls through when c holds, else jumps to t; the slow path asks the VM.
@@ -4292,7 +4582,7 @@ impl Lower<'_> {
         let addr = self.b.ins().iadd(data, off);
         let elo = self.load(addr, 0);
         let ehi = self.load(addr, 8);
-        self.incref(elo, ehi);
+        self.incref_into(dst, elo, ehi);
         self.set(dst, elo, ehi);
         self.jump(done);
         if f == GridFn::GetOr {
@@ -4354,23 +4644,23 @@ impl Lower<'_> {
         let (slow, done, cont) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         self.b.append_block_param(cont, I64);
         self.b.append_block_param(cont, I64);
-        let sp = self.b.ins().get_stack_pointer(I64);
-        let lim = self.b.ins().load(I64, self.m_vm, self.vm, OFF_STACK_LIMIT as i32);
-        let deep_ok = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, sp, lim);
+        // The VM's check of a call's depth (E-RT-DEPTH). The callee calls nothing and uses no native
+        // stack of its own, so the depth it would count is never read, and the stack limit cannot be
+        // reached here.
         let nd = self.b.ins().load(I64, self.m_vm, self.vm, OFF_NDEPTH as i32);
         let nm = self.b.ins().load(I64, self.m_vm, self.vm, OFF_NMAX as i32);
         let room = self.b.ins().icmp(IntCC::SignedLessThan, nd, nm);
-        let ok = self.b.ins().band(deep_ok, room);
-        self.guard(ok, slow);
-        let nd1 = self.b.ins().iadd_imm_s(nd, 1);
-        self.b.ins().store(self.m_vm, nd1, self.vm, OFF_NDEPTH as i32);
-        // The arguments move into the callee's parameters.
+        self.guard(room, slow);
+        // The arguments move into the callee's parameters (a scalar needs no emptying).
         let np = c.nparams;
         let args: Vec<(V, V)> = (start..start + np).map(|r| self.rd(r)).collect();
         for r in start..start + np {
-            self.def_unit(r);
+            if self.kind(r) == K::Any {
+                self.def_unit(r);
+            }
         }
         let nregs = c.nregs as usize;
+        let scalar = scalar_regs(&fl, c, prog);
         let slot = self.b.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             ((nregs + 3) * 16) as u32,
@@ -4410,13 +4700,27 @@ impl Lower<'_> {
             ret,
             rel: vec![false; nregs],
         };
+        // A register that never holds an object starts empty once, at the function's entry: what an
+        // earlier call left in it has no reference to release.
+        let once: Vec<Reg> = (np..c.nregs).filter(|&r| scalar[r as usize]).collect();
+        if !once.is_empty() {
+            let mut cur = FuncCursor::new(self.b.func).at_first_insertion_point(self.entry);
+            let a = cur.ins().stack_addr(I64, slot, 0);
+            let z = cur.ins().iconst(I64, 0);
+            for &r in &once {
+                let m = fr.m_reg[r as usize];
+                cur.ins().store(m, z, a, Self::off(r));
+                cur.ins().store(m, z, a, Self::off(r) + 8);
+            }
+        }
         let caller_p = std::mem::replace(&mut self.p, c);
         self.swap_frame(&mut fr);
+        let saved = std::mem::take(&mut self.cleared);
         for r in 0..c.nregs {
             if r < np {
                 let (lo, hi) = args[r as usize];
                 self.def(r, lo, hi);
-            } else {
+            } else if !scalar[r as usize] {
                 self.def_unit(r);
             }
         }
@@ -4430,7 +4734,6 @@ impl Lower<'_> {
         self.call_h(h_unwind as *const (), self.sigs.unwind, &[self.vm, pid, ip]);
         self.jump(self.fail);
         self.b.switch_to_block(self.fail);
-        self.b.ins().store(self.m_vm, nd, self.vm, OFF_NDEPTH as i32);
         let at = self.ic(i as i64);
         self.b.ins().jump(fr.err, &[BlockArg::Value(at)]);
         self.b.switch_to_block(self.ret);
@@ -4442,10 +4745,10 @@ impl Lower<'_> {
                 self.release_bits(a, b);
             }
         }
-        self.b.ins().store(self.m_vm, nd, self.vm, OFF_NDEPTH as i32);
         self.b.ins().jump(cont, &[BlockArg::Value(lo), BlockArg::Value(hi)]);
         self.swap_frame(&mut fr);
         self.p = caller_p;
+        self.cleared = saved;
         self.goto(cont);
         let (rlo, rhi) = (self.b.block_params(cont)[0], self.b.block_params(cont)[1]);
         self.set(dst, rlo, rhi);

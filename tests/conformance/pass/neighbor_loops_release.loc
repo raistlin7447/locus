@@ -1,0 +1,117 @@
+// flags: --release
+// `for q in neighbors(g, p)` and `neighbors8` loop without building the List of positions (Rust's
+// NearStep): the same positions in the same order as the List, at corners and edges, around a Pos
+// outside the grid or far from it, with `break` and `continue`, and when the body changes the grid.
+
+def as_list(g: Grid[Text], p: Pos, all8: Bool) -> List[Pos]
+body
+  var out = []
+  if all8 then
+    for q in g.neighbors8(p) do
+      out.push(q)
+    end for
+  else
+    for q in neighbors(g, p) do
+      out.push(q)
+    end for
+  end if
+  out
+end as_list
+
+// Every cell's neighbours, in a loop the Rust native tier compiles, against the builtin's Lists.
+def all_match(g: Grid[Text], rounds: Int) -> Bool
+body
+  var ok = true
+  for _ in 0..rounds do
+    for p, _ in g do
+      if as_list(g, p, false) != g.neighbors(p) or as_list(g, p, true) != g.neighbors8(p) then
+        ok = false
+      end if
+    end for
+  end for
+  ok
+end all_match
+
+// Open cells reachable from the top left, the way a flood fill is written.
+def reach(g: Grid[Text]) -> Int
+body
+  var seen = grid(g.rows(), g.cols(), false)
+  var stack = [Pos(0, 0)]
+  seen[Pos(0, 0)] = true
+  var n = 0
+  while not stack.is_empty() do
+    let p = stack.pop()
+    n += 1
+    for q in g.neighbors(p) do
+      if g[q] == "#" or seen[q] then
+        continue
+      end if
+      seen[q] = true
+      stack.push(q)
+    end for
+  end while
+  n
+end reach
+
+// The first neighbour (in order) that is open, or the Pos itself.
+def first_open(g: Grid[Text], p: Pos) -> Pos
+body
+  var found = p
+  for q in g.neighbors8(p) do
+    if g[q] != "#" then
+      found = q
+      break
+    end if
+  end for
+  found
+end first_open
+
+// The body writes the grid it walks: the positions do not change (a var grid keeps the builtin).
+def mark_around(n: Int) -> Int
+body
+  var g = grid(3, 3, 0)
+  for i in 0..n do
+    let p = Pos(i % 3, i / 3 % 3)
+    for q in g.neighbors(p) do
+      g[q] += 1
+    end for
+  end for
+  var total = 0
+  for _, v in g do
+    total += v
+  end for
+  total
+end mark_around
+
+const maze = """
+  ..#..
+  .##.#
+  ...#.
+  #....
+  """
+
+test same_as_the_lists
+  all_match(grid(maze), 200)
+end same_as_the_lists
+
+test around_a_pos_outside
+  let g = grid(maze)
+  as_list(g, Pos(-1, 0), false) == [Pos(0, 0)] and as_list(g, Pos(4, 5), true) == [Pos(3, 4)]
+    and as_list(g, Pos(4000000000, 0), false) == [] and as_list(g, Pos(-4000000000, 9000000000), true) == []
+    and as_list(grid(1, 1, "."), Pos(0, 0), true) == []
+end around_a_pos_outside
+
+test flood_fill
+  // The top right corner (three cells) is walled off.
+  reach(grid(maze)) == 11
+end flood_fill
+
+test break_and_continue
+  let g = grid(maze)
+  first_open(g, Pos(1, 1)) == Pos(0, 0) and first_open(g, Pos(0, 4)) == Pos(0, 3)
+end break_and_continue
+
+test body_writes_the_grid
+  // Each of the 9 cells is visited about n / 9 times and adds 1 to each of its 2, 3 or 4 neighbours.
+  mark_around(9000) == 1000 * (4 * 2 + 4 * 3 + 4)
+end body_writes_the_grid
