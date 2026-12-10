@@ -454,6 +454,31 @@
      the builtin) and every earlier day would need checking; the hint covers the case seen.
      The user chose the hint alone: defs named like a builtin stay legal.
   3. Speed: nothing day-specific.
+- Day 9 (a grid of traces: part 1 narrows each damaged cell's possible shapes until neighbours agree;
+  part 2 finds the one closed loop through every non-obstruction cell: links on/off/unknown, two per cell,
+  no loop closed early, backtracking when stuck). All three languages used the same algorithms. Answers at
+  0:57 + 2:29 (Locus), 0:33 + 1:02 (Python), 0:36 + 1:22 (Rust); 9 commands with 5 failed against 4/0 and
+  5/1; 3737 characters against 3668 and 5062. Release: Locus Go 1.48 s / 89 ms, Rust VM 111 / 45 ms,
+  Python 197 / 64, Claude's Rust 9.9 / 5.2.
+  The 5 failures were one logic bug: after joining two cells, the no-early-loop rule saw the new path's
+  ends side by side and ruled out the link just made. Both baselines guarded it. Finding which of three
+  `return None` sites fired took 4 runs with `trace` patched in: `unwrap called on None` named the
+  `unwrap` in part2, not where the None was made two calls down. Python's `raise Contradiction` traceback
+  would have shown the line at once.
+  Go part 1 took 1.48 s: `cloneShallow` 41% plus GC. `fits(g, cand, p, s)` borrows `cand`, but its body
+  is `dirs.all(fn(d) => do ... cand[q] ... end do)`, and that capture shares the caller's grid, so each
+  of `deduce`'s `cand[p] = keep` writes copied all 19,600 cells. Rewriting `fits` as a `for` loop: 1.40 s
+  to 0.26 s (Rust VM 110 to 92 ms). The `filter(fn(s) => fits(g, cand, p, s))` lambda in `deduce` itself
+  does not cost anything.
+  Ranked (nothing done yet; for the user to pick):
+  1. Go: a lambda that does not outlive the call (passed straight to `all`/`any`/`map`/`filter`/... ) should
+     not share what it captures from a borrowed parameter or local. Measured 5.7x on day 9 part 1 (Go 1.48 s
+     to ~0.26 s, below Python's 0.20 s only with more work); `xs.all(fn(d) => ...)` in a helper is how an
+     LLM writes a check.
+  2. Diagnostic: when `unwrap` (or a test) meets a None that came up through `?` or `return None`, say where
+     it was made (`None from return at day09.loc:158, through search`). Would have saved the 4 trace runs.
+  3. Rust native tier: lower `Int * Pos` (600k slow-path calls in `ek`) and `-Pos` (960k in `fits`'s lambda),
+     and find why `pick` and `search` stay in the VM. Rust VM is 111 / 45 ms against Claude's Rust 10 / 5.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
