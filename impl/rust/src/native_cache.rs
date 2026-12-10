@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::bytecode::Program;
-use crate::value::display;
+use crate::value::Value;
 
 /// The file format; a new one changes this.
 const MAGIC: &[u8; 8] = b"LOCUSNC1";
@@ -111,8 +111,9 @@ pub fn name(prog: &Program, release: bool) -> u64 {
 }
 
 /// A hash of everything compiled code depends on: this binary, prog's bytecode (all the native tier
-/// reads to compile it) and machine (the target's features and the value layout).
-pub fn fingerprint(prog: &Program, machine: &str) -> u64 {
+/// reads to compile it) and machine (the target's features and the value layout); None for a program
+/// with a constant it cannot hash. It touches no reference count, so the compiling thread may run it.
+pub fn fingerprint(prog: &Program, machine: &str) -> Option<u64> {
     let mut h = DefaultHasher::new();
     // This binary's size and modification time (a rebuild changes them).
     if let Some(m) = std::env::current_exe().ok().and_then(|e| std::fs::metadata(e).ok()) {
@@ -146,14 +147,17 @@ pub fn fingerprint(prog: &Program, machine: &str) -> u64 {
         );
         for c in &p.consts {
             let bits = super::bits_ref(c);
-            let _ = write!(w, "\x02{}:{}:", bits.lo, if c.holds_rc() { 0 } else { bits.hi });
-            if c.holds_rc() {
-                let _ = write!(w, "{}", display(prog, c));
-            }
+            let _ = match c {
+                Value::Text(t) => write!(w, "\x02{}:{:?}", bits.lo, t.s),
+                Value::Frac(f) => write!(w, "\x02{}:{:?}", bits.lo, **f),
+                // Codegen makes no other constant with an object; a new kind needs a case here.
+                _ if c.holds_rc() => return None,
+                _ => write!(w, "\x02{}:{}", bits.lo, bits.hi),
+            };
         }
     }
     let _ = write!(w, "\x03{:?}{:?}{:?}", prog.ctors, prog.globals, prog.field_pos);
-    h.finish()
+    Some(h.finish())
 }
 
 fn path(dir: &Path, name: u64) -> PathBuf {
@@ -278,43 +282,36 @@ fn serialize(e: &Entry, name: u64, fp: u64) -> Vec<u8> {
     b
 }
 
-/// Writes e as the file called name (a temporary file renamed over it, so a reader never sees half of
-/// one), then keeps the directory under its cap. Errors are ignored: the next run compiles again.
-pub fn save(dir: &Path, name: u64, fp: u64, e: &Entry) {
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
+/// Writes e as the file called name, in place: a run that reads it half written, or two runs writing
+/// it at once, give a file whose checksum fails, which is a miss (writing a temporary file and renaming
+/// it cost a run 0.3 ms more). A new file (fresh) may take the cache over its cap, so then this also
+/// prunes. Errors are ignored: the next run compiles again.
+pub fn save(dir: &Path, name: u64, fp: u64, e: &Entry, fresh: bool) {
+    let p = path(dir, name);
+    let b = serialize(e, name, fp);
+    let write = || std::fs::File::create(&p).and_then(|mut f| f.write_all(&b));
+    let r = match write() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir_all(dir).and_then(|_| write()),
+        r => r,
+    };
+    if r.is_err() {
+        let _ = std::fs::remove_file(&p);
+    } else if fresh {
+        prune(dir);
     }
-    let tmp = dir.join(format!("{name:016x}.{}.tmp", std::process::id()));
-    let ok = std::fs::File::create(&tmp)
-        .and_then(|mut f| f.write_all(&serialize(e, name, fp)))
-        .is_ok();
-    if !ok || std::fs::rename(&tmp, path(dir, name)).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return;
-    }
-    prune(dir);
 }
 
-/// Deletes the least recently used files while the cache is over its cap, and temporary files a
-/// crashed save left behind.
+/// Deletes the least recently used files while the cache is over its cap.
 fn prune(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let now = SystemTime::now();
     let mut files = vec![];
     let mut total = 0;
     for d in rd.flatten() {
         let p = d.path();
         let Ok(m) = d.metadata() else { continue };
-        let t = m.modified().unwrap_or(now);
-        match p.extension().and_then(|x| x.to_str()) {
-            Some("lnc") => {
-                total += m.len();
-                files.push((t, m.len(), p));
-            }
-            Some("tmp") if now.duration_since(t).unwrap_or_default() > Duration::from_secs(3600) => {
-                let _ = std::fs::remove_file(&p);
-            }
-            _ => {}
+        if p.extension().is_some_and(|x| x == "lnc") {
+            total += m.len();
+            files.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), p));
         }
     }
     if total <= CAP {

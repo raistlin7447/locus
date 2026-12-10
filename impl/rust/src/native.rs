@@ -19,7 +19,7 @@
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use cranelift_codegen::RelocTarget;
@@ -1483,6 +1483,51 @@ struct Cached {
     entry: cache::Entry,
     /// Whether this run added to entry, so it is to be saved.
     dirty: bool,
+    /// Seconds spent compiling what entry has and the file does not.
+    pending: f64,
+    /// Whether there was no file at the start (so saving makes one).
+    fresh: bool,
+    /// Whether to save whatever compiled (LOCUS_NATIVE=all, which tests the cache), not only what is
+    /// worth a file write (`SAVE_MIN`).
+    always: bool,
+}
+
+/// Compile time that is worth writing the cache file for: a write costs about 0.6 ms here (Windows),
+/// and a run that compiles less loses more on the write than the next run gains.
+const SAVE_MIN: f64 = 0.001;
+
+/// How long the compiling thread waits for more work before it saves (`Cached::save`).
+const SAVE_IDLE: std::time::Duration = std::time::Duration::from_millis(20);
+
+impl Cached {
+    /// The program's fingerprint, computing it the first time.
+    fn fingerprint(&mut self, prog: &Program) -> Option<u64> {
+        if self.fp.is_none() {
+            self.fp = machine().and_then(|m| cache::fingerprint(prog, &m));
+        }
+        self.fp
+    }
+
+    /// Writes the cache file if this run added to it since the last write, and enough to be worth it.
+    fn save(&mut self, prog: &Program) {
+        if !self.dirty || !self.always && self.pending < SAVE_MIN {
+            return;
+        }
+        self.dirty = false;
+        self.pending = 0.0;
+        if let Some(fp) = self.fingerprint(prog) {
+            let t0 = std::time::Instant::now();
+            cache::save(&self.dir, self.name, fp, &self.entry, std::mem::take(&mut self.fresh));
+            if std::env::var_os("LOCUS_NATIVE_DEBUG").is_some() {
+                eprintln!(
+                    "native: saved {} functions to the cache in {:.3} ms ({})",
+                    self.entry.funcs.len(),
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    std::thread::current().name().unwrap_or("main")
+                );
+            }
+        }
+    }
 }
 
 /// What was compiled, for `LOCUS_NATIVE_STATS`.
@@ -1570,6 +1615,7 @@ impl Compiler {
                         let mut c = c.lock().unwrap();
                         c.entry.funcs.push(code);
                         c.dirty = true;
+                        c.pending += t0.elapsed().as_secs_f64();
                     }
                     _ if std::env::var_os("LOCUS_NATIVE_DEBUG").is_some() && !keep => {
                         eprintln!(
@@ -1798,9 +1844,11 @@ impl Jit {
         let name = cache::name(prog, self.release);
         let mut fp = None;
         let mut entry = cache::Entry::default();
-        if let Some(b) = cache::read(&dir, name) {
+        let file = cache::read(&dir, name);
+        let fresh = file.is_none();
+        if let Some(b) = file {
             let Some(m) = machine() else { return };
-            let f = cache::fingerprint(prog, &m);
+            let Some(f) = cache::fingerprint(prog, &m) else { return };
             fp = Some(f);
             entry = cache::load(&dir, name, &b, f).unwrap_or_default();
         }
@@ -1838,26 +1886,18 @@ impl Jit {
             fp,
             entry,
             dirty: false,
+            pending: 0.0,
+            fresh,
+            always: self.sync.is_some(),
         })));
     }
 
     /// Saves what this run compiled to the program's cache file, for the next run. Code that is still
     /// compiling is left for a later run.
     pub fn save(&self) {
-        let Some(c) = &self.cache else { return };
-        let mut c = c.lock().unwrap();
-        if !c.dirty {
-            return;
+        if let Some(c) = &self.cache {
+            c.lock().unwrap().save(self.prog());
         }
-        let fp = match c.fp {
-            Some(f) => f,
-            None => match machine() {
-                Some(m) => cache::fingerprint(self.prog(), &m),
-                None => return,
-            },
-        };
-        cache::save(&c.dir, c.name, fp, &c.entry);
-        c.dirty = false;
     }
 
     fn prog(&self) -> &'static Program {
@@ -1920,13 +1960,29 @@ impl Jit {
                 let mut c = Compiler::new(prog);
                 // Newest request first: the function hot now matters more than one that was.
                 let mut queue: Vec<u32> = vec![];
+                let mut compiled = false;
                 loop {
                     if queue.is_empty() {
-                        match rx.recv() {
+                        // Out of work: get the cache file's fingerprint ready, and after a pause with no
+                        // requests save what compiled, beside the run rather than at its end.
+                        if let (Some(c), true) = (&cache, compiled) {
+                            c.lock().unwrap().fingerprint(prog);
+                        }
+                        let p = match rx.recv_timeout(SAVE_IDLE) {
+                            Err(RecvTimeoutError::Timeout) => {
+                                if let Some(c) = &cache {
+                                    c.lock().unwrap().save(prog);
+                                }
+                                rx.recv()
+                            }
+                            r => r.map_err(|_| std::sync::mpsc::RecvError),
+                        };
+                        match p {
                             Ok(p) => queue.push(p),
                             Err(_) => return,
                         }
                     }
+                    compiled = true;
                     queue.extend(rx.try_iter());
                     let p = queue.pop().unwrap();
                     match &mut c {
