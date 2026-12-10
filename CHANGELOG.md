@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- `locus run`'s input and `read_file` read each `\r\n` as `\n`, as `"""` text already did, so
+  `split(input, "\n\n")` gives the blank-line sections of a CRLF file too (it gave one section, while
+  tests on a `"""` example passed). STDLIB.md says so beside `split` (DESIGN.md "Text from a file has
+  `\n` line endings"). `tools/` scripts get `X_input.txt` copied beside `X.loc`.
+  `pass/blank_line_sections.loc`, `tools/sections.expect`.
 - Rust's native tier on AoC 2026 day 9 as committed (masks, 64-entry tables, `back(k)`, `for k, d in
   dirs`, `g.neighbors(p)`, duplicate pushes): `for q in neighbors(g, p)` and `neighbors8` loop without
   building the List (`GridFn::Near`; a `var` grid the body may change keeps the builtin); `xs[i]` of a

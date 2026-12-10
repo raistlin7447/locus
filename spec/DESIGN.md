@@ -402,6 +402,24 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   `fail/rt_shift_negative{,_release}.loc`, `fail/rt_shift_overflow{,_release}.loc`,
   `fail/type_bit_bool.loc`, `fail/hint_popcount.loc`.
 
+- **Text from a file has `\n` line endings** (AoC 2026 day 10: the input is regions separated by blank
+  lines, and the solution spent a 17-line helper, `lines` plus `trim(line) == ""` plus push/clear, on
+  splitting it, because `split(input, "\n\n")` was not trusted with CRLF). It was right not to trust
+  it: `"""` text already read `\r\n` as `\n`, but `locus run` passed the input file's bytes through, so
+  on a CRLF file the obvious split gave one section while the tests on the `"""` example passed, a
+  wrong answer with nothing failing. `locus run`'s input and `read_file` now read each `\r\n` as `\n`
+  (a lone `\r` stays), so every text a program gets from outside has the line endings its tests had.
+  Chosen over the two other fixes. A `paragraphs(t)` builtin adds a name that only helps the LLM that
+  remembers it, while `split(input, "\n\n")` is what Python and Rust habits write first (both day 10
+  baselines did) and it now works. `split` treating `"\n"` in its separator as `\r?\n` would make one
+  builtin's separator not mean its text, and would leave `\r` for `replace`, `ends_with`, `chars` and
+  the rest. Normalising at the boundary fixes them all, costs nothing when the file has no `\r\n`, and
+  breaks no program: `lines` already dropped the `\r`, and no AoC input means anything by it. Text
+  literals keep what they spell: `"a\r\n"` is still four characters. What remains is the final newline:
+  the last section is `"...\n"`, which `lines`, `grid`, `ints` and `words` ignore, and STDLIB.md says
+  to `trim` first when blank lines trail. `pass/blank_line_sections.loc`, and `tools/sections.expect`
+  (the `tools/` harness now copies `X_input.txt` beside `X.loc`; `.gitattributes` keeps its CRLF).
+
 ## Grid and Pos (AoC day 3, both implementations)
 
 AoC is full of 2D character maps. Locus code wrote them as `lines(input).map(chars)` (a List of Lists

@@ -1,0 +1,32 @@
+// sections_input.txt has CRLF line endings (.gitattributes keeps them). `locus run` and read_file hand
+// a program that text with "\n" line endings, so splitting on "\n\n" finds its blank lines.
+
+const example = """
+  3 4
+  5
+
+  1 2
+  """
+
+def sections(t: Text) -> List[List[Text]]
+  why "The blank-line sections of t, each as its lines."
+body
+  split(t, "\n\n").map(lines)
+end sections
+
+def part1(input: Text) -> Text
+  why "Shows the input's sections exactly, so a carriage return left in would show."
+body
+  show(sections(input))
+end part1
+
+def part2(input: Text) -> Bool
+  effects [io.fs.read]
+  why "read_file gives the text locus run gives."
+body
+  read_file("sections_input.txt") == Ok(input)
+end part2
+
+test example_sections
+  sections(example) == [["3 4", "5"], ["1 2"]]
+end example_sections

@@ -8,7 +8,7 @@ Every Locus implementation (`impl/<name>/`) builds a `locus` binary with this in
 
 | Command | Behaviour |
 | --- | --- |
-| `locus run <file> [input]` | Runs `main()` if defined. Otherwise calls `part1(input)` and `part2(input)` (whichever exist) with the input file's text and prints `part1: <answer>`. Input defaults to `<name>_input.txt` beside the source |
+| `locus run <file> [input]` | Runs `main()` if defined. Otherwise calls `part1(input)` and `part2(input)` (whichever exist) with the input file's text (each `\r\n` read as `\n`) and prints `part1: <answer>`. Input defaults to `<name>_input.txt` beside the source |
 | `locus test <file>...` | Runs every `test` block |
 | `locus check <file>...` | Compiles only |
 | `locus query <kind> <name> <file>...` | `callers`, `deps`, `dependents` or `effects-of` of a name (below) |

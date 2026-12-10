@@ -1,0 +1,10 @@
+# See queries.expect for the format; X_input.txt beside X.loc is copied too. The input has CRLF line
+# endings and ends in one: part 1 must see two sections with no "\r", and part 2 that read_file agrees.
+
+$ locus run --json
+{"kind":"answer","part":1,"value":"[[\"3 4\", \"5\"], [\"1 2\"]]"}
+{"kind":"answer","part":2,"value":"true"}
+
+$ locus test --json
+{"kind":"test","test":"example_sections","status":"pass"}
+{"kind":"summary","passed":1,"failed":0}

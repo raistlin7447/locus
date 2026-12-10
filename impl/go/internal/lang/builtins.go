@@ -234,7 +234,7 @@ func registerCore() {
 		if err != nil {
 			return mkData("Err", Text(err.Error()))
 		}
-		return mkData("Ok", Text(string(b)))
+		return mkData("Ok", Text(FileText(b)))
 	}).eff("io.fs.read")
 	def("trace", 2, 2, func(vm *VM, a []Value) Value {
 		if !vm.Release {
@@ -456,6 +456,16 @@ func textList(parts []string, ascii bool) Value {
 		out[i] = b.text(p)
 	}
 	return NewList(out)
+}
+
+// FileText is the Text a program gets from a file (`locus run`'s input, read_file): each "\r\n" reads
+// as "\n", so `split(t, "\n\n")` finds the blank lines of a CRLF file too.
+func FileText(b []byte) string {
+	s := string(b)
+	if !strings.Contains(s, "\r\n") {
+		return s
+	}
+	return strings.ReplaceAll(s, "\r\n", "\n")
 }
 
 // textLines is `lines(s)`: s split at "\n", dropping a "\r" before each "\n" and one final line

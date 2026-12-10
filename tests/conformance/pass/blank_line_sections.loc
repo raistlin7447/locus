@@ -1,0 +1,31 @@
+// `split(t, "\n\n")` gives the blank-line sections of puzzle text. A """ text ends in "\n", as an input
+// file does, so the last section keeps it; lines, grid and ints of a section ignore it. CRLF input is
+// covered in tools/sections.expect: `locus run` hands a program its input with "\n" line endings.
+
+const example = """
+  #.
+  .#
+
+  ##
+  """
+
+test sections_keep_the_final_newline
+  split(example, "\n\n") == ["#.\n.#", "##\n"]
+end sections_keep_the_final_newline
+
+test sections_as_lines
+  split(example, "\n\n").map(lines) == [["#.", ".#"], ["##"]]
+end sections_as_lines
+
+test sections_as_grids
+  let gs = split(example, "\n\n").map(grid)
+  gs.map(rows) == [2, 1] and gs.map(cols) == [2, 2] and gs[1][Pos(0, 1)] == "#"
+end sections_as_grids
+
+test sections_as_numbers
+  split("1\n2\n\n3\n", "\n\n").map(fn(s) => ints(s).sum()) == [3, 3]
+end sections_as_numbers
+
+test trailing_blank_lines_need_trim
+  split("a\n\nb\n\n", "\n\n") == ["a", "b", ""] and split(trim("a\n\nb\n\n"), "\n\n") == ["a", "b"]
+end trailing_blank_lines_need_trim

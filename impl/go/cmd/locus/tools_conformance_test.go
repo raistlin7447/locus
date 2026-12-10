@@ -15,7 +15,7 @@ import (
 )
 
 // TestToolsConformance mirrors the tools/*.expect part of scripts/conformance.ps1: it builds this
-// binary, and runs each script's commands against a scratch copy of its program.
+// binary, and runs each script's commands against a scratch copy of its program (and its input).
 func TestToolsConformance(t *testing.T) {
 	scripts, _ := filepath.Glob("../../../../tests/conformance/tools/*.expect")
 	if len(scripts) == 0 {
@@ -72,6 +72,10 @@ func runScript(t *testing.T, exe, script string) {
 	dir := t.TempDir()
 	name := filepath.Base(loc)
 	os.WriteFile(filepath.Join(dir, name), src, 0o644)
+	input := strings.TrimSuffix(loc, ".loc") + "_input.txt"
+	if b, err := os.ReadFile(input); err == nil {
+		os.WriteFile(filepath.Join(dir, filepath.Base(input)), b, 0o644)
+	}
 	for _, s := range parseScript(string(text)) {
 		cmd := exec.Command(exe, append(s.args, name)...)
 		cmd.Dir = dir

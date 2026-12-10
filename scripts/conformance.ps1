@@ -8,8 +8,9 @@
 # by a `// flags: ...` line and `// fix: text` lines; that code must appear in `locus test --json` output
 # (as a compile diagnostic or a test's runtime error), with exit code 1, each `// fix:` text must be
 # part of some diagnostic's `fix`, and each `// message:` text must be some diagnostic's or runtime error's
-# whole `message`. tests\conformance\tools\X.expect scripts commands (query, view, rename,
-# test...) against a scratch copy of X.loc; see the format at the top of tools\queries.expect. -Extra
+# whole `message`. tests\conformance\tools\X.expect scripts commands (query, view, rename, run,
+# test...) against a scratch copy of X.loc (and of X_input.txt, if there is one); see the format at
+# the top of tools\queries.expect. -Extra
 # directories are searched recursively and every .loc file there must pass `locus test`.
 param(
     [string]$Locus = (Join-Path $PSScriptRoot '..\bin\go\locus.exe'),
@@ -148,6 +149,8 @@ foreach ($exp in Get-ChildItem (Join-Path $suite 'tools') -Filter *.expect) {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("locus-tools-" + [guid]::NewGuid())
     New-Item -ItemType Directory $tmp | Out-Null
     Copy-Item $loc $tmp
+    $inputFile = $exp.FullName -replace '\.expect$', '_input.txt'
+    if (Test-Path $inputFile) { Copy-Item $inputFile $tmp }
     $saved = @{}
     foreach ($k in $envs.Keys) {
         $saved[$k] = [Environment]::GetEnvironmentVariable($k)

@@ -553,6 +553,11 @@
   4. Doc/stdlib, smaller: splitting the input on blank lines took a 17-line helper (`lines` + `trim(line) ==
      ""`), where Python wrote `text.strip().split("\n\n")`; `split(t, "\n\n")` breaks on CRLF input. A
      CRLF-safe `paragraphs(t)` (or `split` treating `"\n"` as `\r?\n`) would save it.
+     Done, as neither: `locus run` passed a CRLF input through while `"""` text read `\r\n` as `\n`, so
+     `split(input, "\n\n")` gave one section on a CRLF file with the example tests passing. `locus run`'s
+     input and `read_file` now read `\r\n` as `\n` in both implementations, so the Python habit works
+     (`split(input, "\n\n").map(grid)` is day 10's `regions`); STDLIB.md says so beside `split`, with
+     `trim` first if blank lines trail (DESIGN.md "Text from a file has `\n` line endings").
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
