@@ -91,6 +91,26 @@ pub struct Vm<'p> {
     pub stack_limit: usize,
     /// A runtime error raised in native code, on its way out.
     pub nerr: Option<Box<RtErr>>,
+    /// Where the last None or Err a def returned came from (prov.rs).
+    prov: Prov,
+}
+
+/// The note on the last None or Err a def returned (prov.rs).
+#[derive(Default)]
+struct Prov {
+    ok: bool,
+    val: Value,
+    /// The def that returned it first, and the line it returned it at.
+    func: u32,
+    line: u32,
+    /// The defs that passed it up since, without repeats in a row.
+    via: Vec<u32>,
+    /// The depth (`Vm::depth`) of the frame it was returned to.
+    depth: usize,
+    /// That frame's proto, None when the frame was Rust code (a builtin calling back, native code).
+    proto: Option<u32>,
+    /// The pc of the call in proto that returned it.
+    call: u32,
 }
 
 /// A call or loop iteration in the VM costs this much of a proto's budget (`Vm::hot`); compiling a
@@ -247,6 +267,7 @@ impl<'p> Vm<'p> {
             nmax: 0,
             stack_limit: 0,
             nerr: None,
+            prov: Prov::default(),
         }
     }
 
@@ -554,6 +575,91 @@ impl<'p> Vm<'p> {
             caps,
         });
         Ok(())
+    }
+
+    /// Locus frames running now, the VM's and native ones.
+    fn depth(&self) -> usize {
+        self.frames.len() + self.ndepth as usize
+    }
+
+    /// Notes that the top frame returns v, a None or Err, at line (prov.rs).
+    #[inline(never)]
+    fn note_return(&mut self, v: &Value, line: u32) {
+        let n = self.depth();
+        let top = &self.frames[self.frames.len() - 1];
+        let (pid, to_rust) = (top.proto, top.dst == u32::MAX);
+        let protos = &self.prog.protos;
+        let p = &mut self.prov;
+        if p.ok && p.depth == n && p.proto == Some(pid) && protos[pid as usize].prov_pass.contains(&p.call) {
+            let last = *p.via.last().unwrap_or(&p.func);
+            if protos[last as usize].name != protos[pid as usize].name {
+                p.via.push(pid);
+            }
+        } else {
+            p.ok = true;
+            p.func = pid;
+            p.line = line;
+            p.via.clear();
+        }
+        p.val = v.clone();
+        p.depth = n - 1;
+        p.proto = None;
+        if !to_rust && self.frames.len() >= 2 {
+            let c = &self.frames[self.frames.len() - 2];
+            p.proto = Some(c.proto);
+            p.call = c.ip - 1;
+        }
+    }
+
+    /// Where the None or Err that a failure at instruction pc of the top frame reads came from, as
+    /// "returned by f at line 7, then by g", or "" when that is not known (prov.rs). A program is one file.
+    pub fn prov_note(&self, pc: u32) -> String {
+        let p = &self.prov;
+        let Some(top) = self.frames.last() else {
+            return String::new();
+        };
+        if !p.ok || p.depth != self.depth() || p.proto != Some(top.proto) {
+            return String::new();
+        }
+        if self.prog.protos[top.proto as usize].prov_sites.get(&pc) != Some(&p.call) {
+            return String::new();
+        }
+        let name = |i: &u32| self.prog.protos[*i as usize].name.as_str();
+        let mut s = format!("returned by {} at line {}", name(&p.func), p.line);
+        if !p.via.is_empty() {
+            let shown: Vec<&str> = p.via.iter().take(4).map(name).collect();
+            s.push_str(", then by ");
+            s.push_str(&shown.join(", "));
+            if p.via.len() > 4 {
+                s.push_str(&format!(" and {} more", p.via.len() - 4));
+            }
+        }
+        s
+    }
+
+    /// prov_note for the top frame's current instruction (a builtin's call).
+    pub fn prov_note_here(&self) -> String {
+        match self.frames.last() {
+            Some(f) if f.ip > 0 => self.prov_note(f.ip - 1),
+            _ => String::new(),
+        }
+    }
+
+    /// prov_value_note for the top frame's current instruction (a builtin's call).
+    pub fn prov_value_note_here(&self) -> String {
+        match self.frames.last() {
+            Some(f) if f.ip > 0 => self.prov_value_note(f.ip - 1),
+            _ => String::new(),
+        }
+    }
+
+    /// prov_note for a failure whose message does not show the value: " (None returned by ...)".
+    pub fn prov_value_note(&self, pc: u32) -> String {
+        let s = self.prov_note(pc);
+        if s.is_empty() {
+            return s;
+        }
+        format!(" ({} {})", self.show(&self.prov.val), s)
     }
 
     /// Adds the frames above `stop` to the error's stack and drops them.
@@ -933,7 +1039,8 @@ impl<'p> Vm<'p> {
                 Op::CheckTag { r, tag, fail } => {
                     if r!(r).tag() != Some(tag) {
                         let (m, c) = &proto.fails[fail as usize];
-                        fail!(c, "{}", m);
+                        let note = self.prov_value_note(ip as u32 - 1);
+                        fail!(c, "{}{}", m, note);
                     }
                 }
                 Op::SwitchTag { r, table } => {
@@ -1188,8 +1295,12 @@ impl<'p> Vm<'p> {
                     };
                     tri!(res);
                 }
-                Op::Ret { r } => {
+                Op::Ret { r, line } => {
                     let v = std::mem::take(r!(r));
+                    // line is 0 but in a def that returns an Option or Result.
+                    if line != 0 && !self.release && matches!(v.tag(), Some(NONE_ID) | Some(ERR_ID)) {
+                        self.note_return(&v, line);
+                    }
                     for i in 0..proto.nregs {
                         r!(i).set(Value::Unit);
                     }

@@ -1,0 +1,28 @@
+// expect: E-RT-UNWRAP
+// flags: --release
+// message: unwrap called on None
+// message: value does not match the `let` pattern
+// --release does not note where a None came from (rt_provenance.loc).
+
+def propagate(n: Int) -> Option[Int]
+body
+  if n >= 3 then
+    return None
+  end if
+  Some(n)
+end propagate
+
+def search(n: Int) -> Option[Int]
+body
+  let s = propagate(n)?
+  search(s + 1)
+end search
+
+test unwrapped
+  search(0).unwrap() == 1
+end unwrapped
+
+test let_some
+  let Some(x) = search(1)
+  x == 1
+end let_some

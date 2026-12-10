@@ -189,7 +189,8 @@ and returns `value`. `--release` silences it.
 Runtime failures abort with a code, message, argument values, and call stack: overflow, division by
 zero, index out of range, missing map key, contract failure, pattern failure, recursion deeper than
 1,000,000 calls, `unwrap` of `None`/`Err`, and `fail(msg)`. They cannot be caught. Use `Option` and
-`Result` for recoverable cases.
+`Result` for recoverable cases. When `unwrap`, a `let Some(..)` or `fail` in a `None` arm fails on what a
+call returned, the message names the line that made the `None`/`Err` and the defs it came up through.
 
 ## Running
 

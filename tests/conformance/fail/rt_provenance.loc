@@ -1,0 +1,76 @@
+// expect: E-RT-UNWRAP
+// message: unwrap called on None (returned by propagate at line 15, then by search)
+// message: value does not match the `let` pattern (None returned by propagate at line 15, then by search)
+// message: no value (Err("empty") returned by parse at line 32, then by load)
+// message: unwrap called on None (returned by big at line 44)
+// message: unwrap called on None
+// A failure on a None or Err that a call returned says which def made it, at which `return` or `?`
+// (or its body's last line), and which defs passed it up through `?`, `return` or the call their body
+// ends in (repeats in a row once). Through a generic def nothing is known, and nothing is said.
+// rt_provenance_release.loc: --release says nothing.
+
+def propagate(n: Int) -> Option[Int]
+body
+  if n >= 3 then
+    return None
+  end if
+  Some(n)
+end propagate
+
+def search(n: Int) -> Option[Int]
+body
+  let s = propagate(n)?
+  match search(s + 1)
+    Some(d) -> Some(d)
+    None -> search(s + 2)
+  end match
+end search
+
+def parse(s: Text) -> Result[Int, Text]
+body
+  if s == "" then
+    return Err("empty")
+  end if
+  Ok(s.to_int())
+end parse
+
+def load(s: Text) -> Result[Int, Text]
+body
+  return parse(s)
+end load
+
+def big(xs: List[Int]) -> Option[Int]
+body
+  let x = xs.find(_ > 10)?
+  Some(x)
+end big
+
+def same[T](x: T) -> T
+body
+  x
+end same
+
+test unwrapped
+  search(0).unwrap() == 1
+end unwrapped
+
+test let_some
+  let r = search(1)
+  let Some(x) = r
+  x == 1
+end let_some
+
+test fail_arm
+  match load("")
+    Ok(v) -> v == 1
+    Err(_) -> fail("no value")
+  end match
+end fail_arm
+
+test builtin_none
+  big([1, 2]).unwrap() == 1
+end builtin_none
+
+test through_generic
+  same(big([1])).unwrap() == 1
+end through_generic

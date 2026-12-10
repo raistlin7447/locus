@@ -70,6 +70,8 @@ type funcState struct {
 	exits    []int           // `?` and `return` jumps to the epilogue
 	patFail  []int           // const indexes of message and code: a failed pattern test aborts with them
 	trustTag bool            // the next constructor pattern needs no tag test (see match)
+	prov     *provMarks      // calls that tell where a None or Err came from (provenance.go)
+	provPC   map[*Call]int32 // the pcs of those calls once compiled
 }
 
 type compiler struct {
@@ -649,6 +651,8 @@ func (c *compiler) compileDefAt(d *Def, p *Proto, types []*Ty) {
 		}
 		fs.patch(skip)
 	}
+	p.ProvRet = d.Ret != nil && (d.Ret.Name == "Option" || d.Ret.Name == "Result")
+	fs.startProv(d.Body, p.ProvRet)
 	fs.push()
 	fs.block(d.Body, true)
 	fs.pop()
@@ -660,7 +664,11 @@ func (c *compiler) compileDefAt(d *Def, p *Proto, types []*Ty) {
 			}
 		}
 	}
-	fs.epilogue(d.Pos, d.Ensures)
+	tail := d.Pos
+	if n := len(d.Body.Stmts); n > 0 && p.ProvRet {
+		tail = d.Body.Stmts[n-1].P()
+	}
+	fs.epilogue(tail, d.Ensures)
 	for i, js := range reqFails {
 		for _, j := range js {
 			fs.patch(j)
@@ -670,35 +678,63 @@ func (c *compiler) compileDefAt(d *Def, p *Proto, types []*Ty) {
 	}
 }
 
-// epilogue: the body's value is on the stack. `?` and `return` jumps land here with their value on the stack.
+// epilogue: the body's value is on the stack. `?` and `return` jumps land here with their value on the
+// stack. In a def that returns an Option or Result each of them gets a copy of its own, whose return
+// carries its line (A) for a None's or Err's note (provenance.go); the body's value returns at pos.
 func (fs *funcState) epilogue(pos Pos, ensures []Expr) {
-	for _, j := range fs.exits {
-		fs.patch(j)
+	exits := fs.exits
+	if !fs.proto.ProvRet {
+		for _, j := range exits {
+			fs.patch(j)
+		}
+		fs.epilogueCopy(pos, ensures, -1)
+		return
 	}
+	rs := fs.epilogueCopy(pos, ensures, -1)
+	for _, j := range exits {
+		fs.patch(j)
+		fs.epilogueCopy(Pos{Line: int(fs.proto.Lines[j])}, ensures, rs)
+	}
+}
+
+// epilogueCopy emits one epilogue; with ensures it binds `result` to slot rs, or to a new slot when
+// rs < 0, and returns the slot.
+func (fs *funcState) epilogueCopy(pos Pos, ensures []Expr, rs int) int {
 	if len(ensures) == 0 {
 		if fs.proto.Def == nil {
 			fs.emit(pos, OpRet)
 		} else {
-			fs.emit(pos, OpRetCheck)
+			fs.emit(pos, OpRetCheck, pos.Line)
 		}
-		return
+		return rs
 	}
 	fs.push()
-	rs := fs.declare(pos, "result", false)
+	if rs < 0 {
+		rs = fs.declare(pos, "result", false)
+	} else {
+		fs.scopes[len(fs.scopes)-1]["result"] = &local{slot: rs, enumOf: -1}
+	}
 	fs.proto.ResultSlot = rs
 	fs.emit(pos, OpStore, rs)
-	if len(ensures) > 0 {
-		skip := fs.emit(pos, OpJmpRelease, 0)
-		for i, e := range ensures {
-			fs.expr(e)
-			fs.emit(e.P(), OpEnsure, i)
-		}
-		fs.patch(skip)
+	skip := fs.emit(pos, OpJmpRelease, 0)
+	for i, e := range ensures {
+		fs.expr(e)
+		fs.emit(e.P(), OpEnsure, i)
 	}
-	fs.emit(pos, OpCheckRet)
+	fs.patch(skip)
+	fs.emit(pos, OpCheckRet, pos.Line)
 	fs.emit(pos, OpLoadMove, rs)
 	fs.emit(pos, OpRet)
 	fs.pop()
+	return rs
+}
+
+// startProv finds the calls of a body that take part in a None's or Err's note.
+func (fs *funcState) startProv(b *Block, pass bool) {
+	fs.prov = scanProv(b, pass)
+	fs.provPC = map[*Call]int32{}
+	fs.proto.ProvPass = map[int32]bool{}
+	fs.proto.ProvSites = map[int32]int32{}
 }
 
 func (c *compiler) compileConst(k *ConstDecl) {
@@ -713,6 +749,7 @@ func (c *compiler) compileConst(k *ConstDecl) {
 
 func (c *compiler) compileTest(t *TestDecl, p *Proto) {
 	fs := c.newFunc(p, nil, nil, t.Name)
+	fs.startProv(t.Body, false)
 	fs.push()
 	n := len(t.Body.Stmts)
 	if n > 0 {
@@ -773,7 +810,11 @@ func (fs *funcState) stmt(s Stmt, keep bool) {
 		}
 		tmp := fs.newSlot()
 		fs.emit(s.Pos, OpStore, tmp)
+		at := fs.here()
 		fs.patternOrFail(s.Pos, tmp, s.Pat, "value does not match the `let` pattern", "E-RT-LET-PATTERN")
+		if fs.prov != nil && at < fs.here() && fs.proto.Code[at].Op == OpCheckTag {
+			fs.provSite(s, int32(at))
+		}
 	case *AssignStmt:
 		fs.assign(s)
 	case *ExprStmt:
@@ -1034,6 +1075,7 @@ func (fs *funcState) expr(e Expr) {
 		fs.recordLit(e)
 	case *Call:
 		fs.call(e)
+		fs.provCall(e)
 	case *Field:
 		// A fused `enumerate` loop's Pair is never built for its fields.
 		if id, ok := e.X.(*Ident); ok {

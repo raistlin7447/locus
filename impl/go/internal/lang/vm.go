@@ -76,6 +76,7 @@ type VM struct {
 	Steps      int64
 	spare      []*ListObj // dead Lists for repeat to reuse (see recycle)
 	texts      []textObj  // unused Text objects for text patterns' captures (see subText)
+	prov       provenance // where the last None or Err a def returned came from (provenance.go)
 }
 
 func NewVM(prog *Program) *VM {
@@ -137,6 +138,7 @@ func (vm *VM) Protect(f func() Value) (res Value, err error) {
 				panic(r)
 			}
 			if re.Stack == nil {
+				vm.addProvNote(re)
 				for i := len(vm.frames) - 1; i >= depth; i-- {
 					fr := vm.frames[i]
 					line := int32(0)
@@ -377,8 +379,12 @@ func (vm *VM) run(stopAt int) Value {
 			fr = &vm.frames[len(vm.frames)-1] // a builtin that calls back may have moved the frames
 		case OpRetCheck:
 			if rc := &fr.proto.RetCheck; !rc.skip && (!vm.Release || rc.scalar) {
-				if r := vm.stack[vm.sp-1]; !matchesCheck(r, *rc) {
+				r := vm.stack[vm.sp-1]
+				if !matchesCheck(r, *rc) {
 					panic(rtErr("E-RT-TYPE", "%s should return %s, got %s", fr.proto.Name, checkName(*rc), Show(r)))
+				}
+				if fr.proto.ProvRet { // never in --release: an Option or Result is not a scalar
+					vm.noteReturn(r, in.A, len(vm.frames)-1 == stopAt)
 				}
 			}
 			fallthrough
@@ -804,6 +810,9 @@ func (vm *VM) run(stopAt int) Value {
 				if !matchesCheck(r, fr.proto.RetCheck) {
 					panic(rtErr("E-RT-TYPE", "%s should return %s, got %s", fr.proto.Name,
 						checkName(fr.proto.RetCheck), Show(r)))
+				}
+				if fr.proto.ProvRet {
+					vm.noteReturn(r, in.A, len(vm.frames)-1 == stopAt)
 				}
 			}
 		case OpLoadCap:

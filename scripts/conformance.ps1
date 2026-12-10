@@ -6,8 +6,9 @@
 # tests\conformance\pass\*.loc must pass `locus test`, run with the flags of an optional first line
 # `// flags: --release`. tests\conformance\fail\*.loc begin with `// expect: E-CODE`, optionally followed
 # by a `// flags: ...` line and `// fix: text` lines; that code must appear in `locus test --json` output
-# (as a compile diagnostic or a test's runtime error), with exit code 1, and each `// fix:` text must be
-# part of some diagnostic's `fix`. tests\conformance\tools\X.expect scripts commands (query, view, rename,
+# (as a compile diagnostic or a test's runtime error), with exit code 1, each `// fix:` text must be
+# part of some diagnostic's `fix`, and each `// message:` text must be some diagnostic's or runtime error's
+# whole `message`. tests\conformance\tools\X.expect scripts commands (query, view, rename,
 # test...) against a scratch copy of X.loc; see the format at the top of tools\queries.expect. -Extra
 # directories are searched recursively and every .loc file there must pass `locus test`.
 param(
@@ -74,6 +75,13 @@ foreach ($f in Get-ChildItem (Join-Path $suite 'fail') -Filter *.loc) {
     foreach ($fx in $fixes) {
         if (-not ($gotFixes | Where-Object { $_.Contains($fx) })) {
             $failures.Add("$($f.Name): no fix contains '$fx'; fixes: [$($gotFixes -join ' | ')]")
+        }
+    }
+    $messages = @($head | Where-Object { $_ -match '^// message: ' } | ForEach-Object { $_.Substring(12) })
+    $gotMessages = @($objs | Where-Object { $_.message } | ForEach-Object { $_.message })
+    foreach ($ms in $messages) {
+        if ($gotMessages -cnotcontains $ms) {
+            $failures.Add("$($f.Name): no message is '$ms'; messages: [$($gotMessages -join ' | ')]")
         }
     }
 }

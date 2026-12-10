@@ -21,6 +21,7 @@ mod native;
 #[path = "native_off.rs"]
 mod native;
 mod parser;
+mod prov;
 mod sigs;
 #[cfg(test)]
 mod tests;

@@ -39,19 +39,22 @@ fn extra() -> Vec<PathBuf> {
 }
 
 /// Compile codes, or the runtime codes of failing tests (empty when every test passes), and the fixes.
-fn run_file(path: &Path, release: bool) -> (Vec<String>, Vec<String>, usize) {
+/// The codes of a file's diagnostics, or of its tests' runtime errors (`fail name` for a false test), their
+/// fixes, the diagnostics' or errors' messages, and the number of tests.
+fn run_file(path: &Path, release: bool) -> (Vec<String>, Vec<String>, Vec<String>, usize) {
     let file = path.to_string_lossy().into_owned();
     let src = std::fs::read_to_string(path).unwrap();
     let m = match parser::parse(&file, &src) {
         Ok(m) => m,
-        Err(d) => return (vec![d.code], vec![d.fix], 0),
+        Err(d) => return (vec![d.code], vec![d.fix], vec![d.msg], 0),
     };
     let prog = match compiler::compile(&m) {
         Ok(p) => p,
         Err(ds) => {
             return (
                 ds.iter().map(|d| d.code.clone()).collect(),
-                ds.into_iter().map(|d| d.fix).collect(),
+                ds.iter().map(|d| d.fix.clone()).collect(),
+                ds.into_iter().map(|d| d.msg).collect(),
                 0,
             );
         }
@@ -59,7 +62,7 @@ fn run_file(path: &Path, release: bool) -> (Vec<String>, Vec<String>, usize) {
     let mut vm = Vm::new(&prog);
     vm.release = release;
     vm.max_depth = 100_000;
-    let mut codes = vec![];
+    let (mut codes, mut msgs) = (vec![], vec![]);
     for t in &prog.tests {
         match vm.run_test(t) {
             Ok(true) => {}
@@ -71,10 +74,11 @@ fn run_file(path: &Path, release: bool) -> (Vec<String>, Vec<String>, usize) {
                     e.code
                 );
                 codes.push(e.code.clone());
+                msgs.push(e.msg.clone());
             }
         }
     }
-    (codes, vec![], prog.tests.len())
+    (codes, vec![], msgs, prog.tests.len())
 }
 
 fn header_flags(src: &str, line: usize) -> bool {
@@ -124,7 +128,7 @@ fn conformance_pass() {
     files.extend(extra());
     for f in files {
         let src = std::fs::read_to_string(&f).unwrap();
-        let (codes, _, _) = run_file(&f, header_flags(&src, 0));
+        let (codes, _, _, _) = run_file(&f, header_flags(&src, 0));
         assert!(codes.is_empty(), "{}: {codes:?}", f.display());
     }
 }
@@ -142,13 +146,20 @@ fn conformance_fail() {
             .unwrap()
             .trim()
             .to_string();
-        let (codes, fixes, _) = run_file(&f, header_flags(&src, 1));
+        let (codes, fixes, msgs, _) = run_file(&f, header_flags(&src, 1));
         assert!(codes.contains(&want), "{}: want {want}, got {codes:?}", f.display());
         for l in src.lines().take(20) {
             if let Some(fx) = l.strip_prefix("// fix: ") {
                 assert!(
                     fixes.iter().any(|g| g.contains(fx.trim_end())),
                     "{}: no fix contains {fx:?}: {fixes:?}",
+                    f.display()
+                );
+            }
+            if let Some(ms) = l.strip_prefix("// message: ") {
+                assert!(
+                    msgs.iter().any(|g| g == ms.trim_end_matches('\r')),
+                    "{}: no message is {ms:?}: {msgs:?}",
                     f.display()
                 );
             }
@@ -202,7 +213,7 @@ fn rename_round_trip() {
             assert_eq!(code, 0, "{}: rename {name} {fresh}", f.display());
             // A text literal that spells the name may be compared with show() output, which changes.
             if !mentioned_in_text(&String::from_utf8_lossy(&orig), &short) {
-                let (codes, _, _) = run_file(&copy, release);
+                let (codes, _, _, _) = run_file(&copy, release);
                 assert!(
                     codes.is_empty(),
                     "{}: after renaming {name} to {fresh}: {codes:?}",
