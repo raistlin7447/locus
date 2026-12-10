@@ -288,6 +288,87 @@ impl<'a, 'm> Gen<'a, 'm> {
         (p.consts.len() - 1) as u32
     }
 
+    /// The value literal e always evaluates to, when it is one: a List, record or constructor of
+    /// literals is then built once, when its def is compiled (DESIGN.md, "Constant literals are built
+    /// once"). Option and Result constructors are left to `Data`, and an empty List is not folded, so
+    /// `var xs = []` still starts a List of its own. Mirrors Go's constValue.
+    fn const_value(&self, e: &Expr) -> Option<Value> {
+        match &e.kind {
+            ExprKind::Int(v) if self.lit_retyped(e) => Some(if self.is_frac(e) {
+                crate::frac::mk(*v, 1)
+            } else {
+                Value::Float(*v as f64)
+            }),
+            ExprKind::Int(v) => Some(Value::Int(*v)),
+            ExprKind::Float(v) => Some(Value::Float(*v)),
+            ExprKind::Text(s) => Some(Value::text(s)),
+            ExprKind::Bool(v) => Some(Value::Bool(*v)),
+            ExprKind::List(elems) if !elems.is_empty() => {
+                let items = elems.iter().map(|x| self.const_value(x)).collect::<Option<Vec<_>>>()?;
+                Some(Value::list(items))
+            }
+            ExprKind::Call {
+                func,
+                args,
+                method: false,
+            } => {
+                let name = func.ident()?;
+                if self.lookup_local(name).is_some() || self.is_capturable(name) || self.c.def(name).is_some() {
+                    return None;
+                }
+                let ci = self.c.ctor(name)?;
+                if args.len() != ci.fields.len() {
+                    return None;
+                }
+                let args: Vec<&Expr> = args.iter().collect();
+                self.const_data(ci.id, &ci.ty, &args)
+            }
+            ExprKind::Record { ty, fields } => {
+                let &ci = self.c.records.get(ty)?;
+                let info = &self.c.ctors[ci as usize];
+                if fields.len() != info.fields.len() {
+                    return None;
+                }
+                let mut args: Vec<Option<&Expr>> = vec![None; info.fields.len()];
+                for f in fields {
+                    for (i, n) in info.fields.iter().enumerate() {
+                        if *n == f.name && args[i].is_none() {
+                            args[i] = Some(&f.x);
+                        }
+                    }
+                }
+                let args = args.into_iter().collect::<Option<Vec<_>>>()?;
+                self.const_data(info.id, &info.ty, &args)
+            }
+            _ => None,
+        }
+    }
+
+    /// Constructor ctor of the literal args, as `Data` builds it.
+    fn const_data(&self, ctor: u32, ty: &str, args: &[&Expr]) -> Option<Value> {
+        if ty == "Option" || ty == "Result" || args.is_empty() {
+            return None;
+        }
+        let fields = args.iter().map(|x| self.const_value(x)).collect::<Option<Vec<_>>>()?;
+        Some(Value::data(ctor, fields))
+    }
+
+    /// Emits e as a constant when it is one of the literals const_value folds.
+    fn const_lit(&mut self, e: &Expr, dst: Reg) -> bool {
+        if !matches!(
+            e.kind,
+            ExprKind::List(_) | ExprKind::Call { .. } | ExprKind::Record { .. }
+        ) {
+            return false;
+        }
+        let Some(v) = self.const_value(e) else {
+            return false;
+        };
+        let k = self.const_idx(v);
+        self.emit(e.pos, Op::Const { dst, k });
+        true
+    }
+
     fn fail_idx(&mut self, msg: &str, code: &str) -> u32 {
         let p = &mut self.f().proto;
         p.fails.push((msg.to_string(), code.to_string()));
@@ -1146,6 +1227,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                 self.emit(e.pos, Op::Bool { dst, v: *v });
             }
             ExprKind::Ident(name) => self.ident_to(e, name, dst),
+            ExprKind::List(_) | ExprKind::Call { .. } | ExprKind::Record { .. } if self.const_lit(e, dst) => {}
             ExprKind::List(elems) => {
                 let start = self.alloc_n(elems.len() as u32);
                 for (i, x) in elems.iter().enumerate() {
@@ -2713,9 +2795,10 @@ fn int_k(op: BinOp, dst: Reg, a: Reg, k: i32) -> Op {
 // `xs.map(fn(x) => x * 2)` and `xs.filter(_ > 0)` with the lambda written in place compile to a loop in
 // the caller: no closure is built, and the body runs in the caller's frame. Only bodies that cannot
 // tell the difference are inlined: no assignment, mutating builtin, `return`, `?`, `break`, `continue`,
-// loop or statement block. A chain of `map` and `filter` stages under a sink joins one loop when the
-// bodies are pure and the sink visits every element, so fusing cannot be observed; `sum`, `product`,
-// `min` and `max` of such a chain run in the loop too, with no List built.
+// loop, or statement block other than `let`s and then an expression. A chain of `map` and `filter`
+// stages under a sink joins one loop when the bodies are pure and the sink visits every element, so
+// fusing cannot be observed; `sum`, `product`, `min` and `max` of such a chain run in the loop too,
+// with no List built.
 
 /// Whether a lambda body means the same when compiled into the caller's frame.
 fn inlineable(e: &Expr) -> bool {
@@ -2747,8 +2830,21 @@ fn inlineable(e: &Expr) -> bool {
         }
         // A nested lambda is compiled as its own function either way; it only captures from here.
         ExprKind::Lambda { .. } => true,
+        ExprKind::Block(b) => lets_inlineable(b),
         _ => false,
     }
+}
+
+/// Whether b is a `do` block of `let name = x` statements and then one expression: its names are
+/// locals of the caller's frame in a scope of their own, which nothing else can see or change.
+fn lets_inlineable(b: &Block) -> bool {
+    let Some((last, lets)) = b.stmts.split_last() else {
+        return false;
+    };
+    let lets_ok = lets.iter().all(|s| {
+        matches!(s, Stmt::Let { pat, x, mutable: false, .. } if matches!(pat.kind, PatKind::Bind(_)) && inlineable(x))
+    });
+    lets_ok && matches!(last, Stmt::Expr { x, .. } if inlineable(x))
 }
 
 /// The single expression of an inlineable `if` branch.
@@ -2803,6 +2899,13 @@ fn children<'e>(e: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
                     f(g);
                 }
                 f(&a.body);
+            }
+        }
+        ExprKind::Block(b) => {
+            for s in &b.stmts {
+                if let Stmt::Let { x, .. } | Stmt::Expr { x, .. } = s {
+                    f(x);
+                }
             }
         }
         _ => {}

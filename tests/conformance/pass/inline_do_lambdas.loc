@@ -1,0 +1,101 @@
+// A lambda written in place whose body is a `do` block of `let`s and then an expression runs in the
+// caller's frame (`any`, `all`, `map`, `filter`, `count`, `find`, `fold`, `scan`): same results, and its
+// names stay its own.
+
+const dirs = [Pos(-1, 0), Pos(0, 1), Pos(1, 0), Pos(0, -1)]
+
+def open_around(g: Grid[Text], p: Pos) -> Int
+body
+  dirs.count(fn(d) => do
+    let q = p + d
+    let inside = g.contains(q)
+    inside and g[q] != "#"
+  end do)
+end open_around
+
+def fits(g: Grid[Text], p: Pos, need: List[Pos]) -> Bool
+body
+  dirs.all(fn(d) => do
+    let q = p + d
+    let open = g.contains(q) and g[q] != "#"
+    if need.contains(d) then open else true end if
+  end do)
+end fits
+
+test counts_and_alls
+  let g = grid("..#\n...\n#..")
+  open_around(g, Pos(1, 1)) == 4 and open_around(g, Pos(0, 0)) == 2
+    and fits(g, Pos(1, 1), [Pos(1, 0), Pos(0, -1)]) and not fits(g, Pos(0, 1), [Pos(0, 1)])
+end counts_and_alls
+
+test names_stay_inside
+  let q = 10
+  let x = 7
+  let ys = [1, 2, 3].map(fn(x) => do
+    let q = x * 2
+    let x = q + 1
+    x
+  end do)
+  ys == [3, 5, 7] and q == 10 and x == 7
+end names_stay_inside
+
+test any_stops_early
+  let found = [1, 2, 3, 4].any(fn(x) => do
+    let y = x * x
+    y > 3
+  end do)
+  let none = [1, 2].any(fn(x) => do
+    let y = x - 5
+    y > 0
+  end do)
+  found and not none
+end any_stops_early
+
+test filter_find_fold_scan
+  let xs = [5, 8, 13, 21]
+  let odd = xs.filter(fn(x) => do
+    let r = x % 2
+    r == 1
+  end do)
+  let big = xs.find(fn(x) => do
+    let half = x / 2
+    half > 5
+  end do)
+  let total = xs.fold(0, fn(acc, x) => do
+    let y = x * 10
+    acc + y
+  end do)
+  let runs = xs.scan(0, fn(acc, x) => do
+    let y = acc + x
+    y
+  end do)
+  odd == [5, 13, 21] and big == Some(13) and total == 470 and runs == [0, 5, 13, 26, 47]
+end filter_find_fold_scan
+
+test nested_lambda_captures_a_let
+  let rows = [1, 2].map(fn(x) => do
+    let k = x * 10
+    [1, 2, 3].map(fn(y) => y + k)
+  end do)
+  rows == [[11, 12, 13], [21, 22, 23]]
+end nested_lambda_captures_a_let
+
+test fused_stages
+  let xs = (1..=6).map(fn(x) => do
+    let y = x * 3
+    y - 1
+  end do).filter(fn(v) => do
+    let r = v % 2
+    r == 0
+  end do).sum()
+  xs == 2 + 8 + 14
+end fused_stages
+
+test errors_inside
+  let xs = [3, 0]
+  let ok = xs.map(fn(x) => do
+    let d = x + 1
+    12 / d
+  end do)
+  ok == [3, 12]
+end errors_inside

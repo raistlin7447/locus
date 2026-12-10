@@ -475,7 +475,7 @@ func (fs *funcState) patch(at int) {
 func (fs *funcState) constIdx(v Value) int {
 	for i, k := range fs.proto.Consts {
 		if k.K() == v.K() && k.N == v.N && (v.K() != KText || k.S() == v.S()) &&
-			(v.K() != KData && v.K() != KFrac || k.p == v.p) {
+			(v.K() != KData && v.K() != KFrac && v.K() != KList || k.p == v.p) {
 			return i
 		}
 	}
@@ -1067,13 +1067,22 @@ func (fs *funcState) expr(e Expr) {
 	case *Ident:
 		fs.ident(e, false)
 	case *ListLit:
+		if fs.constLit(e) {
+			return
+		}
 		for _, x := range e.Elems {
 			fs.expr(x)
 		}
 		fs.emit(e.Pos, OpList, len(e.Elems))
 	case *RecordLit:
+		if fs.constLit(e) {
+			return
+		}
 		fs.recordLit(e)
 	case *Call:
+		if fs.constLit(e) {
+			return
+		}
 		fs.call(e)
 		fs.provCall(e)
 	case *Field:

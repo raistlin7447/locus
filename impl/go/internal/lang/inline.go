@@ -4,8 +4,9 @@ package lang
 // `xs.filter(_ > 0)`) compile to a loop in the caller: no closure is built, and the body runs in the
 // caller's frame instead of a call back into the VM per element. The result is the same as the
 // builtin's. Only lambdas whose bodies cannot tell the difference are inlined: no assignment,
-// mutating builtin, `return`, `?`, `break`, `continue`, loop or statement block (each of those either
-// means something different inside a loop of the caller or needs the lambda's own error checks).
+// mutating builtin, `return`, `?`, `break`, `continue`, loop, or statement block other than `let`s and
+// then an expression (each of those either means something different inside a loop of the caller or
+// needs the lambda's own error checks).
 
 // stage is one `map` or `filter` of a pipeline compiled as a single loop.
 type stage struct {
@@ -480,6 +481,8 @@ func hasLambda(e Expr) bool {
 				return true
 			}
 		}
+	case *BlockExpr:
+		return anyLambda(blockExprs(e.B)...)
 	}
 	return false
 }
@@ -556,6 +559,10 @@ func (fs *funcState) pure(e Expr) bool {
 				}
 				walk(a.Body)
 			}
+		case *BlockExpr:
+			for _, x := range blockExprs(e.B) {
+				walk(x)
+			}
 		case *Lambda:
 			ok = false
 		}
@@ -624,6 +631,8 @@ func inlineable(e Expr) bool {
 	case *Lambda:
 		// A nested lambda is compiled as its own function either way; it only captures from here.
 		return true
+	case *BlockExpr:
+		return letsInlineable(e.B)
 	}
 	return false
 }
@@ -635,6 +644,39 @@ func allInlineable(es ...Expr) bool {
 		}
 	}
 	return true
+}
+
+// letsInlineable accepts a `do` block of `let name = x` statements and then one expression: its names
+// are locals of the caller's frame in a scope of their own, which nothing else can see or change.
+func letsInlineable(b *Block) bool {
+	for i, s := range b.Stmts {
+		if i == len(b.Stmts)-1 {
+			x, ok := s.(*ExprStmt)
+			return ok && inlineable(x.X)
+		}
+		l, ok := s.(*LetStmt)
+		if !ok || l.Mutable || !inlineable(l.X) {
+			return false
+		}
+		if _, bind := l.Pat.(*PBind); !bind {
+			return false
+		}
+	}
+	return false
+}
+
+// blockExprs are the expressions of a block letsInlineable accepts, in order.
+func blockExprs(b *Block) []Expr {
+	xs := make([]Expr, len(b.Stmts))
+	for i, s := range b.Stmts {
+		switch s := s.(type) {
+		case *LetStmt:
+			xs[i] = s.X
+		case *ExprStmt:
+			xs[i] = s.X
+		}
+	}
+	return xs
 }
 
 // blockInlineable accepts the one-expression blocks of an `if` written on one line.

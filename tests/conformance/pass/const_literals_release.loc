@@ -1,0 +1,53 @@
+// flags: --release
+// const_literals.loc's sharing in loops hot enough for the Rust native tier: a shared List is copied
+// before a push or a change, and do-block lambdas run in the caller's frame.
+
+const dirs = [Pos(-1, 0), Pos(0, 1), Pos(1, 0), Pos(0, -1)]
+
+def links(s: Text) -> List[Pos]
+body
+  match s
+    "|" -> [Pos(-1, 0), Pos(1, 0)]
+    "-" -> [Pos(0, -1), Pos(0, 1)]
+    "F" -> [Pos(1, 0), Pos(0, 1)]
+    _ -> []
+  end match
+end links
+
+def churn(n: Int) -> Int
+body
+  var total = 0
+  for i in 0..n do
+    var xs = [i % 3, 7]
+    xs.push(i)
+    xs[1] += 1
+    var ls = links(if i % 2 == 0 then "|" else "F" end if)
+    if i % 5 == 0 then
+      ls.push(Pos(i, i))
+    end if
+    total += xs.sum() + ls.length()
+  end for
+  total
+end churn
+
+def linked(n: Int) -> Int
+body
+  var count = 0
+  for i in 0..n do
+    let s = ["|", "-", "F", "x"][i % 4]
+    count += dirs.count(fn(d) => do
+      let back = -d
+      links(s).contains(d) or links(s).contains(back)
+    end do)
+  end for
+  count
+end linked
+
+test shared_lists_in_hot_loops
+  churn(40000) == (0..40000).map(fn(i) => i % 3 + 8 + i + 2 + if i % 5 == 0 then 1 else 0 end if).sum()
+    and links("|") == [Pos(-1, 0), Pos(1, 0)] and links("F").length() == 2
+end shared_lists_in_hot_loops
+
+test do_lambdas_in_hot_loops
+  linked(40000) == 10000 * (2 + 2 + 4 + 0)
+end do_lambdas_in_hot_loops

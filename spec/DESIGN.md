@@ -838,6 +838,27 @@ head with the previous build, fresh runs. `pass/text_slice_release.loc` covers b
 crossed and out of range; results of 0, 1, 14 and 15+ bytes; a shared long Text left unchanged; a var
 sliced into itself; code points; and Lists.
 
+### Constant literals and do-block lambdas (AoC 2026 day 9, both implementations)
+
+Day 9's natural solution calls `links(s)`, a `match` whose arms are `[Pos(-1, 0), Pos(1, 0)]` and the
+like, about a million times, and checks a cell's neighbours with `dirs.all(fn(d) => do let q = p + d
+... end do)`. Both cost more than the work they stand for.
+
+- **Constant literals are built once.** A List, record or constructor literal whose parts are all
+  literals (Int, Float, Text, Bool, and such literals nested) is built when its def is compiled and
+  kept as a constant; every evaluation loads that one value (`constfold.go`, `const_value` in
+  `codegen.rs`). Value semantics make the sharing invisible: Go freezes the List, so a change copies
+  it first, and Rust's constant holds a reference, so the List is never unique and `Rc::make_mut`
+  copies. Not folded: an empty List (`var xs = []` must start a List of its own, which the first `push`
+  would otherwise copy), `Some`/`None`/`Ok`/`Err` (left to the instructions that note where a `None`
+  or `Err` came from), and anything with a name, call or operator in it. Go checks the annotated scalar
+  field types it checks at run time, and leaves a literal that would fail them to `DATA`.
+- **A `do` block of `let`s and then an expression inlines** like a one-expression lambda body: `let
+  name = x` (no `var`, no pattern) binds a local of the caller's frame in a scope of its own, which
+  nothing else can see or change, so the body means the same in the caller's loop. Anything else in a
+  block (an assignment, a `var`, a pattern `let`, a statement before the end that is not a `let`)
+  keeps the builtin and its closure.
+
 ## Rust implementation
 
 `impl/rust/` is a second implementation of the whole language: front end, checker, bytecode VM,

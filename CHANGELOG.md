@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- A List, record or constructor literal of literals (`[Pos(-1, 0), Pos(1, 0)]`) is built once, when
+  its def is compiled, and shared; value semantics copy it before a change. A lambda written in place
+  whose body is a `do` block of `let`s and then an expression now runs in the caller's loop like a
+  one-expression body (`dirs.all(fn(d) => do let q = p + d ... end do)`). Both implementations
+  (DESIGN.md "Constant literals and do-block lambdas"). AoC 2026 day 9 part 1, release, median of 10:
+  Go 289 to 193 ms, Rust 92 to 68. `pass/const_literals.loc`, `pass/const_literals_release.loc`,
+  `pass/inline_do_lambdas.loc`.
 - Rust's native tier does day 9's slow paths itself: `k * p`, `p * k`, `-p` and `p == q` of a `Pos`,
   `g[p] = x`, `for p, x in g`, `push`/`pop` on a List of its own, Set `add`/`remove` and building a
   closure (DESIGN.md "Native tier"). AoC 2026 day 9, release, median of 15: part 1 108 to 93 ms, part 2
