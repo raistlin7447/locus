@@ -341,10 +341,30 @@ extern "sysv64" fn h_unwind(vm: *mut Vm<'static>, pid: u64, ip: u64) {
     }
 }
 
-/// Releases a value that holds an Rc.
+/// Releases a value that holds an Rc (native code calls this only for the last reference). A List's
+/// elements without an object need nothing, so its buffer is freed after dropping only the others, in a
+/// loop that does not dispatch on each element's kind (AoC 2026 day 4 frees 1.5M short-lived elements).
 extern "sysv64" fn h_drop(lo: u64, hi: u64) {
     // SAFETY: native code passes words it owns.
-    drop(unsafe { val(W { lo, hi }) });
+    let v = unsafe { val(W { lo, hi }) };
+    let Value::List(rc) = v else {
+        drop(v);
+        return;
+    };
+    match Rc::try_unwrap(rc) {
+        Ok(mut items) => {
+            for x in items.iter_mut() {
+                if tag_byte(x) as i64 >= T_RC {
+                    // SAFETY: each element is dropped once; set_len(0) below keeps the Vec from dropping
+                    // any again.
+                    unsafe { std::ptr::drop_in_place(x) };
+                }
+            }
+            // SAFETY: every element that needed dropping was dropped above.
+            unsafe { items.set_len(0) };
+        }
+        Err(rc) => drop(rc),
+    }
 }
 
 // Helpers for instructions on objects whose layout native code does not read (records with objects,

@@ -1062,7 +1062,11 @@ either binary does another. Its only dependencies are the Cranelift crates of th
 - **A release is inline unless it frees.** An overwrite or a return releases what a register held: a
   reference count above one is decremented in place (what `Rc::drop` does when others remain), and only
   the last reference calls the runtime to free the object. Every release of a collection had been a
-  call, 7% of day 9 part 1. `is_empty` and `length` of a List read its length word: the builtin call,
+  call, 7% of day 9 part 1. Freeing a List (its last reference) drops only the elements that hold an
+  object, in a loop that does not dispatch on each element's kind, then frees the buffer: day 4 part 2
+  builds and frees 1.5 million elements in `repeat(None, period)`, and freeing them through the
+  generic drop was a fifth of its time (9.4 to 8.2 ms). `is_empty` and `length` of a List read its
+  length word: the builtin call,
   which clones and drops the List, was 9% of day 9 part 1 (`while not stack.is_empty()`).
 - **`x[i] op= v` on a Grid or List element** is compiled, in both implementations, as `x[i] = x[i] op v`
   would be with the index evaluated once: the typed element read, the operator, the plain element
