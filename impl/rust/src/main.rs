@@ -379,7 +379,12 @@ fn start_native(vm: &mut Vm<'static>, o: &Opts, run: bool) {
     }
 }
 
+/// Ends a run's native tier: saves what it compiled for the next run (native_cache.rs), and prints
+/// what it did with LOCUS_NATIVE_STATS.
 fn native_stats(vm: &Vm) {
+    if let Some(j) = &vm.jit {
+        j.save();
+    }
     if std::env::var_os("LOCUS_NATIVE_STATS").is_none() {
         return;
     }
@@ -395,6 +400,9 @@ fn native_stats(vm: &Vm) {
             );
             if !j.compiled.is_empty() {
                 m.push_str(&format!(": {}", j.compiled.join(", ")));
+            }
+            if !j.cached.is_empty() {
+                m.push_str(&format!("; {} from the cache: {}", j.cached.len(), j.cached.join(", ")));
             }
             if !j.refused.is_empty() {
                 m.push_str(&format!("; not compiled: {}", j.refused.join(", ")));

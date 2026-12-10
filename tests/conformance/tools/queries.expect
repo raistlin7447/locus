@@ -1,6 +1,8 @@
 # Each `$ locus ...` line runs against a scratch copy of queries.loc (its name is appended). The lines
 # after it are the expected stdout: a JSON line matches an object with at least those fields and values;
 # other lines match exactly. `# exit N` after the command sets the expected exit code (default 0).
+# `# env NAME=value` lines before the first command set an environment variable for every command;
+# `{dir}` in the value is the scratch directory.
 
 # Callers come from resolved names: the local `step` in walk and the field Walker.step are not calls.
 $ locus query callers step --json

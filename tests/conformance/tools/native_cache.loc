@@ -1,0 +1,63 @@
+namespace native_cache
+
+// A program whose second run takes its native code from the cache that its first run wrote
+// (native_cache.expect): constants with an Rc, calls between compiled defs and into helpers, a match
+// on a union, and a runtime error whose stack crosses compiled frames.
+
+type Shape = union
+  Circle(r: Int)
+  Rect(w: Int, h: Int)
+end Shape
+
+const banner = "a text constant longer than fourteen bytes"
+
+def area(s: Shape) -> Int
+body
+  match s
+    Circle(r) -> 3 * r * r
+    Rect(w, h) -> w * h
+  end match
+end area
+
+def total(xs: List[Shape]) -> Int
+body
+  var t = 0
+  for s in xs do
+    t += area(s)
+  end for
+  t
+end total
+
+def label(n: Int) -> Text
+body
+  if n % 2 == 0 then banner else "odd, and a literal longer than fourteen bytes" end if
+end label
+
+def evens(n: Int) -> List[Int]
+body
+  var xs = []
+  for i in 0..n do
+    if i % 2 == 0 then xs.push(i * i) end if
+  end for
+  xs
+end evens
+
+def pick(xs: List[Int], i: Int) -> Int
+body
+  xs[i]
+end pick
+
+def deep(xs: List[Int], n: Int) -> Int
+body
+  if n == 0 then pick(xs, xs.length()) else deep(xs, n - 1) + 1 end if
+end deep
+
+def main() -> Unit
+  effects [console]
+body
+  let shapes = (1..=50).map(fn(i) => if i % 3 == 0 then Circle(i) else Rect(i, i + 1) end if)
+  print(total(shapes))
+  print(label(4) ++ " / " ++ label(3))
+  print(evens(10))
+  print(deep([1, 2, 3], 3))
+end main

@@ -37,6 +37,26 @@ try {
             # conformance.ps1 with LOCUS_NATIVE=all tests it.
             cargo test --release -q --no-default-features
             if (-not $?) { exit 1 }
+            # The native code cache: a second run takes all its code from what the first one saved
+            # (tests\conformance\tools\native_cache.expect checks that both print the same).
+            $vars = 'LOCUS_CACHE', 'LOCUS_NATIVE', 'LOCUS_NATIVE_STATS'
+            $saved = @{}
+            foreach ($v in $vars) { $saved[$v] = [Environment]::GetEnvironmentVariable($v) }
+            $cache = Join-Path ([IO.Path]::GetTempPath()) ("locus-cache-" + [guid]::NewGuid())
+            $env:LOCUS_CACHE = $cache
+            $env:LOCUS_NATIVE = 'all'
+            $env:LOCUS_NATIVE_STATS = '1'
+            $prog = Join-Path $root 'tests\conformance\tools\native_cache.loc'
+            $runs = foreach ($i in 1..2) {
+                (& (Join-Path $out 'locus.exe') run --release $prog 2>&1 | ForEach-Object { "$_" }) -join "`n"
+            }
+            foreach ($v in $vars) { [Environment]::SetEnvironmentVariable($v, $saved[$v]) }
+            Remove-Item -Recurse -Force $cache -ErrorAction SilentlyContinue
+            if ($runs[1] -notmatch 'compiled 0 of \d+ functions .*; \d+ from the cache') {
+                Write-Error "the second run did not take its native code from the cache:`n$($runs[1])"
+                exit 1
+            }
+            $global:LASTEXITCODE = 0 # the program ends in a runtime error on purpose
         }
     }
 }

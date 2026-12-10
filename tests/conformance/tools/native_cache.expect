@@ -1,0 +1,20 @@
+# See queries.expect for the format. Native code saved by one run and reused by the next (CLI.md):
+# with an empty cache in the scratch directory and every function compiled at its first call, the
+# second run takes all its native code from the cache the first one wrote, and must print what the
+# first printed, down to the error's stack. An implementation without a native tier ignores both.
+# env LOCUS_CACHE={dir}/cache
+# env LOCUS_NATIVE=all
+
+$ locus run --release --json
+# exit 1
+70720
+a text constant longer than fourteen bytes / odd, and a literal longer than fourteen bytes
+[0, 4, 16, 36, 64]
+{"kind":"error","def":"main","code":"E-RT-INDEX","message":"index 3 is out of range for a list of length 3","stack":["pick (native_cache.loc:47)","deep (native_cache.loc:52)","deep (native_cache.loc:52)","deep (native_cache.loc:52)","deep (native_cache.loc:52)","main (native_cache.loc:62)"]}
+
+$ locus run --release --json
+# exit 1
+70720
+a text constant longer than fourteen bytes / odd, and a literal longer than fourteen bytes
+[0, 4, 16, 36, 64]
+{"kind":"error","def":"main","code":"E-RT-INDEX","message":"index 3 is out of range for a list of length 3","stack":["pick (native_cache.loc:47)","deep (native_cache.loc:52)","deep (native_cache.loc:52)","deep (native_cache.loc:52)","deep (native_cache.loc:52)","main (native_cache.loc:62)"]}

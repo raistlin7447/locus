@@ -130,9 +130,12 @@ foreach ($exp in Get-ChildItem (Join-Path $suite 'tools') -Filter *.expect) {
     $loc = [IO.Path]::ChangeExtension($exp.FullName, '.loc')
     $name = Split-Path $loc -Leaf
     $steps = New-Object System.Collections.Generic.List[object]
+    $envs = @{}
     $cur = $null
     foreach ($line in Get-Content $exp.FullName) {
-        if ($line -match '^\$ locus (.*)$') {
+        if (-not $cur -and $line -match '^# env (\w+)=(.*)$') {
+            $envs[$Matches[1]] = $Matches[2]
+        } elseif ($line -match '^\$ locus (.*)$') {
             $want = New-Object System.Collections.Generic.List[string]
             $cur = @{ args = @(-split $Matches[1]); exit = 0; want = $want }
             $steps.Add($cur)
@@ -145,6 +148,11 @@ foreach ($exp in Get-ChildItem (Join-Path $suite 'tools') -Filter *.expect) {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("locus-tools-" + [guid]::NewGuid())
     New-Item -ItemType Directory $tmp | Out-Null
     Copy-Item $loc $tmp
+    $saved = @{}
+    foreach ($k in $envs.Keys) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k)
+        [Environment]::SetEnvironmentVariable($k, $envs[$k].Replace('{dir}', $tmp))
+    }
     Push-Location $tmp
     try {
         foreach ($s in $steps) {
@@ -158,6 +166,7 @@ foreach ($exp in Get-ChildItem (Join-Path $suite 'tools') -Filter *.expect) {
     }
     finally {
         Pop-Location
+        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
         Remove-Item -Recurse -Force $tmp
     }
 }

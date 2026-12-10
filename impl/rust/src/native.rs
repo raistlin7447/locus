@@ -22,13 +22,17 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
+use cranelift_codegen::RelocTarget;
+use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::immediates::Imm64;
 use cranelift_codegen::ir::types::{F64, I8, I32, I64};
 use cranelift_codegen::ir::{
-    AbiParam, AliasRegionData, Block, BlockArg, Function, InstBuilder, MemFlagsData, SigRef, Signature, StackSlotData,
-    StackSlotKind, TrapCode, UserFuncName,
+    AbiParam, AliasRegionData, Block, BlockArg, ExtFuncData, ExternalName, FuncRef, Function, GlobalValue,
+    GlobalValueData, InstBuilder, MemFlagsData, SigRef, Signature, StackSlotData, StackSlotKind, TrapCode,
+    UserExternalName, UserExternalNameRef, UserFuncName,
 };
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -40,6 +44,10 @@ use crate::bytecode::*;
 use crate::compiler::{POS_ID, SOME_ID};
 use crate::value::*;
 use crate::vm::Vm;
+
+#[path = "native_cache.rs"]
+mod cache;
+use cache::{Code, Rel, Target};
 
 type V = ir::Value;
 
@@ -122,6 +130,7 @@ unsafe fn val(w: W) -> Value {
 }
 
 /// Offsets that inline code reads, found by looking at real values (Rust does not fix Vec's layout).
+#[derive(Debug)]
 struct Layout {
     /// From an Rc's pointer to its value, for Vec<Value>, GridObj and DataObj.
     list_val: i32,
@@ -1384,12 +1393,96 @@ fn exec_copy(code: &[u8]) -> Option<usize> {
     }
 }
 
+/// The function relocations to this binary count from: the binary moves as a whole, so an address in
+/// it is anchor() plus the same offset in every run of the same binary.
+fn anchor() -> usize {
+    h_step as *const () as usize
+}
+
+/// Copies functions' code into executable memory, filling in their relocations; their addresses, or
+/// None when a relocation does not fit this program or there is no executable memory.
+fn link(prog: &Program, funcs: &[&Code], table: usize) -> Option<Vec<usize>> {
+    if funcs.is_empty() {
+        return Some(vec![]);
+    }
+    let mut buf: Vec<u8> = vec![];
+    let mut at = vec![];
+    for f in funcs {
+        buf.resize(buf.len().next_multiple_of(64), 0);
+        at.push(buf.len());
+        buf.extend(&f.bytes);
+    }
+    for (f, &base) in funcs.iter().zip(&at) {
+        for r in &f.relocs {
+            let v = match r.target {
+                Target::Image => (anchor() as i64).wrapping_add(r.addend),
+                Target::Table if r.addend >= 0 && (r.addend as usize) < prog.protos.len() * 8 => {
+                    table as i64 + r.addend
+                }
+                Target::Table => return None,
+                Target::Const => {
+                    let c = prog.protos.get(r.pid as usize)?.consts.get(r.idx as usize)?;
+                    if !c.holds_rc() {
+                        return None;
+                    }
+                    (bits_ref(c).hi as i64).wrapping_add(r.addend)
+                }
+            };
+            let o = base + r.off as usize;
+            buf.get_mut(o..o + 8)?.copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    let p = exec_copy(&buf)?;
+    Some(at.iter().map(|&o| p + o).collect())
+}
+
+/// The target Cranelift compiles for: this machine, with the native tier's settings.
+fn isa() -> Option<OwnedTargetIsa> {
+    let mut fb = settings::builder();
+    for (k, v) in [
+        ("opt_level", "speed"),
+        ("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }),
+        ("enable_probestack", "true"),
+        ("probestack_strategy", "inline"),
+        ("unwind_info", "false"),
+        ("regalloc_algorithm", "backtracking"),
+    ] {
+        fb.set(k, v).ok()?;
+    }
+    cranelift_native::builder().ok()?.finish(settings::Flags::new(fb)).ok()
+}
+
+/// What compiled code depends on besides the program and this binary: the target's features and the
+/// layout of values (part of the cache's key).
+fn machine() -> Option<String> {
+    let lay = probe()?;
+    let isa = isa()?;
+    let mut m = format!("{} {} {lay:?}", isa.triple(), isa.flags());
+    for f in isa.isa_flags() {
+        m.push_str(&format!(" {}={}", f.name, f.value_string()));
+    }
+    Some(m)
+}
+
 /// Cranelift's state for compiling functions, on the thread that compiles.
 struct Compiler {
     isa: OwnedTargetIsa,
     layout: Layout,
     ctx: Context,
     fctx: FunctionBuilderContext,
+    /// The Rcs of the program's constants, which `ic` must not embed (`Lower::addr`).
+    rc_consts: std::collections::HashSet<u64>,
+}
+
+/// The cache file of this run's program (native_cache.rs): what it held, and what this run added.
+struct Cached {
+    dir: std::path::PathBuf,
+    name: u64,
+    /// The program's fingerprint, once computed (`cache::fingerprint`).
+    fp: Option<u64>,
+    entry: cache::Entry,
+    /// Whether this run added to entry, so it is to be saved.
+    dirty: bool,
 }
 
 /// What was compiled, for `LOCUS_NATIVE_STATS`.
@@ -1397,6 +1490,8 @@ struct Compiler {
 pub struct Stats {
     pub compiled: Vec<String>,
     pub refused: Vec<String>,
+    /// Functions whose code came from the cache.
+    pub cached: Vec<String>,
     /// Time spent compiling, in seconds.
     pub secs: f64,
 }
@@ -1425,37 +1520,32 @@ pub struct Jit {
     sync: Option<Option<Compiler>>,
     /// Requests to the compiling thread, started at the first request.
     tx: Option<Sender<u32>>,
+    /// The cache file this run loaded from and saves to, unless LOCUS_CACHE=off.
+    cache: Option<Arc<Mutex<Cached>>>,
 }
 
 impl Compiler {
     /// The compiler for this machine, or None where Cranelift has no back end or values are laid out
     /// differently than the inline code assumes.
-    fn new() -> Option<Compiler> {
+    fn new(prog: &Program) -> Option<Compiler> {
         let layout = probe()?;
-        let mut fb = settings::builder();
-        for (k, v) in [
-            ("opt_level", "speed"),
-            ("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }),
-            ("enable_probestack", "true"),
-            ("probestack_strategy", "inline"),
-            ("unwind_info", "false"),
-            ("regalloc_algorithm", "backtracking"),
-        ] {
-            fb.set(k, v).ok()?;
-        }
-        let isa = cranelift_native::builder()
-            .ok()?
-            .finish(settings::Flags::new(fb))
-            .ok()?;
+        let isa = isa()?;
+        let rc_consts = (prog.protos.iter().flat_map(|p| &p.consts))
+            .filter(|c| c.holds_rc())
+            .map(|c| bits_ref(c).hi)
+            .collect();
         Some(Compiler {
             isa,
             layout,
             ctx: Context::new(),
             fctx: FunctionBuilderContext::new(),
+            rc_consts,
         })
     }
 
-    /// Compiles proto p, publishing its address in table (or REFUSED in state).
+    /// Compiles proto p, publishing its address in table (or REFUSED in state), and adds it to the
+    /// cache file's entry.
+    #[allow(clippy::too_many_arguments)]
     fn compile(
         &mut self,
         prog: &Program,
@@ -1464,9 +1554,33 @@ impl Compiler {
         table: &[AtomicUsize],
         state: &[AtomicU8],
         stats: &Mutex<Stats>,
+        cache: Option<&Mutex<Cached>>,
     ) {
         let t0 = std::time::Instant::now();
-        let r = self.build(prog, p, release, table.as_ptr() as i64);
+        let mut deterministic = true;
+        let r = self
+            .build(prog, p, release, table.as_ptr() as i64)
+            .and_then(|(code, keep)| {
+                let f = link(prog, &[&code], table.as_ptr() as usize).ok_or_else(|| {
+                    deterministic = false;
+                    "no executable memory".to_string()
+                })?[0];
+                match cache {
+                    Some(c) if keep => {
+                        let mut c = c.lock().unwrap();
+                        c.entry.funcs.push(code);
+                        c.dirty = true;
+                    }
+                    _ if std::env::var_os("LOCUS_NATIVE_DEBUG").is_some() && !keep => {
+                        eprintln!(
+                            "native: {} not cached: an address went in as a constant",
+                            prog.protos[p as usize].name
+                        )
+                    }
+                    _ => {}
+                }
+                Ok(f)
+            });
         let secs = t0.elapsed().as_secs_f64();
         let name = prog.protos[p as usize].name.clone();
         if std::env::var_os("LOCUS_NATIVE_DEBUG").is_some() {
@@ -1494,11 +1608,17 @@ impl Compiler {
                 }
                 state[p as usize].store(REFUSED, Ordering::Release);
                 st.refused.push(name);
+                if let (Some(c), true) = (cache, deterministic) {
+                    let mut c = c.lock().unwrap();
+                    c.entry.refused.push(p);
+                    c.dirty = true;
+                }
             }
         }
     }
 
-    fn build(&mut self, prog: &Program, pid: u32, release: bool, table: i64) -> Result<usize, String> {
+    /// Compiles proto pid; its code, and whether it may be cached (no address went in through `ic`).
+    fn build(&mut self, prog: &Program, pid: u32, release: bool, table: i64) -> Result<(Code, bool), String> {
         let p = &prog.protos[pid as usize];
         if p.code.is_empty() {
             return Err("no code".into());
@@ -1519,7 +1639,7 @@ impl Compiler {
         self.ctx.func = Function::with_name_signature(UserFuncName::default(), native_sig.clone());
         let fl = flow(p, prog, release);
         let fcfg = self.isa.frontend_config();
-        {
+        let (syms, pinned) = {
             let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.fctx);
             let sigs = Sigs {
                 native: b.import_signature(native_sig),
@@ -1592,13 +1712,19 @@ impl Compiler {
                 sigs,
                 entry,
                 consts: Default::default(),
+                rc_consts: &self.rc_consts,
+                syms: vec![],
+                funcs: Default::default(),
+                gvs: Default::default(),
+                pinned: false,
             };
             l.entry(regs, ent, &fl);
             l.body(&fl);
             l.err_exit();
             l.b.seal_all_blocks();
             l.b.finalize(fcfg);
-        }
+            (l.syms, l.pinned)
+        };
         if let Some(d) = std::env::var_os("LOCUS_NATIVE_IR") {
             let _ = std::fs::write(
                 std::path::Path::new(&d).join(format!("{}.clif", p.name.replace(['/', ':', '@', ' '], "_"))),
@@ -1617,18 +1743,39 @@ impl Compiler {
                 v,
             );
         }
-        if !code.buffer.relocs().is_empty() {
-            return Err("code needs relocations".into());
+        let bytes = code.code_buffer().to_vec();
+        let raw = code.buffer.relocs().to_vec();
+        let mut relocs = vec![];
+        for r in raw {
+            let s = match (&r.target, r.kind) {
+                (RelocTarget::ExternalName(ExternalName::User(n)), Reloc::Abs8) => {
+                    syms[self.ctx.func.params.user_named_funcs()[*n].index as usize]
+                }
+                _ => return Err(format!("code needs a relocation {:?} to {:?}", r.kind, r.target)),
+            };
+            let (target, pid, idx, addend) = match s {
+                Sym::Image(a) => (Target::Image, 0, 0, (a as i64).wrapping_sub(anchor() as i64)),
+                Sym::Table => (Target::Table, 0, 0, 0),
+                Sym::Const(p, k) => (Target::Const, p, k, 0),
+            };
+            relocs.push(Rel {
+                off: r.offset,
+                target,
+                pid,
+                idx,
+                addend: addend.wrapping_add(r.addend),
+            });
         }
-        exec_copy(code.code_buffer()).ok_or_else(|| "no executable memory".into())
+        Ok((Code { pid, bytes, relocs }, !pinned))
     }
 }
 
 impl Jit {
     /// The native tier for prog; with sync, functions compile on the caller's thread when asked.
+    /// The code the cache holds for prog is ready before the first call (native_cache.rs).
     pub fn new(prog: &'static Program, release: bool, sync: bool) -> Jit {
         let n = prog.protos.len();
-        Jit {
+        let mut j = Jit {
             table: (0..n).map(|_| AtomicUsize::new(0)).collect(),
             state: (0..n).map(|_| AtomicU8::new(NONE)).collect(),
             stats: Default::default(),
@@ -1636,7 +1783,86 @@ impl Jit {
             release,
             sync: sync.then_some(None),
             tx: None,
+            cache: None,
+        };
+        if let Some(dir) = cache::dir() {
+            j.load(dir);
         }
+        j
+    }
+
+    /// Links the functions of the program's cache file, if it has one.
+    fn load(&mut self, dir: std::path::PathBuf) {
+        let t0 = std::time::Instant::now();
+        let prog = self.prog();
+        let name = cache::name(prog, self.release);
+        let mut fp = None;
+        let mut entry = cache::Entry::default();
+        if let Some(b) = cache::read(&dir, name) {
+            let Some(m) = machine() else { return };
+            let f = cache::fingerprint(prog, &m);
+            fp = Some(f);
+            entry = cache::load(&dir, name, &b, f).unwrap_or_default();
+        }
+        let n = prog.protos.len();
+        let mut seen = vec![false; n];
+        entry
+            .funcs
+            .retain(|f| (f.pid as usize) < n && !std::mem::replace(&mut seen[f.pid as usize], true));
+        entry.refused.retain(|&p| (p as usize) < n && !seen[p as usize]);
+        let funcs: Vec<&Code> = entry.funcs.iter().collect();
+        match link(prog, &funcs, self.table.as_ptr() as usize) {
+            Some(addrs) => {
+                let mut st = self.stats.lock().unwrap();
+                for (f, a) in entry.funcs.iter().zip(addrs) {
+                    self.table[f.pid as usize].store(a, Ordering::Release);
+                    self.state[f.pid as usize].store(DONE, Ordering::Release);
+                    st.cached.push(prog.protos[f.pid as usize].name.clone());
+                }
+                for &p in &entry.refused {
+                    self.state[p as usize].store(REFUSED, Ordering::Release);
+                }
+            }
+            None => entry = cache::Entry::default(),
+        }
+        if std::env::var_os("LOCUS_NATIVE_DEBUG").is_some() {
+            eprintln!(
+                "native: {} functions from the cache in {:.3} ms",
+                entry.funcs.len(),
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        self.cache = Some(Arc::new(Mutex::new(Cached {
+            dir,
+            name,
+            fp,
+            entry,
+            dirty: false,
+        })));
+    }
+
+    /// Saves what this run compiled to the program's cache file, for the next run. Code that is still
+    /// compiling is left for a later run.
+    pub fn save(&self) {
+        let Some(c) = &self.cache else { return };
+        let mut c = c.lock().unwrap();
+        if !c.dirty {
+            return;
+        }
+        let fp = match c.fp {
+            Some(f) => f,
+            None => match machine() {
+                Some(m) => cache::fingerprint(self.prog(), &m),
+                None => return,
+            },
+        };
+        cache::save(&c.dir, c.name, fp, &c.entry);
+        c.dirty = false;
+    }
+
+    fn prog(&self) -> &'static Program {
+        // SAFETY: Jit::new's program outlives the run.
+        unsafe { &*self.prog }
     }
 
     /// Proto p's code, or 0 if it has none yet.
@@ -1656,14 +1882,16 @@ impl Jit {
             return self.code(p);
         }
         self.state[p as usize].store(ASKED, Ordering::Release);
-        // SAFETY: Jit::new's program outlives the run.
-        let prog = unsafe { &*self.prog };
+        let prog = self.prog();
         if let Some(c) = &mut self.sync {
             if c.is_none() {
-                *c = Compiler::new();
+                *c = Compiler::new(prog);
             }
             match c {
-                Some(c) => c.compile(prog, p, self.release, &self.table, &self.state, &self.stats),
+                Some(c) => {
+                    let cache = self.cache.as_deref();
+                    c.compile(prog, p, self.release, &self.table, &self.state, &self.stats, cache)
+                }
                 None => self.state[p as usize].store(REFUSED, Ordering::Release),
             }
             return self.code(p);
@@ -1683,12 +1911,13 @@ impl Jit {
             let t0 = std::time::Instant::now();
             let (tx, rx) = channel::<u32>();
             let (table, state, stats) = (self.table.clone(), self.state.clone(), self.stats.clone());
+            let cache = self.cache.clone();
             let (pr, release) = (ProgRef(self.prog), self.release);
             let spawned = std::thread::Builder::new().name("locus-jit".into()).spawn(move || {
                 let pr = pr;
                 // SAFETY: ProgRef's contract.
                 let prog = unsafe { &*pr.0 };
-                let mut c = Compiler::new();
+                let mut c = Compiler::new(prog);
                 // Newest request first: the function hot now matters more than one that was.
                 let mut queue: Vec<u32> = vec![];
                 loop {
@@ -1701,7 +1930,7 @@ impl Jit {
                     queue.extend(rx.try_iter());
                     let p = queue.pop().unwrap();
                     match &mut c {
-                        Some(c) => c.compile(prog, p, release, &table, &state, &stats),
+                        Some(c) => c.compile(prog, p, release, &table, &state, &stats, cache.as_deref()),
                         None => state[p as usize].store(REFUSED, Ordering::Release),
                     }
                 }
@@ -1772,18 +2001,93 @@ struct Lower<'a> {
     sigs: Sigs,
     entry: Block,
     consts: std::collections::HashMap<i64, V>,
+    /// The Rcs of the program's constants (see `ic`).
+    rc_consts: &'a std::collections::HashSet<u64>,
+    /// What each relocation's name refers to (`addr`, `call_h`), by index.
+    syms: Vec<Sym>,
+    funcs: std::collections::HashMap<(usize, SigRef), FuncRef>,
+    gvs: std::collections::HashMap<(UserExternalNameRef, i64), GlobalValue>,
+    /// Whether an address went in through `ic`, so the code is right in this run only (not cached).
+    pinned: bool,
+}
+
+/// What an address in compiled code refers to. Every address goes in through a relocation (`addr`,
+/// `call_h`), never as a constant, so that the code can be saved and linked again by a later run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sym {
+    /// A function or static of this binary.
+    Image(usize),
+    /// The run's table of native code (`Jit::table`).
+    Table,
+    /// Constant k of proto p, an Rc.
+    Const(u32, u32),
 }
 
 impl Lower<'_> {
-    /// The constant v, made once in the entry block (which dominates every use).
+    /// The constant v, made once in the entry block (which dominates every use). Never an address:
+    /// those go through `addr` or `call_h` (or `helper`), so the code can be cached. One that looks
+    /// like an address keeps this function's code out of the cache.
     fn ic(&mut self, v: i64) -> V {
         if let Some(&c) = self.consts.get(&v) {
             return c;
+        }
+        let near = |a: i64| v.wrapping_sub(a).unsigned_abs() < 1 << 28;
+        if near(anchor() as i64) || near(self.table) || self.rc_consts.contains(&(v as u64)) {
+            self.pinned = true;
         }
         let mut cur = FuncCursor::new(self.b.func).at_first_insertion_point(self.entry);
         let c = cur.ins().iconst(I64, v);
         self.consts.insert(v, c);
         c
+    }
+
+    /// The relocation name of s.
+    fn sym(&mut self, s: Sym) -> UserExternalNameRef {
+        let i = self.syms.iter().position(|&x| x == s).unwrap_or_else(|| {
+            self.syms.push(s);
+            self.syms.len() - 1
+        });
+        self.b
+            .func
+            .declare_imported_user_function(UserExternalName::new(0, i as u32))
+    }
+
+    /// The address of s, plus off.
+    fn addr(&mut self, s: Sym, off: i64) -> V {
+        let name = self.sym(s);
+        let gv = match self.gvs.get(&(name, off)) {
+            Some(&gv) => gv,
+            None => {
+                let gv = self.b.create_global_value(GlobalValueData::Symbol {
+                    name: ExternalName::user(name),
+                    offset: Imm64::new(off),
+                    colocated: false,
+                    tls: false,
+                });
+                self.gvs.insert((name, off), gv);
+                gv
+            }
+        };
+        self.b.ins().symbol_value(I64, gv)
+    }
+
+    /// Calls h, a function of this binary, whose signature is sig.
+    fn call_h(&mut self, h: *const (), sig: SigRef, args: &[V]) -> ir::Inst {
+        let f = match self.funcs.get(&(h as usize, sig)) {
+            Some(&f) => f,
+            None => {
+                let name = self.sym(Sym::Image(h as usize));
+                let f = self.b.import_function(ExtFuncData {
+                    name: ExternalName::user(name),
+                    signature: sig,
+                    colocated: false,
+                    patchable: false,
+                });
+                self.funcs.insert((h as usize, sig), f);
+                f
+            }
+        };
+        self.b.ins().call(f, args)
     }
 
     fn blk(&self, i: usize) -> Block {
@@ -1937,8 +2241,7 @@ impl Lower<'_> {
         let done = self.b.create_block();
         self.brif(rc, rel, done);
         self.goto(rel);
-        let f = self.ic(h_drop as *const () as i64);
-        self.b.ins().call_indirect(self.sigs.drop, f, &[lo, hi]);
+        self.call_h(h_drop as *const (), self.sigs.drop, &[lo, hi]);
         self.jump(done);
         self.goto(done);
     }
@@ -2043,14 +2346,10 @@ impl Lower<'_> {
     /// `step` through h, h_step or a function with its arguments and result (h_quick).
     fn step_via(&mut self, i: usize, h: *const ()) -> V {
         let w = rw(&self.p.code[i], self.p, self.prog);
-        let f = self.ic(h as i64);
         let pid = self.ic(self.pid as i64);
         let ip = self.ic(i as i64);
         let a = self.slot_addr(0);
-        let call = self
-            .b
-            .ins()
-            .call_indirect(self.sigs.step, f, &[self.vm, pid, ip, a, self.caps]);
+        let call = self.call_h(h, self.sigs.step, &[self.vm, pid, ip, a, self.caps]);
         let st = self.b.inst_results(call)[0];
         let bad = self.b.ins().icmp_imm_s(IntCC::Equal, st, 2);
         let ok = self.b.create_block();
@@ -2182,9 +2481,8 @@ impl Lower<'_> {
     fn err_exit(&mut self) {
         self.b.switch_to_block(self.err);
         let ip = self.b.block_params(self.err)[0];
-        let f = self.ic(h_unwind as *const () as i64);
         let pid = self.ic(self.pid as i64);
-        self.b.ins().call_indirect(self.sigs.unwind, f, &[self.vm, pid, ip]);
+        self.call_h(h_unwind as *const (), self.sigs.unwind, &[self.vm, pid, ip]);
         self.jump(self.fail);
         self.b.switch_to_block(self.fail);
         let e = self.ic(ERR as i64);
@@ -2247,7 +2545,11 @@ impl Lower<'_> {
                 let v = &self.p.consts[k as usize];
                 let w = bits_ref(v);
                 let lo = self.ic(w.lo as i64);
-                let hi = self.ic(w.hi as i64);
+                let hi = if v.holds_rc() {
+                    self.addr(Sym::Const(self.pid, k), 0)
+                } else {
+                    self.ic(w.hi as i64)
+                };
                 if v.holds_rc() {
                     let n = self.load(hi, 0);
                     let n1 = self.b.ins().iadd_imm_s(n, 1);
@@ -2835,11 +3137,10 @@ impl Lower<'_> {
             self.b.ins().store(self.m_slot, lo, self.sp, base + j as i32 * 16);
             self.b.ins().store(self.m_slot, hi, self.sp, base + j as i32 * 16 + 8);
         }
-        let f = self.ic(h_callb as *const () as i64);
         let bi = self.ic(b as i64);
         let ni = self.ic(n as i64);
         let at = self.b.ins().iadd_imm_s(self.sp, base as i64);
-        let call = self.b.ins().call_indirect(self.sigs.callb, f, &[self.vm, bi, ni, at]);
+        let call = self.call_h(h_callb as *const (), self.sigs.callb, &[self.vm, bi, ni, at]);
         let (rlo, rhi) = {
             let rs = self.b.inst_results(call);
             (rs[0], rs[1])
@@ -2980,9 +3281,8 @@ impl Lower<'_> {
         self.b.ins().jump(fin, &[BlockArg::Value(rl), BlockArg::Value(rh)]);
         self.goto(long);
         let pt = self.slot_addr(a[0]);
-        let f = self.ic(h_slice_t as *const () as i64);
         let take = self.ic(i64::from(a[0] & TAKE != 0));
-        let call = self.b.ins().call_indirect(self.sigs.callb, f, &[pt, lo, hi, take]);
+        let call = self.call_h(h_slice_t as *const (), self.sigs.callb, &[pt, lo, hi, take]);
         let (rlo, rhi) = {
             let rs = self.b.inst_results(call);
             (rs[0], rs[1])
@@ -3260,9 +3560,9 @@ impl Lower<'_> {
         let t = self.tag(lo);
         let w = self.b.ins().ushr_imm_s(lo, 32);
         let is_data = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_DATA);
-        let dummy = self.ic(&DUMMY as *const u32 as i64);
         let daddr = self.b.ins().iadd_imm_s(hi, self.lay.data_val as i64);
-        let addr = self.b.ins().select(is_data, daddr, dummy);
+        // Something else reads the Vm instead, which is readable and needs no relocation.
+        let addr = self.b.ins().select(is_data, daddr, self.vm);
         let dctor = self.b.ins().uload32(self.m_heap, addr, 0);
         let none = self.ic(-1);
         let mut r = self.b.ins().select(is_data, dctor, none);
@@ -3599,8 +3899,7 @@ impl Lower<'_> {
 
     /// Calls helper f with sig on args; its results.
     fn helper(&mut self, f: *const (), sig: SigRef, args: &[V]) -> Vec<V> {
-        let fv = self.ic(f as i64);
-        let call = self.b.ins().call_indirect(sig, fv, args);
+        let call = self.call_h(f, sig, args);
         self.b.inst_results(call).to_vec()
     }
 
@@ -3703,7 +4002,7 @@ impl Lower<'_> {
         let args: Vec<Reg> = (start..start + np).collect();
         let slow = self.b.create_block();
         let done = self.b.create_block();
-        let faddr = self.ic(self.table + proto as i64 * 8);
+        let faddr = self.addr(Sym::Table, proto as i64 * 8);
         let f = self.b.ins().load(I64, self.m_vm, faddr, 0);
         let has = self.b.ins().icmp_imm_s(IntCC::NotEqual, f, 0);
         let sp = self.b.ins().get_stack_pointer(I64);
@@ -3744,8 +4043,6 @@ impl Lower<'_> {
         self.goto(done);
     }
 }
-
-static DUMMY: u32 = 0;
 
 const OFF_STACK_LIMIT: usize = std::mem::offset_of!(Vm<'static>, stack_limit);
 const OFF_NDEPTH: usize = std::mem::offset_of!(Vm<'static>, ndepth);

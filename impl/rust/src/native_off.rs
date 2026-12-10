@@ -11,6 +11,7 @@ use crate::vm::Vm;
 pub struct Stats {
     pub compiled: Vec<String>,
     pub refused: Vec<String>,
+    pub cached: Vec<String>,
     pub secs: f64,
 }
 
@@ -36,6 +37,8 @@ impl Jit {
     pub fn request(&mut self, _p: u32) -> usize {
         0
     }
+
+    pub fn save(&self) {}
 }
 
 /// Never called: no proto has code.
