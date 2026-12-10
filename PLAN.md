@@ -544,6 +544,14 @@
      where `done`, `Option[Int]`) and the same with a lower bound `h` (A*). The hand-written A* has the traps
      `bfs` was added to remove (stale heap entries, when to test the goal, a consistent bound), and a native
      search would hash states in Rust rather than in the VM.
+     Done: `shortest(start, next, done)` → `Option[Int]` (breadth-first, stops at the first done state;
+     `done` a predicate or a goal state; starts as in `bfs`) and `shortest(start, next, done, h)` (A* over
+     unit steps, `h` a lower bound; reopens states, so an inconsistent bound is still exact; a negative `h`
+     or `h > 0` at a done state is E-RT-ARG). Weighted steps and a path result wait for a puzzle (DESIGN.md).
+     `broadcast_moves` rewritten with it: body 25 lines to 4, 916164000 as before. Release, part 2, median
+     of 5 in one process, 5 rounds interleaved with the committed solution on the same binary (medians of
+     the rounds): Rust tier 394 to 224 ms, Go 1455 to 883 ms. The builtin calls `h` once per state and
+     keeps g and the queue in the host language; the hand-written loop called `h` three times per pop.
   2. Go: `encode` (value.go) formats every Int map/set key with `fmt.Fprintf("%d:%d")`; on part 2 (List[Int]
      keys in `best`) `encode` is 29% of the profile, `fmt` most of that. `strconv.AppendInt` into the
      builder (or a hash of List[Int] that skips text) should take a quarter off Go's 1.45 s.
