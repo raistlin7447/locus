@@ -858,6 +858,16 @@ like, about a million times, and checks a cell's neighbours with `dirs.all(fn(d)
   nothing else can see or change, so the body means the same in the caller's loop. Anything else in a
   block (an assignment, a `var`, a pattern `let`, a statement before the end that is not a `let`)
   keeps the builtin and its closure.
+- **Go: a Text literal pattern compares with `JMP_F_EQ_T`**, as Rust's `JmpEqT`, instead of `JMP_F_EQ`,
+  whose generic equality sits outside the VM's main loop; a one-character Text is a shared value, so
+  the compare is one pointer test. Day 9 part 1: 191 to 170 ms in Go.
+
+| AoC 2026 day 9, release, median of 10 | Go part 1 | Go part 2 | Rust part 1 | Rust part 2 |
+|---|---|---|---|---|
+| Before | 289 ms | 89 | 92 | 25 |
+| Constant literals and do-block lambdas | 193 | 82 | 68 | 23 |
+| With the native tier's `contains` and inlined defs (DESIGN.md "Native tier") | 193 | 82 | 41 | 20 |
+| With the Text jump in Go | 170 | 79 | 41 | 20 |
 
 ## Rust implementation
 

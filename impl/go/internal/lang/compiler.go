@@ -989,7 +989,12 @@ func (fs *funcState) pattern(slot int, pat Pattern, fails *[]int) {
 	case *PLit:
 		fs.emit(p.Pos, OpLoadB, slot)
 		fs.expr(p.X)
-		*fails = append(*fails, fs.emit(p.Pos, OpJmpFEq, 0))
+		if _, text := p.X.(*TextLit); text {
+			// The checker made the value a Text too: the Text jump, as Rust's JmpEqT.
+			*fails = append(*fails, fs.emit(p.Pos, OpJmpFEqT, 0, 0))
+		} else {
+			*fails = append(*fails, fs.emit(p.Pos, OpJmpFEq, 0))
+		}
 	case *PText:
 		tp := textPat{lits: []string{""}}
 		for _, part := range p.Parts {

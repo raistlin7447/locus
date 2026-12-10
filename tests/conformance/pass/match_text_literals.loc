@@ -1,0 +1,34 @@
+// Text literals as patterns: one character, empty, long, non-ASCII, and inside a constructor.
+
+type Cmd = union
+  Say(word: Text)
+  Quiet
+end Cmd
+
+def kind(s: Text) -> Int
+body
+  match s
+    "" -> 0
+    "|" -> 1
+    "a long text past fourteen bytes" -> 2
+    "é" -> 3
+    "ab" -> 4
+    _ -> 5
+  end match
+end kind
+
+def said(c: Cmd) -> Text
+body
+  match c
+    Say("hi") -> "greeting"
+    Say(w) -> w
+    Quiet -> "-"
+  end match
+end said
+
+test text_literal_patterns
+  let long = "a long text " ++ "past fourteen bytes"
+  kind("") == 0 and kind("|") == 1 and kind(long) == 2 and kind("é") == 3 and kind("a" ++ "b") == 4
+    and kind("abc") == 5 and kind("e") == 5 and [" ", "|", "x"].map(kind) == [5, 1, 5]
+    and said(Say("hi")) == "greeting" and said(Say("ho")) == "ho" and said(Quiet) == "-"
+end text_literal_patterns

@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Go: a Text literal pattern (`match s` with `"|" -> ...`) compares with the Text jump, as Rust does,
+  instead of generic equality outside the VM's main loop. AoC 2026 day 9 part 1 (a million `match`es
+  of a one-character Text): 191 to 170 ms. `pass/match_text_literals.loc`.
 - Rust's native tier lowers small defs (at most 64 instructions, no call, no loop) into their callers,
   runs `xs.contains(x)` on a List inline for an x without an object, and builds Ranges and grows a full
   List's `Append` without the VM (DESIGN.md "Native tier"). AoC 2026 day 9, release, median of 10: part 1 68 to 41 ms, part 2 23 to 20; 3M calls of a
