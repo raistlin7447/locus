@@ -271,9 +271,14 @@ type provenance struct {
 	call  int32    // the pc of the call in proto that returned it
 }
 
-// noteReturn notes that the top frame returns r, a None or Err, at the line its return gives; toGo says
-// the frame returns to Go code rather than to the frame below.
+// noteReturn notes, when r is a None or Err, that the top frame returns it at the line its return gives;
+// toGo says the frame returns to Go code rather than to the frame below.
+//
+//go:noinline
 func (vm *VM) noteReturn(r Value, line int32, toGo bool) {
+	if !isNoneOrErr(r) {
+		return
+	}
 	n := len(vm.frames)
 	fr := &vm.frames[n-1]
 	p := &vm.prov
@@ -292,6 +297,22 @@ func (vm *VM) noteReturn(r Value, line int32, toGo bool) {
 	if !toGo && n >= 2 {
 		c := &vm.frames[n-2]
 		p.proto, p.call = c.proto, int32(c.ip-1)
+	}
+}
+
+// addProvNote adds to a failure on a None or Err at the top frame's current instruction where the value
+// came from, when that is known: `unwrap called on None (returned by ...)`, or for a failure whose message
+// does not show the value, `value does not match the `let` pattern (None returned by ...)`.
+func (vm *VM) addProvNote(re *RuntimeError) {
+	switch re.Code {
+	case "E-RT-UNWRAP":
+		if s := vm.provNote(); s != "" {
+			re.Msg += " (" + s + ")"
+		}
+	case "E-RT-LET-PATTERN", "E-RT-FAIL":
+		if s := vm.provNote(); s != "" {
+			re.Msg += " (" + Show(vm.prov.val) + " " + s + ")"
+		}
 	}
 }
 
@@ -317,21 +338,6 @@ func (vm *VM) provNote() string {
 		s += ", then by " + strings.Join(via, ", ") + more
 	}
 	return s
-}
-
-// provValueNote is provNote for a failure whose message does not show the value: "(None returned by ...)".
-func (vm *VM) provValueNote() string {
-	if s := vm.provNote(); s != "" {
-		return " (" + Show(vm.prov.val) + " " + s + ")"
-	}
-	return ""
-}
-
-func provParen(s string) string {
-	if s == "" {
-		return ""
-	}
-	return " (" + s + ")"
 }
 
 // isNoneOrErr reports whether v is a None or an Err.

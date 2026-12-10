@@ -365,7 +365,9 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   (Go checks inside the result check `--release` skips; Rust's `Ret` reads its line operand, 0 outside
   such defs). Each `?` and `return` of such a def gets its own epilogue copy, so its return carries
   the line. Rust's native tier leaves the protos that note or read a note in the VM without
-  `--release` (`LOCUS_NATIVE=all`). `fail/rt_provenance.loc` and `fail/rt_provenance_release.loc`
+  `--release` (`LOCUS_NATIVE=all`). Measured on every solved day, both modes: nothing moved but Go's day 9
+  part 2 (+2 to 3%), which a change to code that never runs (in `Protect`) moves by as much: the Go
+  binary's layout, not the note. `fail/rt_provenance.loc` and `fail/rt_provenance_release.loc`
   pin the text with a new `// message: text` header (some error's whole message), the runtime twin of
   `// fix:`: the rename round trip runs every `tools/` program's tests, so they cannot fail there.
 

@@ -138,6 +138,7 @@ func (vm *VM) Protect(f func() Value) (res Value, err error) {
 				panic(r)
 			}
 			if re.Stack == nil {
+				vm.addProvNote(re)
 				for i := len(vm.frames) - 1; i >= depth; i-- {
 					fr := vm.frames[i]
 					line := int32(0)
@@ -374,8 +375,7 @@ func (vm *VM) run(stopAt int) Value {
 				if !matchesCheck(r, *rc) {
 					panic(rtErr("E-RT-TYPE", "%s should return %s, got %s", fr.proto.Name, checkName(*rc), Show(r)))
 				}
-				// Never in --release: an Option or Result is not a scalar.
-				if fr.proto.ProvRet && isNoneOrErr(r) {
+				if fr.proto.ProvRet { // never in --release: an Option or Result is not a scalar
 					vm.noteReturn(r, in.A, len(vm.frames)-1 == stopAt)
 				}
 			}
@@ -438,7 +438,7 @@ func (vm *VM) run(stopAt int) Value {
 		case OpCheckTag:
 			x := vm.stack[base+int(in.A)]
 			if !x.hasTag(int(in.B)) {
-				panic(rtErr(fr.proto.Consts[in.D].S(), "%s%s", fr.proto.Consts[in.C].S(), vm.provValueNote()))
+				panic(rtErr(fr.proto.Consts[in.D].S(), "%s", fr.proto.Consts[in.C].S()))
 			}
 		case OpFieldStore:
 			x := vm.stack[base+int(in.A)]
@@ -803,7 +803,7 @@ func (vm *VM) run(stopAt int) Value {
 					panic(rtErr("E-RT-TYPE", "%s should return %s, got %s", fr.proto.Name,
 						checkName(fr.proto.RetCheck), Show(r)))
 				}
-				if fr.proto.ProvRet && isNoneOrErr(r) {
+				if fr.proto.ProvRet {
 					vm.noteReturn(r, in.A, len(vm.frames)-1 == stopAt)
 				}
 			}
