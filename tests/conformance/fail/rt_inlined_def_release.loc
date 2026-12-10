@@ -1,0 +1,22 @@
+// expect: E-RT-INDEX
+// flags: --release
+// An error inside a small def the Rust native tier lowers into its caller: the VM's error.
+def bit(m: Int, i: Int) -> Bool
+body
+  (m / [1, 2, 4, 8][i]) % 2 == 1
+end bit
+
+def count_bits(n: Int) -> Int
+body
+  var total = 0
+  for i in 0..n do
+    if bit(i, if i == n - 1 then 4 else i % 4 end if) then
+      total += 1
+    end if
+  end for
+  total
+end count_bits
+
+test past_the_table
+  count_bits(30000) > 0
+end past_the_table

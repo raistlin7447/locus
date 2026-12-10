@@ -838,6 +838,37 @@ head with the previous build, fresh runs. `pass/text_slice_release.loc` covers b
 crossed and out of range; results of 0, 1, 14 and 15+ bytes; a shared long Text left unchanged; a var
 sliced into itself; code points; and Lists.
 
+### Constant literals and do-block lambdas (AoC 2026 day 9, both implementations)
+
+Day 9's natural solution calls `links(s)`, a `match` whose arms are `[Pos(-1, 0), Pos(1, 0)]` and the
+like, about a million times, and checks a cell's neighbours with `dirs.all(fn(d) => do let q = p + d
+... end do)`. Both cost more than the work they stand for.
+
+- **Constant literals are built once.** A List, record or constructor literal whose parts are all
+  literals (Int, Float, Text, Bool, and such literals nested) is built when its def is compiled and
+  kept as a constant; every evaluation loads that one value (`constfold.go`, `const_value` in
+  `codegen.rs`). Value semantics make the sharing invisible: Go freezes the List, so a change copies
+  it first, and Rust's constant holds a reference, so the List is never unique and `Rc::make_mut`
+  copies. Not folded: an empty List (`var xs = []` must start a List of its own, which the first `push`
+  would otherwise copy), `Some`/`None`/`Ok`/`Err` (left to the instructions that note where a `None`
+  or `Err` came from), and anything with a name, call or operator in it. Go checks the annotated scalar
+  field types it checks at run time, and leaves a literal that would fail them to `DATA`.
+- **A `do` block of `let`s and then an expression inlines** like a one-expression lambda body: `let
+  name = x` (no `var`, no pattern) binds a local of the caller's frame in a scope of its own, which
+  nothing else can see or change, so the body means the same in the caller's loop. Anything else in a
+  block (an assignment, a `var`, a pattern `let`, a statement before the end that is not a `let`)
+  keeps the builtin and its closure.
+- **Go: a Text literal pattern compares with `JMP_F_EQ_T`**, as Rust's `JmpEqT`, instead of `JMP_F_EQ`,
+  whose generic equality sits outside the VM's main loop; a one-character Text is a shared value, so
+  the compare is one pointer test. Day 9 part 1: 191 to 170 ms in Go.
+
+| AoC 2026 day 9, release, median of 10 | Go part 1 | Go part 2 | Rust part 1 | Rust part 2 |
+|---|---|---|---|---|
+| Before | 289 ms | 89 | 92 | 25 |
+| Constant literals and do-block lambdas | 193 | 82 | 68 | 23 |
+| With the native tier's `contains` and inlined defs (DESIGN.md "Native tier") | 193 | 82 | 41 | 20 |
+| With the Text jump in Go | 170 | 79 | 41 | 20 |
+
 ## Rust implementation
 
 `impl/rust/` is a second implementation of the whole language: front end, checker, bytecode VM,
@@ -980,6 +1011,24 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   frames with the VM's (E-RT-DEPTH at the same call), and below a stack limit calls go through the VM, so
   deep recursion behaves as before. Values keep the VM's ownership: a copy increments a reference count,
   an overwrite releases the old value, and a return releases every register.
+- **Small defs are lowered into their callers** (`inline_def`). A def of at most 64 instructions that
+  calls nothing (no def, builtin or function value) and has no loop is compiled in place at each call,
+  within 640 such instructions per function: its instructions are lowered with `Lower`'s per-proto state (proto, registers, blocks,
+  exits) swapped for its own, on a spill area of its own in the caller's frame, so a slow path runs the
+  VM's handler on its registers and an error adds its frame and then the caller's, as a native call
+  does. The checks of a call's depth stay (when one fails, the VM makes the call). A native call costs
+  about 7 ns: 3M calls of day 9's `ek` went from 64 to 44 ms (its arithmetic written in place takes
+  about 30). Day 9 itself gained little, since its calls were a small part of its time. A def that
+  calls builtins spends its time in them, and lowering it again costs compile time that a short part
+  waits for: day 5's `press` (30 instructions, mostly builtin calls) in its `bfs` lambda took that
+  lambda's compile from 0.5 to 1.6 ms and part 2 from 4.3 to 4.8 ms, so such defs keep their calls.
+- **`Range` and a full List's `Append`** run natively (a helper builds the Range; a full List grows
+  in place through `h_grow`, as `push` does) instead of through the VM.
+- **`xs.contains(x)` on a List** compares words in a loop when x has no object (a Bool, Int, short
+  Text, packed record or `Some`, a constructor without fields): equal values of those kinds have the
+  same variant and the same words less padding, so each element is compared under a mask for x's kind.
+  An element with an object (a Frac can equal an Int), an x with one, or another collection takes the
+  builtin. Day 9 part 1 calls it about 3M times: 68 to 41 ms.
 - **Compile only what is hot, off the main thread.** Each proto has a budget of VM work (20,000 loop
   back edges, a call counting 4); when it is spent, a background thread compiles it while the VM goes on,
   and the VM switches at the next call or, for a running loop, at its next back edge (on-stack
