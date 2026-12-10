@@ -9,9 +9,16 @@ import (
 // first draft often spells things the way Python, JavaScript, Rust or Go would. Each entry gives the
 // Locus spelling as a diagnostic's fix, instead of the nearest name by edit distance.
 
+const shortestHint = "use `shortest(start, next, done)`, or `shortest(start, next, done, h)` with h a " +
+	"lower bound on the steps left"
+
 // foreignNames maps a function or value name from another language to what Locus calls it.
 var foreignNames = map[string]string{
 	"len":             "use `length(x)` or `x.length()`",
+	"astar":           shortestHint,
+	"a_star":          shortestHint,
+	"shortest_path":   shortestHint,
+	"dijkstra":        "use `shortest(start, next, done)` when every step costs 1, else a Heap (`empty_heap()`)",
 	"size":            "use `length(x)` or `x.length()`",
 	"append":          "use `push(xs, x)` (on a var) to add one element, or `xs ++ ys` to join lists",
 	"push_back":       "use `push(xs, x)` (on a var)",

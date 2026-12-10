@@ -1,0 +1,68 @@
+// shortest(start, next, done) is the fewest steps from start to a state where done(state), or to a goal
+// state, breadth-first; None when no such state is reachable. A fourth argument h, a lower bound on the
+// steps left, makes it A*, with the same answer.
+
+const maze = """
+  #######
+  #S..#.#
+  #.#.#.#
+  #.#...#
+  #...#E#
+  #######
+  """
+
+def step(n: Int) -> List[Int]
+body
+  [n + 1, n * 2]
+end step
+
+test predicate_and_goal
+  shortest(1, step, fn(n) => n == 10) == Some(4) and shortest(1, step, 10) == Some(4)
+    and shortest(1, step, fn(n) => n > 100) == Some(7)
+end predicate_and_goal
+
+test start_is_done
+  shortest(3, step, 3) == Some(0) and shortest([5, 3], step, fn(n) => n % 3 == 0) == Some(0)
+end start_is_done
+
+test unreachable
+  shortest(0, fn(n) => [n + 1].filter(_ <= 5), 7) == None
+    and shortest(0, fn(n) => [n + 1].filter(_ <= 5), fn(n) => n < 0, fn(n) => 0) == None
+end unreachable
+
+// A List or Set of states starts from all of them; a state that is itself a List is one start.
+test many_starts
+  let next = fn(n) => [n - 1, n + 1]
+  shortest([0, 20], next, 15) == Some(5) and shortest(set_of([0, 20]), next, 15, fn(n) => abs(15 - n)) == Some(5)
+    and shortest([0, 0], fn(p) => [[p[0] + 1, p[1]], [p[0], p[1] + 1]], [2, 1]) == Some(3)
+end many_starts
+
+test grid_with_bound
+  let g = grid(maze)
+  let start = g.positions("S").first()
+  let goal = g.positions("E").first()
+  let next = fn(p) => g.neighbors(p).filter(g[_] != "#")
+  let h = fn(p: Pos) => abs(p.r - goal.r) + abs(p.c - goal.c)
+  shortest(start, next, goal) == Some(bfs(start, next)[goal]) and shortest(start, next, goal, h) == Some(7)
+    and shortest(start, next, fn(p) => g[p] == "E", h) == Some(7)
+end grid_with_bound
+
+// A bound that is a lower bound but not consistent: C is first reached the long way (S B D C), then
+// again by S A C; the search goes on from C's shorter distance.
+test inconsistent_bound
+  let edges = map_of([pair("S", ["A", "B"]), pair("A", ["C"]), pair("B", ["D"]), pair("D", ["C"]),
+    pair("C", ["E"]), pair("E", ["G"]), pair("G", [])])
+  let h = fn(s) => if s == "A" then 3 else 0 end if
+  shortest("S", edges[_], "G", h) == Some(4) and shortest("S", edges[_], "G") == Some(4)
+end inconsistent_bound
+
+// Many robots at once, each moved by the same instruction: the state is every robot's position.
+test robots
+  let walls = set_of([3])
+  let move = fn(x: Int, d: Int) => if walls.contains(x + d) or x + d < 0 or x + d > 9 then x else x + d end if
+  let next = fn(xs: List[Int]) => [-1, 1].map(fn(d) => xs.map(move(_, d)))
+  let h = fn(home: List[Int]) => fn(xs: List[Int]) => (0..2).map(fn(i) => abs(xs[i] - home[i])).max()
+  shortest([4, 0], next, [6, 2], h([6, 2])) == Some(2) and shortest([4, 0], next, [7, 0]) == Some(7)
+    and shortest([4, 0], next, [7, 0], h([7, 0])) == Some(bfs([4, 0], next)[[7, 0]])
+    and shortest([4, 0], next, [4, 2], h([4, 2])) == None
+end robots

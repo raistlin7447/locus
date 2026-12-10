@@ -1515,6 +1515,9 @@ func (fs *funcState) call(e *Call) {
 		if name == "bfs" && fs.bfsMany(e) {
 			bi = builtinIndex["__bfs_many"]
 		}
+		if name == "shortest" && fs.shortestMany(e) {
+			bi = builtinIndex["__shortest_many"]
+		}
 		if name == "solve" && fs.solveMaps(e) {
 			bi = builtinIndex["__solve_map"]
 		}
@@ -2457,6 +2460,16 @@ func (fs *funcState) bfsMany(e *Call) bool {
 		return false
 	}
 	return !sameType(a, r.args[0])
+}
+
+// shortestMany reports whether call e to `shortest` starts from a List or Set of states: the checker
+// gave its first argument a type other than the one `next` takes.
+func (fs *funcState) shortestMany(e *Call) bool {
+	f, a := fs.tyAt(e.Args[1]), fs.tyAt(e.Args[0])
+	if f == nil || a == nil || f.name != "Fn" || len(f.args) != 2 {
+		return false
+	}
+	return !sameType(a, f.args[0])
 }
 
 // solveMaps reports whether a solve call's rows are Maps: its result is an Option of a Map.

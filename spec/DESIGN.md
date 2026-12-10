@@ -180,7 +180,26 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   returns the distance map, which answers "what is reachable", "how far is X" and "what is within n
   steps" (the optional limit). It keeps states in a map whose tail is the frontier, so it needs no
   queue, and calls `next` once per state. A weighted search (Dijkstra) is left to `Heap` until a
-  puzzle needs it; a goal-directed early exit is left until one is too large to explore whole.
+  puzzle needs it; the goal-directed early exit is `shortest`, below.
+- **`shortest(start, next, done[, h])` → `Option[Int]`** (AoC day 10). Part 2 moved up to 12 robots at
+  once, each in its own maze; the state (every robot's cell) is far too large for `bfs`. Claude's Rust
+  ran a layer-by-layer BFS to the first goal (53 s), Python an A* with a lower bound (1.06 s), and the
+  Locus solution wrote A* by hand: 25 lines with a Heap, a best-distance Map and the stale-entry check,
+  the traps `bfs` was added to remove. Decisions, each for what an LLM would write first:
+  - Its starts and states are `bfs`'s: one state or a List or Set of them, compared like map keys, so
+    swapping `bfs(...)[goal]` for `shortest` changes nothing else.
+  - `done` is a predicate or a goal state, told apart by type (a function is never a state). "Fewest
+    steps from S to E" is the commonest call; a predicate covers "any shelter" and "every robot home".
+  - `h` turns breadth-first into A* with unit steps. It must never overestimate; with it the answer is
+    the same, so adding `h` is only ever a speed change. States are reopened when reached by a shorter
+    path, so a lower bound that is not consistent is still correct. `h` is called once per state; a
+    negative `h`, or `h > 0` at a done state, is a runtime error (a bound that is wrong where it can be
+    seen). Ties in `g + h` go to the larger `g`, then to the first pushed, so the order is fixed.
+  - It returns the length, as the puzzles ask; a path form waits for a puzzle that asks for the path.
+  - Weighted steps get their own name when a puzzle needs them: `next` returning (state, cost) Pairs
+    cannot be told apart by type from Pair states such as (position, direction), common in AoC.
+  - Rust's `CallB` holds three operands; a builtin call with more goes through `Op::Call` on the
+    builtin as a value, so the hot instruction keeps its size.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

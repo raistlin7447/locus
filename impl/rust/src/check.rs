@@ -94,9 +94,17 @@ enum Pending {
         r: Ty,
         alts: Rc<Vec<BSig>>,
     },
-    Bfs {
+    /// The first argument of `bfs` or `shortest`: one state of type s, or a List or Set of them.
+    Starts {
         pos: Pos,
-        args: Vec<Ty>,
+        name: &'static str,
+        arg: Ty,
+        s: Ty,
+    },
+    /// The third argument of `shortest`: a test of a state when it is a function, else a goal state.
+    Goal {
+        pos: Pos,
+        arg: Ty,
         s: Ty,
     },
     /// `+ - * / %`, waiting for a side that could be a Pos, or an Int or Frac (see arithop).
@@ -518,8 +526,8 @@ impl<'a, 'm> Checker<'a, 'm> {
                 r,
                 alts,
             } => self.try_builtin(pos, &name, &args, r, &alts, fin),
-            Pending::Bfs { pos, args, s } => {
-                let a = self.c.ty.prune(args[0]);
+            Pending::Starts { pos, name, arg, s } => {
+                let a = self.c.ty.prune(arg);
                 let one = self.c.ty.may_equal(a, s);
                 let t = &self.c.ty;
                 let many = !t.is_var(a)
@@ -531,9 +539,22 @@ impl<'a, 'm> Checker<'a, 'm> {
                 }
                 if many && !one {
                     let e = self.c.ty.arg(a, 0);
-                    self.expect(pos, e, s, "a start of `bfs`");
+                    self.expect(pos, e, s, &format!("a start of `{name}`"));
                 } else {
-                    self.expect(pos, args[0], s, "argument 1 of `bfs`");
+                    self.expect(pos, arg, s, &format!("argument 1 of `{name}`"));
+                }
+                true
+            }
+            Pending::Goal { pos, arg, s } => {
+                let d = self.c.ty.prune(arg);
+                if self.c.ty.is_var(d) && !fin {
+                    return false;
+                }
+                if !self.c.ty.is_var(d) && self.c.ty.name(d) == "Fn" {
+                    let f = self.c.ty.func(&[s], BOOL);
+                    self.expect(pos, arg, f, "argument 3 of `shortest`");
+                } else {
+                    self.expect(pos, arg, s, "argument 3 of `shortest`");
                 }
                 true
             }
@@ -1506,7 +1527,31 @@ impl<'a, 'm> Checker<'a, 'm> {
                 }
                 let m = self.c.ty.con("Map", &[s, INT]);
                 self.c.ty.unify(r, m);
-                self.pending.push(Pending::Bfs { pos, args, s });
+                self.pending.push(Pending::Starts {
+                    pos,
+                    name: "bfs",
+                    arg: args[0],
+                    s,
+                });
+            }
+            "shortest" => {
+                let s = self.c.ty.var();
+                let ls = self.c.ty.con("List", &[s]);
+                let f = self.c.ty.func(&[s], ls);
+                self.expect(pos, args[1], f, "argument 2 of `shortest`");
+                if args.len() == 4 {
+                    let h = self.c.ty.func(&[s], INT);
+                    self.expect(pos, args[3], h, "argument 4 of `shortest`");
+                }
+                let o = self.c.ty.con("Option", &[INT]);
+                self.c.ty.unify(r, o);
+                self.pending.push(Pending::Starts {
+                    pos,
+                    name: "shortest",
+                    arg: args[0],
+                    s,
+                });
+                self.pending.push(Pending::Goal { pos, arg: args[2], s });
             }
             _ => unreachable!(),
         }

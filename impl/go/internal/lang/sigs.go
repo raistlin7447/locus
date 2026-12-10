@@ -87,6 +87,10 @@ var builtinSigSrc = map[string][]string{
 	"counts":       {"(Seq[T]) -> Map[T, Int]"},
 	"bfs": {"(T, Fn(T) -> List[T]) -> Map[T, Int]", "(T, Fn(T) -> List[T], Int) -> Map[T, Int]",
 		"(Seq[T], Fn(T) -> List[T]) -> Map[T, Int]", "(Seq[T], Fn(T) -> List[T], Int) -> Map[T, Int]"},
+	"shortest": {"(T, Fn(T) -> List[T], Fn(T) -> Bool) -> Option[Int]", "(T, Fn(T) -> List[T], T) -> Option[Int]",
+		"(T, Fn(T) -> List[T], Fn(T) -> Bool, Fn(T) -> Int) -> Option[Int]",
+		"(Seq[T], Fn(T) -> List[T], Fn(T) -> Bool) -> Option[Int]",
+		"(Seq[T], Fn(T) -> List[T], Fn(T) -> Bool, Fn(T) -> Int) -> Option[Int]"},
 	"range": {"(Int, Int) -> List[Int]", "(Int, Int, Int) -> List[Int]"},
 
 	"grid":       {"(Text) -> Grid[Text]", "(List[List[T]]) -> Grid[T]", "(Int, Int, T) -> Grid[T]"},
@@ -155,7 +159,8 @@ var builtinSigSrc = map[string][]string{
 // inside `Seq` would need the inner choice to wait for a lambda's result. So is `bfs`, whose first
 // argument is one state or a List or Set of them, told apart by the states `next` takes (its
 // signatures above are for messages and `view`).
-var customBuiltins = map[string]bool{"flat_map": true, "flatten": true, "transpose": true, "bfs": true}
+var customBuiltins = map[string]bool{"flat_map": true, "flatten": true, "transpose": true, "bfs": true,
+	"shortest": true}
 
 type bsig struct {
 	params []*TypeExpr

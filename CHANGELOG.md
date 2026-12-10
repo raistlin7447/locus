@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- `shortest(start, next, done)` → `Option[Int]`: the fewest steps to a state where `done(state)` (or to a
+  goal state), breadth-first, stopping at the first; `shortest(start, next, done, h)` searches A*-style
+  with `h` a lower bound on the steps left. Starts and states as in `bfs`. Unknown-name hints for
+  `astar`, `a_star`, `dijkstra` and `shortest_path`. Rust calls a builtin with more than three arguments
+  through `Op::Call` on the builtin as a value. `pass/shortest.loc`, `fail/rt_shortest_h.loc`,
+  `fail/rt_shortest_h_done.loc`, `fail/shortest_goal_type.loc`, `fail/shortest_hint.loc`.
 - Rust's native tier on AoC 2026 day 9 as committed (masks, 64-entry tables, `back(k)`, `for k, d in
   dirs`, `g.neighbors(p)`, duplicate pushes): `for q in neighbors(g, p)` and `neighbors8` loop without
   building the List (`GridFn::Near`; a `var` grid the body may change keeps the builtin); `xs[i]` of a

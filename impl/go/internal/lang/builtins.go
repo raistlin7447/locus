@@ -993,6 +993,15 @@ func registerList() {
 		}
 		return bfsFrom(vm, m, a)
 	})
+	// shortest is the fewest steps from a[0] to a state where a[2](state), or that equals a[2], as an
+	// Option; a fourth argument, a lower bound on the steps left, makes the search A*.
+	def("shortest", 3, 4, func(vm *VM, a []Value) Value {
+		return shortestFrom(vm, []Value{a[0]}, a)
+	})
+	// The compiler calls __shortest_many when the first argument is a List or Set of states, as for bfs.
+	def("__shortest_many", 3, 4, func(vm *VM, a []Value) Value {
+		return shortestFrom(vm, seq("shortest", a[0]), a)
+	})
 	def("counts", 1, 1, func(vm *VM, a []Value) Value {
 		m := NewMap()
 		for _, x := range seq("counts", a[0]) {
@@ -1538,6 +1547,147 @@ func registerMath() {
 	toInt("ceil", math.Ceil, fracCeil)
 	toInt("round", math.Round, fracRound)
 	toInt("trunc", math.Trunc, func(n, d int64) int64 { return n / d })
+}
+
+// shortestFrom searches from starts for the fewest steps to a done state. Without a bound (a[3]) it is
+// breadth-first and tests each state as it is first reached. With one it is A* over unit steps: it
+// tests a state when it leaves the queue, which orders by g + h, then the larger g, then the first
+// pushed, and it pushes a state again when a shorter path reaches it.
+func shortestFrom(vm *VM, starts []Value, a []Value) Value {
+	next, goal := argFn("shortest", a[1]), a[2]
+	pred := goal.K() == KFunc
+	done := func(s Value) bool {
+		if pred {
+			return argBool("shortest", vm.call1(goal, share(s)))
+		}
+		return equal(s, goal)
+	}
+	var idx keyIndex
+	var keys []Value
+	if len(a) == 3 {
+		for _, s := range starts {
+			if _, seen := idx.getOrPut(s, len(keys)); !seen {
+				keys = append(keys, share(s))
+				if done(s) {
+					return some(Int(0))
+				}
+			}
+		}
+		for d, lo := int64(1), 0; lo < len(keys); d++ {
+			hi := len(keys)
+			for i := lo; i < hi; i++ {
+				for _, y := range seq("shortest", vm.call1(next, share(keys[i]))) {
+					if _, seen := idx.getOrPut(y, len(keys)); !seen {
+						keys = append(keys, share(y))
+						if done(y) {
+							return some(Int(d))
+						}
+					}
+				}
+			}
+			lo = hi
+		}
+		return none()
+	}
+	h := argFn("shortest", a[3])
+	var g, hv []int64
+	var q astarQueue
+	add := func(s Value, gs int64) {
+		i, seen := idx.getOrPut(s, len(keys))
+		switch {
+		case !seen:
+			i = len(keys)
+			keys = append(keys, share(s))
+			hs := argInt("shortest", vm.call1(h, share(s)))
+			if hs < 0 {
+				panic(rtErr("E-RT-ARG", "shortest: h is negative (%d)", hs))
+			}
+			g, hv = append(g, gs), append(hv, hs)
+		case gs < g[i]:
+			g[i] = gs
+		default:
+			return
+		}
+		q.push(astarItem{f: gs + hv[i], g: gs, seq: q.pushed, i: i})
+	}
+	for _, s := range starts {
+		add(s, 0)
+	}
+	for len(q.items) > 0 {
+		it := q.pop()
+		if it.g > g[it.i] {
+			continue
+		}
+		s := keys[it.i]
+		if done(s) {
+			if hv[it.i] != 0 {
+				panic(rtErr("E-RT-ARG", "shortest: h is %d at a done state, where 0 steps are left", hv[it.i]))
+			}
+			return some(Int(it.g))
+		}
+		for _, y := range seq("shortest", vm.call1(next, share(s))) {
+			add(y, it.g+1)
+		}
+	}
+	return none()
+}
+
+// astarItem is one entry of shortest's queue: state i, reached in g steps, with f = g + h.
+type astarItem struct {
+	f, g int64
+	seq  int
+	i    int
+}
+
+// astarQueue is a binary min-heap of astarItem: smallest f, then largest g, then first pushed.
+type astarQueue struct {
+	items  []astarItem
+	pushed int
+}
+
+func (a astarItem) before(b astarItem) bool {
+	if a.f != b.f {
+		return a.f < b.f
+	}
+	if a.g != b.g {
+		return a.g > b.g
+	}
+	return a.seq < b.seq
+}
+
+func (q *astarQueue) push(it astarItem) {
+	q.pushed++
+	q.items = append(q.items, it)
+	for j := len(q.items) - 1; j > 0; {
+		p := (j - 1) / 2
+		if !q.items[j].before(q.items[p]) {
+			break
+		}
+		q.items[j], q.items[p] = q.items[p], q.items[j]
+		j = p
+	}
+}
+
+func (q *astarQueue) pop() astarItem {
+	top := q.items[0]
+	n := len(q.items) - 1
+	q.items[0] = q.items[n]
+	q.items = q.items[:n]
+	for j := 0; ; {
+		c := 2*j + 1
+		if c >= n {
+			break
+		}
+		if c+1 < n && q.items[c+1].before(q.items[c]) {
+			c++
+		}
+		if !q.items[c].before(q.items[j]) {
+			break
+		}
+		q.items[j], q.items[c] = q.items[c], q.items[j]
+		j = c
+	}
+	return top
 }
 
 // bfsFrom runs a breadth-first search from the states already in m (at distance 0), calling a[1] for

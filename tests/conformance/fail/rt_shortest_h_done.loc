@@ -1,0 +1,6 @@
+// expect: E-RT-ARG
+// message: shortest: h is 2 at a done state, where 0 steps are left
+// A bound above 0 at a done state is not a lower bound, so the answer could be too long.
+test overestimate
+  shortest(0, fn(n) => [n + 1], 3, fn(n) => 2) == Some(3)
+end overestimate

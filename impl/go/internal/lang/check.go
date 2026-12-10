@@ -1072,23 +1072,49 @@ func (k *checker) customBuiltin(pos Pos, name string, args []*Ty, r *Ty) {
 			k.expect(pos, args[2], tyInt, "argument 3 of `bfs`")
 		}
 		unify(r, con("Map", s, tyInt))
-		// The first argument is many starts when it is a List or Set of the states, and could not be a
-		// state itself. While both readings fit, wait; if they still do at the end, it is one state.
+		k.starts(pos, name, args[0], s)
+	case "shortest": // (T or List[T] or Set[T], Fn(T) -> List[T], Fn(T) -> Bool or T[, Fn(T) -> Int])
+		s := newVar()
+		k.expect(pos, args[1], fnTy([]*Ty{s}, con("List", s)), "argument 2 of `shortest`")
+		if len(args) == 4 {
+			k.expect(pos, args[3], fnTy([]*Ty{s}, tyInt), "argument 4 of `shortest`")
+		}
+		unify(r, con("Option", tyInt))
+		k.starts(pos, name, args[0], s)
+		// The third argument is a test of a state when it is a function (a state never is), else a goal.
 		k.pending = append(k.pending, func(final bool) bool {
-			a := args[0].prune()
-			one := mayEqual(a, s)
-			many := !a.isVar() && !a.rigid && (a.name == "List" || a.name == "Set") && mayEqual(a.args[0], s)
-			if one && many && !final || a.isVar() && !final {
+			d := args[2].prune()
+			if d.isVar() && !final {
 				return false
 			}
-			if many && !one {
-				k.expect(pos, a.args[0], s, "a start of `bfs`")
+			if !d.isVar() && d.name == "Fn" {
+				k.expect(pos, args[2], fnTy([]*Ty{s}, tyBool), "argument 3 of `shortest`")
 			} else {
-				k.expect(pos, args[0], s, "argument 1 of `bfs`")
+				k.expect(pos, args[2], s, "argument 3 of `shortest`")
 			}
 			return true
 		})
 	}
+}
+
+// starts types the first argument of `bfs` or `shortest`: one state of type s, or a List or Set of
+// them when it could not be one itself. While both readings fit, it waits; if they still do at the
+// end, it is one state.
+func (k *checker) starts(pos Pos, name string, arg, s *Ty) {
+	k.pending = append(k.pending, func(final bool) bool {
+		a := arg.prune()
+		one := mayEqual(a, s)
+		many := !a.isVar() && !a.rigid && (a.name == "List" || a.name == "Set") && mayEqual(a.args[0], s)
+		if one && many && !final || a.isVar() && !final {
+			return false
+		}
+		if many && !one {
+			k.expect(pos, a.args[0], s, "a start of `"+name+"`")
+		} else {
+			k.expect(pos, arg, s, "argument 1 of `"+name+"`")
+		}
+		return true
+	})
 }
 
 // mayEqual reports whether a and b could be made the same type: unknowns match anything.

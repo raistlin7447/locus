@@ -130,6 +130,16 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
             "(Seq[T], Fn(T) -> List[T], Int) -> Map[T, Int]",
         ],
     ),
+    (
+        "shortest",
+        &[
+            "(T, Fn(T) -> List[T], Fn(T) -> Bool) -> Option[Int]",
+            "(T, Fn(T) -> List[T], T) -> Option[Int]",
+            "(T, Fn(T) -> List[T], Fn(T) -> Bool, Fn(T) -> Int) -> Option[Int]",
+            "(Seq[T], Fn(T) -> List[T], Fn(T) -> Bool) -> Option[Int]",
+            "(Seq[T], Fn(T) -> List[T], Fn(T) -> Bool, Fn(T) -> Int) -> Option[Int]",
+        ],
+    ),
     ("range", &["(Int, Int) -> List[Int]", "(Int, Int, Int) -> List[Int]"]),
     (
         "grid",
@@ -217,9 +227,9 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Builtins typed by code in the checker: sequences of sequences, and `bfs`, whose first argument is one
-/// state or a List or Set of them (its signatures above are for messages and `view`).
-pub const CUSTOM: &[&str] = &["flat_map", "flatten", "transpose", "bfs"];
+/// Builtins typed by code in the checker: sequences of sequences, and `bfs` and `shortest`, whose first
+/// argument is one state or a List or Set of them (their signatures above are for messages and `view`).
+pub const CUSTOM: &[&str] = &["flat_map", "flatten", "transpose", "bfs", "shortest"];
 
 pub fn is_custom(name: &str) -> bool {
     CUSTOM.contains(&name)

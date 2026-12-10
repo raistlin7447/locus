@@ -1960,6 +1960,25 @@ impl<'a, 'm> Gen<'a, 'm> {
             if name == "bfs" && self.bfs_many(e, &args[0]) {
                 bi = builtins::lookup("__bfs_many").unwrap();
             }
+            if name == "shortest" && self.shortest_many(&args[0], &args[1]) {
+                bi = builtins::lookup("__shortest_many").unwrap();
+            }
+            if args.len() > 3 {
+                // CallB holds three operands; more go through a call of the builtin as a value.
+                let f = self.alloc();
+                self.emit(e.pos, Op::BuiltinV { dst: f, b: bi as u32 });
+                let start = self.args_consecutive(args);
+                self.emit(
+                    e.pos,
+                    Op::Call {
+                        dst,
+                        f,
+                        start,
+                        n: args.len() as u32,
+                    },
+                );
+                return;
+            }
             if name == "solve" && self.solve_maps(e) {
                 bi = builtins::lookup("__solve_map").unwrap();
             }
@@ -2000,6 +2019,19 @@ impl<'a, 'm> Gen<'a, 'm> {
             return false;
         }
         !self.c.ty.same(a, self.c.ty.arg(r, 0))
+    }
+
+    /// Whether a `shortest` call starts from a List or Set of states: the checker gave its first argument
+    /// a type other than the one `next` takes.
+    fn shortest_many(&self, a0: &Expr, a1: &Expr) -> bool {
+        let (Some(a), Some(f)) = (self.c.ty_at(a0), self.c.ty_at(a1)) else {
+            return false;
+        };
+        let t = &self.c.ty;
+        if t.name(f) != "Fn" || t.nargs(f) != 2 {
+            return false;
+        }
+        !t.same(a, t.arg(f, 0))
     }
 
     /// Whether a `solve` call's rows are Maps: its result is an Option of a Map.

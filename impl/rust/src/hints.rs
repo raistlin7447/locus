@@ -3,8 +3,20 @@
 
 use crate::lexer::{TokKind, Token};
 
+const SHORTEST_HINT: &str = concat!(
+    "use `shortest(start, next, done)`, or `shortest(start, next, done, h)` with h a ",
+    "lower bound on the steps left"
+);
+
 const FOREIGN_NAMES: &[(&str, &str)] = &[
     ("len", "use `length(x)` or `x.length()`"),
+    ("astar", SHORTEST_HINT),
+    ("a_star", SHORTEST_HINT),
+    ("shortest_path", SHORTEST_HINT),
+    (
+        "dijkstra",
+        "use `shortest(start, next, done)` when every step costs 1, else a Heap (`empty_heap()`)",
+    ),
     ("size", "use `length(x)` or `x.length()`"),
     (
         "append",

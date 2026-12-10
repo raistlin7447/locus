@@ -1,0 +1,6 @@
+// expect: E-RT-ARG
+// message: shortest: h is negative (-1)
+// A bound on the steps left is never negative.
+test negative
+  shortest(0, fn(n) => [n + 1], 3, fn(n) => n - 1) == Some(3)
+end negative

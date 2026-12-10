@@ -188,6 +188,8 @@ pub static BUILTINS: &[Builtin] = &[
     p("transpose", 1, 1, b_transpose),
     p("bfs", 2, 3, b_bfs),
     p("__bfs_many", 2, 3, b_bfs_many),
+    p("shortest", 3, 4, b_shortest),
+    p("__shortest_many", 3, 4, b_shortest_many),
     p("counts", 1, 1, b_counts),
     p("range", 2, 3, b_range),
     m("push", 2, 3, m_push),
@@ -1486,6 +1488,130 @@ fn bfs_from(vm: &mut Vm, mut m: MapObj, a: &mut [Value]) -> R<Value> {
         d += 1;
     }
     Ok(Value::Map(Rc::new(m)))
+}
+
+fn b_shortest(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let starts = [a[0].clone()];
+    shortest_from(vm, &starts, a)
+}
+
+/// `shortest(starts, ...)`, when the first argument is a List or Set of states (as for bfs).
+fn b_shortest_many(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let starts = seq(vm, "shortest", &a[0])?.into_owned();
+    shortest_from(vm, &starts, a)
+}
+
+/// The fewest steps from starts to a done state. Without a bound (a[3]) the search is breadth-first and
+/// tests each state as it is first reached. With one it is A* over unit steps: it tests a state when it
+/// leaves the queue, which orders by g + h, then the larger g, then the first pushed, and it pushes a
+/// state again when a shorter path reaches it.
+fn shortest_from(vm: &mut Vm, starts: &[Value], a: &[Value]) -> R<Value> {
+    arg_fn(vm, "shortest", &a[1])?;
+    let next = a[1].clone();
+    let goal = &a[2];
+    let pred = matches!(goal, Value::Func(_) | Value::Builtin(_));
+    let done = |vm: &mut Vm, s: &Value| -> R<bool> {
+        if !pred {
+            return Ok(crate::value::equal(s, goal));
+        }
+        match vm.call1(goal, s.clone())? {
+            Value::Bool(b) => Ok(b),
+            v => Err(type_err(vm, "shortest", "a Bool", &v)),
+        }
+    };
+    let mut m = MapObj::default();
+    if a.len() == 3 {
+        for s in starts {
+            let n = m.slots();
+            if m.entry(s, || Value::Unit) == n && done(vm, s)? {
+                return Ok(Value::some(Value::Int(0)));
+            }
+        }
+        let (mut d, mut lo) = (1, 0);
+        while lo < m.slots() {
+            let hi = m.slots();
+            for i in lo..hi {
+                let ys = vm.call1(&next, m.key_at(i).clone())?;
+                for y in seq(vm, "shortest", &ys)?.iter() {
+                    let n = m.slots();
+                    if m.entry(y, || Value::Unit) == n && done(vm, y)? {
+                        return Ok(Value::some(Value::Int(d)));
+                    }
+                }
+            }
+            lo = hi;
+            d += 1;
+        }
+        return Ok(Value::none());
+    }
+    arg_fn(vm, "shortest", &a[3])?;
+    let mut s = Astar {
+        m,
+        h: a[3].clone(),
+        g: Vec::new(),
+        hv: Vec::new(),
+        q: std::collections::BinaryHeap::new(),
+        pushed: 0,
+    };
+    for x in starts {
+        s.add(vm, x, 0)?;
+    }
+    while let Some((_, g, _, i)) = s.q.pop() {
+        if g > s.g[i] {
+            continue;
+        }
+        let x = s.m.key_at(i).clone();
+        if done(vm, &x)? {
+            if s.hv[i] != 0 {
+                return Err(rt(
+                    "E-RT-ARG",
+                    format!("shortest: h is {} at a done state, where 0 steps are left", s.hv[i]),
+                ));
+            }
+            return Ok(Value::some(Value::Int(g)));
+        }
+        let ys = vm.call1(&next, x)?;
+        for y in seq(vm, "shortest", &ys)?.iter() {
+            s.add(vm, y, g + 1)?;
+        }
+    }
+    Ok(Value::none())
+}
+
+/// The A* form of `shortest`: each state's position in m indexes its best distance g and its bound hv;
+/// the queue holds (f = g + h, g, push number, position), largest first, so the reversed fields order
+/// it by smallest f, then largest g, then first pushed.
+struct Astar {
+    m: MapObj,
+    h: Value,
+    g: Vec<i64>,
+    hv: Vec<i64>,
+    q: std::collections::BinaryHeap<(std::cmp::Reverse<i64>, i64, std::cmp::Reverse<u64>, usize)>,
+    pushed: u64,
+}
+
+impl Astar {
+    fn add(&mut self, vm: &mut Vm, x: &Value, g: i64) -> R<()> {
+        let n = self.m.slots();
+        let i = self.m.entry(x, || Value::Unit);
+        if i == n {
+            let hx = vm.call1(&self.h, x.clone())?;
+            let hx = arg_int(vm, "shortest", &hx)?;
+            if hx < 0 {
+                return Err(rt("E-RT-ARG", format!("shortest: h is negative ({hx})")));
+            }
+            self.g.push(g);
+            self.hv.push(hx);
+        } else if g < self.g[i] {
+            self.g[i] = g;
+        } else {
+            return Ok(());
+        }
+        self.pushed += 1;
+        let q = (std::cmp::Reverse(g + self.hv[i]), g, std::cmp::Reverse(self.pushed), i);
+        self.q.push(q);
+        Ok(())
+    }
 }
 
 fn b_counts(vm: &mut Vm, a: &mut [Value]) -> R<Value> {

@@ -1,0 +1,11 @@
+// expect: E-TYPE-MISMATCH
+// message: argument 3 of `shortest`: expected Int, got Text
+// message: argument 4 of `shortest`: expected Fn(_) -> Int, got Fn(_) -> Text
+// The third argument is a test or a goal state; a goal must be a state, and h counts steps.
+test goal
+  shortest(0, fn(n) => [n + 1], "3") == Some(3)
+end goal
+
+test bound
+  shortest(0, fn(n) => [n + 1], 3, fn(n) => "far") == Some(3)
+end bound

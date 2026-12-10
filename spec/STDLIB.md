@@ -101,6 +101,16 @@ to 0). `bfs(start, next, n)` stops after `n` steps. States are compared like map
 `bfs(corners, next).keys().last()` is the state farthest from every start.
 `bfs(start, next)[goal]` is a shortest path length (on a grid, see Grids); `bfs(0, f, 3).keys()` is what
 three steps reach.
+`shortest(start, next, done)` → `Option[Int]`: the fewest steps from `start` (or any of a List or Set of
+starts) to a state where `done(state)`, breadth-first, stopping at the first; `None` if none is reachable.
+`done` may be a goal state instead: `shortest(start, next, goal)`. For a space too large to explore whole,
+`shortest(start, next, done, h)` searches A*-style: `h(state)` is a lower bound on the steps left (never
+more, 0 when done), and the answer is the same, reached sooner. Every step costs 1 (weighted: use a Heap).
+```
+// a state is every robot's cell; each robot needs at least its own distance to a shelter
+let h = fn(cells) => cells.map(dist_left).max()
+shortest(start_cells, fn(cells) => dirs.map(move_all(cells, _)), fn(cells) => h(cells) == 0, h)
+```
 
 ## Heap (min-priority queue)
 `empty_heap()`; `push(h, priority, value)` **mut**; `pop(h)` **mut** returns
