@@ -4387,9 +4387,8 @@ impl Lower<'_> {
         // The callee's exits: an error adds its frame, then this call's; a return releases its registers.
         self.b.switch_to_block(self.err);
         let ip = self.b.block_params(self.err)[0];
-        let f = self.ic(h_unwind as *const () as i64);
         let pid = self.ic(proto as i64);
-        self.b.ins().call_indirect(self.sigs.unwind, f, &[self.vm, pid, ip]);
+        self.call_h(h_unwind as *const (), self.sigs.unwind, &[self.vm, pid, ip]);
         self.jump(self.fail);
         self.b.switch_to_block(self.fail);
         self.b.ins().store(self.m_vm, nd, self.vm, OFF_NDEPTH as i32);

@@ -11,6 +11,9 @@
   1.3 ms slower than with the cache off; days that compile nothing level. `tools/native_cache.expect`
   (an `.expect` script may now set environment variables with `# env NAME=value`), and
   `build.ps1 -Impl rust` checks that a second run compiles nothing.
+  Merged with constant literals built once: a program's constant Lists and records join the cache key
+  by their literal text and structural hash (before, any such constant turned the cache off), and an
+  inlined def's error exit reaches `h_unwind` through a relocation.
 - Go: a Text literal pattern (`match s` with `"|" -> ...`) compares with the Text jump, as Rust does,
   instead of generic equality outside the VM's main loop. AoC 2026 day 9 part 1 (a million `match`es
   of a one-character Text): 191 to 170 ms. `pass/match_text_literals.loc`.

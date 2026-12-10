@@ -150,8 +150,17 @@ pub fn fingerprint(prog: &Program, machine: &str) -> Option<u64> {
             let _ = match c {
                 Value::Text(t) => write!(w, "\x02{}:{:?}", bits.lo, t.s),
                 Value::Frac(f) => write!(w, "\x02{}:{:?}", bits.lo, **f),
-                // Codegen makes no other constant with an object; a new kind needs a case here.
-                _ if c.holds_rc() => return None,
+                // A constant literal (a List, record or constructor built once): its literal text, and
+                // its structural hash, which also covers each Float's exact bits.
+                _ if c.holds_rc() => {
+                    write!(
+                        w,
+                        "\x02{}:{}:{}",
+                        bits.lo,
+                        crate::value::show(prog, c),
+                        crate::value::key_hash(c)
+                    )
+                }
                 _ => write!(w, "\x02{}:{}", bits.lo, bits.hi),
             };
         }
