@@ -3,6 +3,7 @@ package lang
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"os"
 	"sort"
 	"strconv"
@@ -1494,6 +1495,12 @@ func registerMath() {
 			panic(typeErr("sqrt", "a Float", a[0]))
 		}
 		return Float(math.Sqrt(a[0].F()))
+	})
+	def("bit_count", 1, 1, func(vm *VM, a []Value) Value {
+		return Int(int64(bits.OnesCount64(uint64(argInt("bit_count", a[0])))))
+	})
+	def("trailing_zeros", 1, 1, func(vm *VM, a []Value) Value {
+		return Int(int64(bits.TrailingZeros64(uint64(argInt("trailing_zeros", a[0])))))
 	})
 	def("isqrt", 1, 1, func(vm *VM, a []Value) Value {
 		n := argInt("isqrt", a[0])

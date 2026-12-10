@@ -25,6 +25,15 @@
   (DESIGN.md "Constant literals and do-block lambdas"). AoC 2026 day 9 part 1, release, median of 10:
   Go 289 to 193 ms, Rust 92 to 68. `pass/const_literals.loc`, `pass/const_literals_release.loc`,
   `pass/inline_do_lambdas.loc`.
+- Bit operators on Int: `a & b`, `a | b`, `a ^ b`, `~a`, `a << n`, `a >> n`, and `&= |= ^= <<= >>=`, with
+  Python's and Rust's precedence (looser than `+ -`, tighter than comparisons: `m & 1 << i != 0` tests
+  bit i); builtins `bit_count(n)` and `trailing_zeros(n)`. `x << n` overflows like `x * 2^n`, `x >> n`
+  floors, a negative count is the new `E-RT-SHIFT`. A Bool operand gets the logical operator as its fix;
+  `popcount`, `count_ones`, `ctz` and `xor` hint at the Locus spelling. STDLIB.md "Bits" shows a small set
+  as an Int mask. Both implementations; Rust's native tier lowers them inline. AoC 2026 day 9 part 1 as
+  masks (scratch rewrite), release, median of 10: Rust 7.4 ms against 96 for the `List[Text]` original,
+  Go 31 against 280 (DESIGN.md). `pass/bit_ops.loc`, `pass/bit_ops_release.loc`, `fail/rt_shift_*.loc`,
+  `fail/type_bit_bool.loc`, `fail/hint_popcount.loc`.
 - Rust's native tier does day 9's slow paths itself: `k * p`, `p * k`, `-p` and `p == q` of a `Pos`,
   `g[p] = x`, `for p, x in g`, `push`/`pop` on a List of its own, Set `add`/`remove` and building a
   closure (DESIGN.md "Native tier"). AoC 2026 day 9, release, median of 15: part 1 108 to 93 ms, part 2

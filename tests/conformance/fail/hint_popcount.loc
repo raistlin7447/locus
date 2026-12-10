@@ -1,0 +1,6 @@
+// expect: E-NAME-UNDEFINED
+// fix: use `bit_count(n)`
+def ones(m: Int) -> Int
+body
+  popcount(m)
+end ones

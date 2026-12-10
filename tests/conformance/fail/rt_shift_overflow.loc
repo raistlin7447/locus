@@ -1,0 +1,11 @@
+// expect: E-RT-OVERFLOW
+// message: integer overflow: 1 << 63
+// `x << n` is x * 2^n, so a bit shifted out of the 63 value bits overflows like `*`.
+def bit(i: Int) -> Int
+body
+  1 << i
+end bit
+
+test bit_63
+  bit(63) != 0
+end bit_63

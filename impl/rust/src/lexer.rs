@@ -83,15 +83,17 @@ const TEXT_PREFIXES: &[&str] = &["f", "r", "b", "fr", "rf", "br", "rb"];
 
 /// The longest punctuator `s` starts with.
 fn punct(s: &str) -> Option<&str> {
-    if let Some(p @ ("++=" | "..=" | "...")) = s.get(..3) {
+    if let Some(p @ ("++=" | "..=" | "..." | "<<=" | ">>=")) = s.get(..3) {
         return Some(p);
     }
-    if let Some(p @ ("->" | "=>" | "++" | "==" | "!=" | "<=" | ">=" | ".." | "+=" | "-=" | "*=" | "/=" | "%=")) =
-        s.get(..2)
+    if let Some(
+        p @ ("->" | "=>" | "++" | "==" | "!=" | "<=" | ">=" | ".." | "+=" | "-=" | "*=" | "/=" | "%=" | "<<" | ">>"
+        | "&=" | "|=" | "^="),
+    ) = s.get(..2)
     {
         return Some(p);
     }
-    s.get(..1).filter(|p| "()[]{},:.+-*/%<>=?|".contains(*p))
+    s.get(..1).filter(|p| "()[]{},:.+-*/%<>=?|&^~".contains(*p))
 }
 
 /// Strips a UTF-8 byte-order mark, which Windows tools often write.
@@ -284,7 +286,7 @@ pub fn lex_all(file: &str, src: &str) -> Result<(Vec<Token>, Vec<Comment>), Diag
         } else {
             let rest = &src[i..];
             match punct(rest) {
-                Some(p) if p != "..." => {
+                Some(p) if p != "..." && !rest.starts_with("&&") => {
                     tok.kind = TokKind::Punct;
                     tok.text = p.to_string();
                     adv!(p.len());
@@ -381,7 +383,7 @@ pub fn char_hint(src: &str) -> &'static str {
     let b = src.as_bytes();
     match b.first() {
         Some(b'&') => "write `and`",
-        Some(b'!') => "write `not`",
+        Some(b'!') => "write `not` (on an Int, `~n` flips its bits)",
         Some(b'\'') => "text literals use double quotes: \"a\"",
         Some(b';') => "statements need no separator; put each on its own line",
         Some(b'#') => "comments start with `//`",

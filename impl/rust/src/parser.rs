@@ -602,7 +602,7 @@ impl Parser {
                 op: None,
             });
         }
-        for op in ["+=", "-=", "*=", "/=", "%=", "++="] {
+        for op in ["+=", "-=", "*=", "/=", "%=", "++=", "&=", "|=", "^=", "<<=", ">>="] {
             if self.is_punct(op) {
                 let eq = self.next();
                 let v = self.expr()?;
@@ -842,10 +842,10 @@ impl Parser {
     }
 
     fn range_expr(&mut self) -> PResult<Expr> {
-        let l = self.add_expr()?;
+        let l = self.bit_or_expr()?;
         if self.is_punct("..") || self.is_punct("..=") {
             let t = self.next();
-            let hi = self.add_expr()?;
+            let hi = self.bit_or_expr()?;
             return Ok(self.mk(
                 t.pos,
                 ExprKind::Range {
@@ -854,6 +854,36 @@ impl Parser {
                     inclusive: t.text == "..=",
                 },
             ));
+        }
+        Ok(l)
+    }
+
+    // The bit operators bind as in Python and Rust: looser than `+`, tighter than comparisons, so
+    // `m & 1 << i != 0` is `(m & (1 << i)) != 0`.
+    fn bit_or_expr(&mut self) -> PResult<Expr> {
+        self.bin_level(Self::bit_xor_expr, &["|"])
+    }
+
+    fn bit_xor_expr(&mut self) -> PResult<Expr> {
+        self.bin_level(Self::bit_and_expr, &["^"])
+    }
+
+    fn bit_and_expr(&mut self) -> PResult<Expr> {
+        self.bin_level(Self::shift_expr, &["&"])
+    }
+
+    fn shift_expr(&mut self) -> PResult<Expr> {
+        self.bin_level(Self::add_expr, &["<<", ">>"])
+    }
+
+    /// A left-associative chain of the operators `ops` over operands from `next`.
+    fn bin_level(&mut self, next: fn(&mut Self) -> PResult<Expr>, ops: &[&str]) -> PResult<Expr> {
+        let mut l = next(self)?;
+        while ops.iter().any(|o| self.is_punct(o)) {
+            let t = self.next();
+            let r = next(self)?;
+            let op = BinOp::from_str(&t.text).unwrap();
+            l = self.binary(t.pos, op, l, r);
         }
         Ok(l)
     }
@@ -905,6 +935,17 @@ impl Parser {
                     },
                 ),
             });
+        }
+        if self.is_punct("~") {
+            let t = self.next();
+            let x = self.unary_expr()?;
+            return Ok(self.mk(
+                t.pos,
+                ExprKind::Unary {
+                    op: UnOp::BitNot,
+                    x: Box::new(x),
+                },
+            ));
         }
         let p = self.primary()?;
         self.postfix(p)

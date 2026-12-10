@@ -2,6 +2,7 @@ package lang
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -420,7 +421,7 @@ func (p *parser) stmt() Stmt {
 		eq := p.next()
 		return &AssignStmt{Pos: eq.Pos, Target: x, X: p.expr(), Op: "="}
 	}
-	for _, op := range []string{"+=", "-=", "*=", "/=", "%=", "++="} {
+	for _, op := range []string{"+=", "-=", "*=", "/=", "%=", "++=", "&=", "|=", "^=", "<<=", ">>="} {
 		if p.isPunct(op) {
 			eq := p.next()
 			return &AssignStmt{Pos: eq.Pos, Target: x, X: p.expr(), Op: strings.TrimSuffix(op, "=")}
@@ -565,12 +566,32 @@ func (p *parser) cmpExpr() Expr {
 }
 
 func (p *parser) rangeExpr() Expr {
-	l := p.addExpr()
+	l := p.bitOrExpr()
 	if p.isPunct("..") || p.isPunct("..=") {
 		t := p.next()
-		return &Range{Pos: t.Pos, Lo: l, Hi: p.addExpr(), Inclusive: t.Text == "..="}
+		return &Range{Pos: t.Pos, Lo: l, Hi: p.bitOrExpr(), Inclusive: t.Text == "..="}
 	}
 	return l
+}
+
+// The bit operators bind as in Python and Rust: looser than `+`, tighter than comparisons, so
+// `m & 1 << i != 0` is `(m & (1 << i)) != 0`.
+func (p *parser) bitOrExpr() Expr  { return p.binLevel(p.bitXorExpr, "|") }
+func (p *parser) bitXorExpr() Expr { return p.binLevel(p.bitAndExpr, "^") }
+func (p *parser) bitAndExpr() Expr { return p.binLevel(p.shiftExpr, "&") }
+func (p *parser) shiftExpr() Expr  { return p.binLevel(p.addExpr, "<<", ">>") }
+
+// binLevel parses a left-associative chain of the operators ops over operands from next.
+func (p *parser) binLevel(next func() Expr, ops ...string) Expr {
+	l := next()
+	for {
+		t := p.cur()
+		if t.Kind != TPunct || !slices.Contains(ops, t.Text) {
+			return l
+		}
+		p.next()
+		l = &Binary{Pos: t.Pos, Op: t.Text, L: l, R: next()}
+	}
 }
 
 // addExpr reads a `-` that starts a line as the start of a new expression, so a match arm `-1 -> ...`
@@ -604,6 +625,10 @@ func (p *parser) unaryExpr() Expr {
 			return &FloatLit{Pos: t.Pos, V: -lit.V}
 		}
 		return &Unary{Pos: t.Pos, Op: "-", X: x}
+	}
+	if p.isPunct("~") {
+		t := p.next()
+		return &Unary{Pos: t.Pos, Op: "~", X: p.unaryExpr()}
 	}
 	return p.postfix(p.primary())
 }

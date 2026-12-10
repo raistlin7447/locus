@@ -1,0 +1,11 @@
+// expect: E-RT-SHIFT
+// message: shift by a negative count: 3 << -1
+// A shift count must not be negative (`x >> n` with n < 0 is not `x << -n`).
+def shift(x: Int, n: Int) -> Int
+body
+  x << n
+end shift
+
+test negative_count
+  shift(3, -1) == 6
+end negative_count

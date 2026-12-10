@@ -789,6 +789,13 @@ func (vm *VM) run(stopAt int) Value {
 			if textEq(vm.stack[base+int(in.C)], vm.stack[base+int(in.D)]) != (in.B == 0) {
 				ip = int(in.A)
 			}
+		case OpBitI:
+			vm.sp--
+			vm.stack[vm.sp-1].N = bitOp(in.A, vm.stack[vm.sp-1].N, vm.stack[vm.sp].N)
+		case OpBitSK:
+			vm.stack[vm.sp-1].N = bitOp(in.A, vm.stack[vm.sp-1].N, int64(in.B))
+		case OpBitNot:
+			vm.stack[vm.sp-1].N = ^vm.stack[vm.sp-1].N
 		case OpToIntL:
 			if x := vm.stack[base+int(in.A)]; x.K() == KText {
 				if n, ok := fastInt(x.S()); ok {
@@ -1529,6 +1536,42 @@ func overflow(op string, x, y int64) {
 
 //go:noinline
 func addOverflow(x, y int64) { overflow("+", x, y) }
+
+// bitOp applies bit operator k (see OpBitI). `x << n` is x * 2^n and `x >> n` floors x / 2^n, so a
+// shift that loses bits off the top overflows, and a count of 64 or more is no error for `>>`.
+func bitOp(k int32, x, y int64) int64 {
+	switch k {
+	case 0:
+		return x & y
+	case 1:
+		return x | y
+	case 2:
+		return x ^ y
+	case 3:
+		if y < 0 || y > 63 || (x<<y)>>y != x {
+			return shiftSlow("<<", x, y)
+		}
+		return x << y
+	}
+	if y < 0 || y > 63 {
+		return shiftSlow(">>", x, y)
+	}
+	return x >> y
+}
+
+//go:noinline
+func shiftSlow(op string, x, n int64) int64 {
+	if n < 0 {
+		panic(rtErr("E-RT-SHIFT", "shift by a negative count: %d %s %d", x, op, n))
+	}
+	if op == ">>" {
+		return x >> 63
+	}
+	if x != 0 {
+		overflow(op, x, n)
+	}
+	return 0
+}
 
 //go:noinline
 func subOverflow(x, y int64) { overflow("-", x, y) }

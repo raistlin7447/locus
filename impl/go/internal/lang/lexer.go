@@ -59,17 +59,18 @@ var textPrefixes = map[string]bool{"f": true, "r": true, "b": true, "fr": true, 
 func punct(s string) string {
 	if len(s) >= 3 {
 		switch p := s[:3]; p {
-		case "++=", "..=", "...":
+		case "++=", "..=", "...", "<<=", ">>=":
 			return p
 		}
 	}
 	if len(s) >= 2 {
 		switch p := s[:2]; p {
-		case "->", "=>", "++", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=":
+		case "->", "=>", "++", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>", "&=", "|=",
+			"^=":
 			return p
 		}
 	}
-	if strings.IndexByte("()[]{},:.+-*/%<>=?|", s[0]) >= 0 {
+	if strings.IndexByte("()[]{},:.+-*/%<>=?|&^~", s[0]) >= 0 {
 		return s[:1]
 	}
 	return ""
@@ -233,7 +234,7 @@ func LexAll(file, src string) ([]Token, []Comment, *Diag) {
 			}
 		default:
 			matched := punct(src[i:])
-			if matched == "" || matched == "..." {
+			if matched == "" || matched == "..." || strings.HasPrefix(src[i:], "&&") {
 				r, _ := utf8.DecodeRuneInString(src[i:])
 				return nil, nil, &Diag{Code: "E-LEX-CHAR", Pos: pos, File: file,
 					Msg: fmt.Sprintf("unexpected character %q", r), Fix: charHint(src[i:])}

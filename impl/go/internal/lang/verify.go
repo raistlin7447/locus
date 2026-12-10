@@ -48,8 +48,10 @@ func (vm *VM) verifyTyped(in Instr, fr *frame) {
 		ints(slot(in.B))
 	case op == OpArithF || op == OpCmpF || op == OpJmpFCmpF:
 		kinds(KFloat, top(2), top(1))
-	case op == OpCmpI:
+	case op == OpCmpI || op == OpBitI:
 		ints(top(2), top(1))
+	case op == OpBitSK || op == OpBitNot:
+		ints(top(1))
 	case op == OpEqT || op == OpJmpFEqT || op == OpConcatT:
 		kinds(KText, top(2), top(1))
 	case op == OpIndexL:

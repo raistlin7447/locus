@@ -116,6 +116,13 @@ three steps reach.
 `floor`, `ceil`, `round`, `trunc` (Float or Frac to Int), `to_float`. `to_base(n, b)` is n's digits in base
 b (2 to 36, lowercase letters past 9): `to_base(123, 8) == "173"`; `from_base(t, b)` is the reverse.
 
+## Bits
+`& | ^ ~ << >>` work on Int (REFERENCE.md). `bit_count(n)` is the number of 1 bits, `trailing_zeros(n)`
+the index of the lowest 1 bit (64 for 0); both read the 64-bit two's complement (`bit_count(-1) == 64`).
+A small set (members 0 to 62) is an Int mask, cheaper than a `Set` or `List`: `m | 1 << i` adds i,
+`m & ~(1 << i)` removes it, `m & 1 << i != 0` tests it, `a & b` intersects, `bit_count(m)` counts, and
+`trailing_zeros(m)` is the lowest member (the only one when `bit_count(m) == 1`).
+
 ## Fractions
 `Frac` is an exact rational, always reduced with a positive denominator. `+ - * / %` and comparisons
 take two Fracs or a Frac and an Int (`f * 2`, `1 / f`, `f == 0`), giving a Frac; Int `/` still floors, so

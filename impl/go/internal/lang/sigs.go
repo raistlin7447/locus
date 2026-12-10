@@ -138,6 +138,9 @@ var builtinSigSrc = map[string][]string{
 	"round":     {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
 	"trunc":     {"(Int) -> Int", "(Float) -> Int", "(Frac) -> Int"},
 
+	"bit_count":      {"(Int) -> Int"},
+	"trailing_zeros": {"(Int) -> Int"},
+
 	"solve": {"(List[List[Int]], List[Int]) -> Option[List[Frac]]",
 		"(List[List[Int]], List[Frac]) -> Option[List[Frac]]",
 		"(List[List[Frac]], List[Int]) -> Option[List[Frac]]",

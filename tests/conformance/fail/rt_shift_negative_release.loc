@@ -1,0 +1,16 @@
+// expect: E-RT-SHIFT
+// flags: --release
+// message: shift by a negative count: 1024 >> -1
+// A negative count in a loop the Rust native tier compiles: the VM's error.
+def halves(x: Int) -> Int
+body
+  var total = 0
+  for k in 0..200 do
+    total += x >> 10 - k
+  end for
+  total
+end halves
+
+test negative_count
+  halves(1024) > 0
+end negative_count

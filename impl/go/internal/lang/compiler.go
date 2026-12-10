@@ -1139,6 +1139,8 @@ func (fs *funcState) expr(e Expr) {
 		fs.expr(e.X)
 		if e.Op == "not" {
 			fs.emit(e.Pos, OpNot)
+		} else if e.Op == "~" {
+			fs.emit(e.Pos, OpBitNot)
 		} else {
 			fs.emit(e.Pos, OpNeg)
 		}
@@ -1553,6 +1555,16 @@ func (fs *funcState) binary(e *Binary) {
 		fs.patch(j)
 		return
 	}
+	if k, ok := bitKinds[e.Op]; ok {
+		fs.expr(e.L)
+		if lit, isLit := e.R.(*IntLit); isLit && lit.V == int64(int32(lit.V)) {
+			fs.emit(e.Pos, OpBitSK, k, int(lit.V))
+			return
+		}
+		fs.expr(e.R)
+		fs.emit(e.Pos, OpBitI, k)
+		return
+	}
 	if e.Op == "==" || e.Op == "!=" {
 		if x, ci := fs.tagComparison(e); ci != nil {
 			fs.expr(x)
@@ -1645,9 +1657,16 @@ var cmpKinds = map[string]int{"<": 0, "<=": 1, ">": 2, ">=": 3, "==": 4, "!=": 5
 
 var arithKinds = map[string]int{"+": 0, "-": 1, "*": 2, "/": 3, "%": 4}
 
+// bitKinds are the bit operators' operands of BIT_I and BIT_SK.
+var bitKinds = map[string]int{"&": 0, "|": 1, "^": 2, "<<": 3, ">>": 4}
+
 // binOp emits operator op for two operands already on the stack, typed when both have known type
 // l == r (the checker makes the two sides agree).
 func (fs *funcState) binOp(pos Pos, op string, l, r sType) {
+	if k, ok := bitKinds[op]; ok {
+		fs.emit(pos, OpBitI, k)
+		return
+	}
 	if l == r {
 		ak, isArith := arithKinds[op]
 		ck, isCmp := cmpKinds[op]

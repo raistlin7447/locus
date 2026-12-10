@@ -66,8 +66,9 @@ Every code here except E-RENAME-INTERNAL has a case in `tests/conformance/tools/
 ## Runtime
 | Code | Meaning |
 | --- | --- |
-| E-RT-OVERFLOW † | Int overflow in arithmetic, `abs`, `pow`, conversions; a Frac whose reduced parts do not fit in Int, a `solve` equation that passes Int |
+| E-RT-OVERFLOW † | Int overflow in arithmetic (`<<` included), `abs`, `pow`, conversions; a Frac whose reduced parts do not fit in Int, a `solve` equation that passes Int |
 | E-RT-DIV-ZERO † | Division or modulo by zero, `frac(n, 0)` |
+| E-RT-SHIFT † | `x << n` or `x >> n` with a negative n |
 | E-RT-INDEX † | List index out of range, or `g[p]` outside a Grid |
 | E-RT-KEY † | Map key missing for `m[k]` |
 | E-RT-TYPE | Wrong kind at run time; only reachable past the checker (`part1` taking an Int) |
