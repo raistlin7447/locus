@@ -2376,7 +2376,7 @@ unsafe fn grid_op(p: &Program, f: GridFn, regs: *mut Value, a: Reg, b: Reg, c: R
         let Value::Int(i) = *reg(c) else {
             unreachable!("a neighbour step's offset is an Int")
         };
-        let (next, v) = match crate::builtins::near_from(p, reg(a), reg(b), i as usize, all8)? {
+        let (next, v) = match near_from(p, reg(a), reg(b), i as usize, all8)? {
             Some((j, q)) => (j, q),
             None => (if all8 { 9 } else { 5 }, Value::Unit),
         };
@@ -2535,4 +2535,27 @@ pub fn set_index(p: &Program, slot: &mut Value, idx: Value, v: Value) -> R<Value
         s => return Err(rt("E-RT-TYPE", format!("cannot assign into {} by index", show(p, s)))),
     }
     Ok(Value::Unit)
+}
+
+/// For `GridFn::Near`: from offset i of `neighbors` (or `neighbors8` with all8) on, the first position
+/// around p inside g, and the offset after it; None when none is left. Errors are the builtin's.
+fn near_from(prog: &Program, g: &Value, p: &Value, i: usize, all8: bool) -> R<Option<(usize, Value)>> {
+    let (f, offs): (&str, &[(i64, i64)]) = if all8 {
+        ("neighbors8", &crate::builtins::AROUND8)
+    } else {
+        ("neighbors", &crate::builtins::SIDES)
+    };
+    let err = |want: &str, v: &Value| rt("E-RT-TYPE", format!("{f} expects {want}, got {}", show(prog, v)));
+    let Value::Grid(g) = g else {
+        return Err(err("a Grid", g));
+    };
+    let Some((r, c)) = p.as_pos() else {
+        return Err(err("a Pos", p));
+    };
+    for (k, (dr, dc)) in offs.iter().enumerate().skip(i) {
+        if g.at(r + dr, c + dc).is_some() {
+            return Ok(Some((k + 1, Value::pos(r + dr, c + dc))));
+        }
+    }
+    Ok(None)
 }

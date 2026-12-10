@@ -512,8 +512,8 @@ fn b_unwrap_or(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 // ---- grids ----
 
 /// Offsets of the neighbors of a cell, in reading order: the four that share a side, then all eight.
-const SIDES: [(i64, i64); 4] = [(-1, 0), (0, -1), (0, 1), (1, 0)];
-const AROUND8: [(i64, i64); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)];
+pub const SIDES: [(i64, i64); 4] = [(-1, 0), (0, -1), (0, 1), (1, 0)];
+pub const AROUND8: [(i64, i64); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)];
 
 fn ragged(row: usize, n: usize, cols: usize) -> Box<crate::vm::RtErr> {
     rt(
@@ -640,29 +640,6 @@ fn b_positions(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
             .map(|i| Value::pos((i / cols) as i64, (i % cols) as i64))
             .collect(),
     ))
-}
-
-/// For `GridFn::Near`: from offset i of `neighbors` (or `neighbors8` with all8) on, the first position
-/// around p inside g, and the offset after it; None when none is left. Errors are the builtin's.
-pub fn near_from(prog: &Program, g: &Value, p: &Value, i: usize, all8: bool) -> R<Option<(usize, Value)>> {
-    let (f, offs): (&str, &[(i64, i64)]) = if all8 {
-        ("neighbors8", &AROUND8)
-    } else {
-        ("neighbors", &SIDES)
-    };
-    let err = |want: &str, v: &Value| rt("E-RT-TYPE", format!("{f} expects {want}, got {}", show(prog, v)));
-    let Value::Grid(g) = g else {
-        return Err(err("a Grid", g));
-    };
-    let Some((r, c)) = p.as_pos() else {
-        return Err(err("a Pos", p));
-    };
-    for (k, (dr, dc)) in offs.iter().enumerate().skip(i) {
-        if g.at(r + dr, c + dc).is_some() {
-            return Ok(Some((k + 1, Value::pos(r + dr, c + dc))));
-        }
-    }
-    Ok(None)
 }
 
 fn near(vm: &mut Vm, f: &str, a: &mut [Value], offs: &[(i64, i64)]) -> R<Value> {
