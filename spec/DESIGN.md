@@ -347,6 +347,28 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   sign, where the `(a + b - 1) / b` an LLM writes otherwise is wrong for a negative a. Division by zero
   aborts like `/`. `pass/div_ceil.loc`, `fail/rt_div_ceil_zero.loc`, `fail/hint_div_ceil.loc`.
 
+- **A failure on a None or Err says where it was made** (AoC 2026 day 9: `unwrap called on None` named
+  the `unwrap` in part2, and finding which of three `return None` sites two calls down fired took 4 runs
+  with `trace`; Python's traceback shows the raising line). Without `--release`, `unwrap`, a
+  `let Some(..)` / `let Ok(..)` and `fail` in a `None` / `Err` arm add `(returned by propagate at line
+  158, then by search)` when they read a call's result directly or through a `let`. The note
+  names the line and the defs, not the source text (the reader opens the line anyway), nor the file: a
+  program is one file, and the stack trace names it. Rules, in source
+  terms so the two implementations agree: a def that returns an Option or Result *makes* a None or Err
+  at the `return` or `?` it leaves by (the body's last statement for its value), unless the value is a
+  call's it returns as its own (under `?`, `return`, or the call its body ends in, in any if or match
+  arm), which it *passes up*. Repeats in a row are dropped (recursion), and after four names the rest
+  are counted. One note at a time lives in the VM, tagged with the frame depth, proto and call pc it
+  was returned to; a failure shows it only when that is the call its site reads, so a stale note (a
+  None handled earlier, another made later) never shows. A generic def or lambda in the chain is not
+  noted, and the failure then says nothing rather than something wrong. Cost: nothing in `--release`
+  (Go checks inside the result check `--release` skips; Rust's `Ret` reads its line operand, 0 outside
+  such defs). Each `?` and `return` of such a def gets its own epilogue copy, so its return carries
+  the line. Rust's native tier leaves the protos that note or read a note in the VM without
+  `--release` (`LOCUS_NATIVE=all`). `fail/rt_provenance.loc` and `fail/rt_provenance_release.loc`
+  pin the text with a new `// message: text` header (some error's whole message), the runtime twin of
+  `// fix:`: the rename round trip runs every `tools/` program's tests, so they cannot fail there.
+
 ## Grid and Pos (AoC day 3, both implementations)
 
 AoC is full of 2D character maps. Locus code wrote them as `lines(input).map(chars)` (a List of Lists

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,10 @@ var failFlagsRe = regexp.MustCompile(`^// expect: \S+\r?\n// flags: (.*)`)
 
 // fixRe matches a fail file's `// fix: text` header lines: text that some diagnostic's fix must contain.
 var fixRe = regexp.MustCompile(`(?m)^// fix: (.*?)\r?$`)
+
+// messageRe matches a fail file's `// message: text` header lines: some diagnostic's or runtime error's
+// whole message.
+var messageRe = regexp.MustCompile(`(?m)^// message: (.*?)\r?$`)
 
 func compileFile(t *testing.T, path string) (*Program, []*Diag) {
 	t.Helper()
@@ -92,11 +97,12 @@ func TestConformanceFail(t *testing.T) {
 			}
 			want := m[1]
 			prog, diags := compileFile(t, f)
-			var got, fixes []string
+			var got, fixes, msgs []string
 			found := false
 			for _, d := range diags {
 				got = append(got, d.Code)
 				fixes = append(fixes, d.Fix)
+				msgs = append(msgs, d.Msg)
 				found = found || d.Code == want
 			}
 			if found {
@@ -105,9 +111,7 @@ func TestConformanceFail(t *testing.T) {
 						t.Errorf("no fix contains %q; fixes: %q", fm[1], fixes)
 					}
 				}
-				return
-			}
-			if prog != nil && len(diags) == 0 {
+			} else if prog != nil && len(diags) == 0 {
 				vm := quietVM(prog)
 				if m := failFlagsRe.FindStringSubmatch(string(src)); m != nil {
 					vm.Release = strings.Contains(m[1], "--release")
@@ -116,16 +120,25 @@ func TestConformanceFail(t *testing.T) {
 					_, _, err := vm.RunTest(tc)
 					if re, ok := err.(*RuntimeError); ok {
 						got = append(got, re.Code)
+						msgs = append(msgs, re.Msg)
 						if re.Code == want {
+							found = true
 							if len(re.Stack) == 0 {
 								t.Errorf("runtime error %s has no call stack", re.Code)
 							}
-							return
 						}
 					}
 				}
 			}
-			t.Errorf("want %s, got [%s]", want, strings.Join(got, ", "))
+			if !found {
+				t.Errorf("want %s, got [%s]", want, strings.Join(got, ", "))
+				return
+			}
+			for _, mm := range messageRe.FindAllStringSubmatch(string(src), -1) {
+				if !slices.Contains(msgs, mm[1]) {
+					t.Errorf("no message is %q; messages: %q", mm[1], msgs)
+				}
+			}
 		})
 	}
 }

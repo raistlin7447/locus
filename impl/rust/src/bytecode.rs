@@ -11,7 +11,7 @@
 //! instructions to machine operations, and everything else to calls into the same runtime functions the
 //! VM uses (see DESIGN.md, "Rust implementation").
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::BinOp;
 use crate::compiler::CtorInfo;
@@ -345,8 +345,11 @@ pub enum Op {
         i: Reg,
         v: Reg,
     },
+    /// Returns register r. A def returning an Option or Result gives the line it returns at (else 0),
+    /// for a None's or Err's note (prov.rs).
     Ret {
         r: Reg,
+        line: u32,
     },
 
     Require {
@@ -659,6 +662,12 @@ pub struct Proto {
     /// Instructions whose result (`dst_of`) the checker proved an Int, Float or Bool, for the native
     /// tier; the VM does not read them.
     pub dst_kinds: Vec<(u32, crate::value::Kind)>,
+    /// A def that returns an Option or Result (prov.rs).
+    pub prov_ret: bool,
+    /// The calls whose result such a def returns as its own, by pc.
+    pub prov_pass: HashSet<u32>,
+    /// The pc of a failure (unwrap, `let Some(..)`, fail in a None arm) -> the pc of the call it reads.
+    pub prov_sites: HashMap<u32, u32>,
 }
 
 #[derive(Clone, Debug)]

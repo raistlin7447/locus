@@ -155,4 +155,18 @@ func compact(p *Proto, dead []bool) {
 		sw.def = newIdx[sw.def]
 	}
 	p.Code, p.Lines = code, lines
+	if len(p.ProvPass) > 0 {
+		pass := map[int32]bool{}
+		for pc := range p.ProvPass {
+			pass[newIdx[pc]] = true
+		}
+		p.ProvPass = pass
+	}
+	if len(p.ProvSites) > 0 {
+		sites := map[int32]int32{}
+		for pc, at := range p.ProvSites {
+			sites[newIdx[pc]] = newIdx[at]
+		}
+		p.ProvSites = sites
+	}
 }

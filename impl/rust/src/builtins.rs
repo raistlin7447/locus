@@ -463,7 +463,13 @@ fn b_assert(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 }
 
 fn b_fail(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
-    Err(rt("E-RT-FAIL", display(vm.prog, &a[0])))
+    let note = vm.prov_value_note_here();
+    Err(rt("E-RT-FAIL", format!("{}{}", display(vm.prog, &a[0]), note)))
+}
+
+/// " (s)", or "" for an empty s.
+fn paren(s: String) -> String {
+    if s.is_empty() { s } else { format!(" ({s})") }
 }
 
 fn b_pair(_: &mut Vm, a: &mut [Value]) -> R<Value> {
@@ -473,10 +479,17 @@ fn b_pair(_: &mut Vm, a: &mut [Value]) -> R<Value> {
 fn b_unwrap(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     match a[0].tag() {
         Some(SOME_ID) | Some(OK_ID) => Ok(a[0].field(0)),
-        Some(NONE_ID) => Err(rt("E-RT-UNWRAP", "unwrap called on None".into())),
+        Some(NONE_ID) => Err(rt(
+            "E-RT-UNWRAP",
+            format!("unwrap called on None{}", paren(vm.prov_note_here())),
+        )),
         Some(ERR_ID) => Err(rt(
             "E-RT-UNWRAP",
-            format!("unwrap called on Err({})", vm.show(&a[0].field(0))),
+            format!(
+                "unwrap called on Err({}){}",
+                vm.show(&a[0].field(0)),
+                paren(vm.prov_note_here())
+            ),
         )),
         _ => Err(type_err(vm, "unwrap", "an Option or Result", &a[0])),
     }

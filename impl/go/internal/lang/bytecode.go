@@ -312,6 +312,12 @@ type Proto struct {
 	// Borrowed marks the parameters that only read their argument, which callers pass without sharing
 	// (see borrow.go). Only defs have it.
 	Borrowed []bool
+	// ProvRet marks a def that returns an Option or Result. ProvPass holds the pcs of the calls whose
+	// result such a def returns as its own; ProvSites maps the pc of a failure (unwrap, `let Some(..)`,
+	// fail in a None arm) to the pc of the call whose result it reads (provenance.go).
+	ProvRet   bool
+	ProvPass  map[int32]bool
+	ProvSites map[int32]int32
 }
 
 func (p *Proto) Disasm(prog *Program) string {

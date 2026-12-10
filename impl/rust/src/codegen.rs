@@ -51,6 +51,9 @@ struct FuncState {
     pat_fail: Option<u32>,
     /// The next constructor pattern needs no tag test.
     trust_tag: bool,
+    /// Calls that tell where a None or Err came from (prov.rs), and their pcs once compiled.
+    prov: Option<crate::prov::ProvMarks>,
+    prov_pc: HashMap<ExprId, u32>,
 }
 
 struct Gen<'a, 'm> {
@@ -232,6 +235,8 @@ impl<'a, 'm> Gen<'a, 'm> {
             next: 0,
             pat_fail: None,
             trust_tag: false,
+            prov: None,
+            prov_pc: HashMap::new(),
         });
     }
 
@@ -489,6 +494,9 @@ impl<'a, 'm> Gen<'a, 'm> {
         f.proto.is_def = true;
         let ret = self.alloc();
         self.f().ret = ret;
+        let prov_ret = d.ret.name == "Option" || d.ret.name == "Result";
+        self.f().proto.prov_ret = prov_ret;
+        self.start_prov(&d.body, prov_ret);
         if !d.requires.is_empty() {
             let skip = self.emit(d.pos, Op::JmpRelease { t: 0 });
             for (i, r) in d.requires.iter().enumerate() {
@@ -508,15 +516,35 @@ impl<'a, 'm> Gen<'a, 'm> {
         let m = self.push();
         self.block(&d.body, Some(ret));
         self.pop(m);
-        self.epilogue(d.pos, &d.ensures);
+        let tail = match d.body.stmts.last() {
+            Some(s) if prov_ret => s.pos(),
+            _ => d.pos,
+        };
+        self.epilogue(tail, &d.ensures);
         self.end_func()
     }
 
+    /// The body's value is in ret; `?` and `return` jump here with theirs there. In a def that returns an
+    /// Option or Result each of them gets a copy of its own, whose `Ret` carries its line for a None's or
+    /// Err's note (prov.rs); the body's value returns at pos.
     fn epilogue(&mut self, pos: Pos, ensures: &[Expr]) {
         let exits = std::mem::take(&mut self.f().exits);
+        if !self.f().proto.prov_ret {
+            for j in exits {
+                self.patch(j);
+            }
+            self.epilogue_copy(pos, ensures, 0);
+            return;
+        }
+        self.epilogue_copy(pos, ensures, pos.line);
         for j in exits {
             self.patch(j);
+            let line = self.f().proto.lines[j];
+            self.epilogue_copy(Pos { line, col: 0 }, ensures, line);
         }
+    }
+
+    fn epilogue_copy(&mut self, pos: Pos, ensures: &[Expr], line: u32) {
         let ret = self.f().ret;
         if !ensures.is_empty() {
             let m = self.push();
@@ -538,7 +566,44 @@ impl<'a, 'm> Gen<'a, 'm> {
             self.patch(skip);
             self.pop(m);
         }
-        self.emit(pos, Op::Ret { r: ret });
+        self.emit(pos, Op::Ret { r: ret, line });
+    }
+
+    /// Finds the calls of a body that take part in a None's or Err's note.
+    fn start_prov(&mut self, b: &Block, pass: bool) {
+        self.f().prov = Some(crate::prov::scan(b, pass));
+    }
+
+    /// Records the pcs of a call just compiled that takes part.
+    fn prov_call(&mut self, e: &Expr) {
+        let f = self.f();
+        let Some(m) = &f.prov else { return };
+        let Some(pc) = f.proto.code.len().checked_sub(1) else {
+            return;
+        };
+        let pc = pc as u32;
+        match f.proto.code[pc as usize] {
+            Op::CallDef { .. } | Op::Call { .. } if m.pass.contains(&e.id) || m.read.contains(&e.id) => {
+                if m.pass.contains(&e.id) {
+                    f.proto.prov_pass.insert(pc);
+                }
+                f.prov_pc.insert(e.id, pc);
+            }
+            Op::CallB { .. } => {
+                if let Some(&c) = m.sites.get(&e.id) {
+                    self.prov_site(c, pc);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records that the failure at pc reads call c, if c was recorded.
+    fn prov_site(&mut self, c: ExprId, pc: u32) {
+        let f = self.f();
+        if let Some(&at) = f.prov_pc.get(&c) {
+            f.proto.prov_sites.insert(pc, at);
+        }
     }
 
     fn compile_const(&mut self, k: &'m ConstDecl) -> Proto {
@@ -552,6 +617,7 @@ impl<'a, 'm> Gen<'a, 'm> {
 
     fn compile_test(&mut self, t: &'m TestDecl) -> Proto {
         self.new_func(format!("test {}", t.name), None, &t.name);
+        self.start_prov(&t.body, false);
         let ret = self.alloc();
         self.f().ret = ret;
         let m = self.push();
@@ -590,7 +656,7 @@ impl<'a, 'm> Gen<'a, 'm> {
             self.patch(j);
         }
         let ret = self.f().ret;
-        self.emit(pos, Op::Ret { r: ret });
+        self.emit(pos, Op::Ret { r: ret, line: 0 });
     }
 
     // ---- statements ----
@@ -637,6 +703,7 @@ impl<'a, 'm> Gen<'a, 'm> {
                 let m = self.mark();
                 self.expr_to(x, tmp);
                 self.reset(m);
+                let at = self.here() as usize;
                 self.pattern_or_fail(
                     *pos,
                     tmp,
@@ -644,6 +711,11 @@ impl<'a, 'm> Gen<'a, 'm> {
                     "value does not match the `let` pattern",
                     "E-RT-LET-PATTERN",
                 );
+                if matches!(self.f().proto.code.get(at), Some(Op::CheckTag { .. }))
+                    && let Some(c) = self.f().prov.as_ref().and_then(|p| p.lets.get(&x.id).copied())
+                {
+                    self.prov_site(c, at as u32);
+                }
             }
             Stmt::Assign { pos, target, x, op } => {
                 let m = self.mark();
@@ -1091,7 +1163,10 @@ impl<'a, 'm> Gen<'a, 'm> {
                 );
             }
             ExprKind::Record { ty, fields } => self.record_lit(e.pos, ty, fields, dst),
-            ExprKind::Call { func, args, method } => self.call(e, func, args, *method, dst),
+            ExprKind::Call { func, args, method } => {
+                self.call(e, func, args, *method, dst);
+                self.prov_call(e);
+            }
             ExprKind::Field { x, name } => {
                 // An inlined `enumerate` loop's Pair is never built for its fields.
                 if let Some(id) = x.ident()

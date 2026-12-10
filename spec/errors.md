@@ -80,3 +80,9 @@ Every code here except E-RENAME-INTERNAL has a case in `tests/conformance/tools/
 | E-RT-ARG †, E-RT-ARITY, E-RT-FIELD, E-RT-RANGE | Bad builtin argument (`grid` or `solve` rows of different lengths, `to_int` of a Frac that is not whole), call arity, field, or huge range |
 | E-RT-ASSERT, E-RT-FAIL | `assert` failed / `fail(msg)` called |
 | E-RT-CONST-CYCLE | A constant depends on itself |
+
+Without `--release`, a failure on a `None` or `Err` that a call returned says where it was made: the def
+and line that returned it, and the defs that passed it up through `?`, `return` or the call their body
+ends in, as in `unwrap called on None (returned by propagate at line 158, then by search)`. This
+covers `unwrap`, `let Some(..)` / `let Ok(..)`, and `fail` in a `None` / `Err` arm, when they read the
+call directly or a `let` bound to it (`value does not match the `let` pattern (None returned by ...)`).

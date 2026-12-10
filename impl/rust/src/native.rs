@@ -1446,6 +1446,10 @@ impl Compiler {
         if p.code.is_empty() {
             return Err("no code".into());
         }
+        if !release && (p.prov_ret || !p.prov_sites.is_empty()) {
+            // Where a None or Err came from is noted by the VM (prov.rs), outside --release only.
+            return Err("notes where a None or Err came from".into());
+        }
         let cc = CallConv::SystemV;
         let sig = |params: &[ir::Type], rets: &[ir::Type]| {
             let mut s = Signature::new(cc);
@@ -2549,7 +2553,7 @@ impl Lower<'_> {
                 self.store(len1, vec, self.lay.vec_len);
                 self.join(i, slow);
             }
-            Op::Ret { r } => {
+            Op::Ret { r, .. } => {
                 let (lo, hi) = self.rd(r);
                 self.def_unit(r);
                 for q in 0..self.p.nregs as usize {

@@ -29,7 +29,8 @@ An implementation with a native tier (Rust) compiles hot functions to machine co
 by default; `--no-native` keeps `run` in its bytecode VM. Results, output, error codes, messages and
 stack traces are the same either way. Environment variables for testing it, which other
 implementations ignore: `LOCUS_NATIVE=off` is `--no-native`; `LOCUS_NATIVE=all` compiles every
-function at its first call, in `run` and `test`, with or without `--release`, so the conformance suite
+function at its first call (without `--release`, those that note where a `None` or `Err` came from stay
+in the VM), in `run` and `test`, with or without `--release`, so the conformance suite
 runs through the native tier; `LOCUS_NATIVE_STATS=1` prints to stderr which functions were compiled
 and which instructions ran most often through the VM from native code; `LOCUS_NATIVE_BUDGET=n` sets
 how much VM work a function does before it is compiled.
@@ -53,7 +54,8 @@ One JSON object per line on stdout. Every object has a `kind`.
 {"kind":"error","file":"f.loc","def":"part1","code":"E-RT-INDEX","message":"...","stack":[...]}
 ```
 
-- `code` values come from `errors.md`. Conformance compares codes, never message text.
+- `code` values come from `errors.md`. Conformance compares codes, and message text only where a `fail/`
+  file asks for it with `// message: text` lines (some diagnostic's or runtime error's whole message).
 - A `test` with status `error` carries the runtime error's `code`, `message` and `stack`, innermost
   first. `fail` means the test's value was `false`. When the test ended in `a == b`, `detail` shows
   both sides.

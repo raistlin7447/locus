@@ -477,6 +477,8 @@
      LLM writes a check.
   2. Diagnostic: when `unwrap` (or a test) meets a None that came up through `?` or `return None`, say where
      it was made (`None from return at day09.loc:158, through search`). Would have saved the 4 trace runs.
+     Done: `unwrap called on None (returned by propagate at line 158, then by search)`, also for
+     `let Some(..)` and `fail` in a `None` arm; default mode only (DESIGN.md decisions).
   3. Rust native tier: lower `Int * Pos` (600k slow-path calls in `ek`) and `-Pos` (960k in `fits`'s lambda),
      and find why `pick` and `search` stay in the VM. Rust VM is 111 / 45 ms against Claude's Rust 10 / 5.
 

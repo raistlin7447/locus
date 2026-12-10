@@ -261,7 +261,9 @@ func registerCore() {
 		}
 		return Unit
 	})
-	def("fail", 1, 1, func(vm *VM, a []Value) Value { panic(rtErr("E-RT-FAIL", "%s", Display(a[0]))) })
+	def("fail", 1, 1, func(vm *VM, a []Value) Value {
+		panic(rtErr("E-RT-FAIL", "%s%s", Display(a[0]), vm.provValueNote()))
+	})
 	def("pair", 2, 2, func(vm *VM, a []Value) Value { return pair(a[0], a[1]) })
 	def("unwrap", 1, 1, func(vm *VM, a []Value) Value {
 		if a[0].K() == KData {
@@ -269,9 +271,9 @@ func registerCore() {
 			case "Some", "Ok":
 				return a[0].field(0)
 			case "None":
-				panic(rtErr("E-RT-UNWRAP", "unwrap called on None"))
+				panic(rtErr("E-RT-UNWRAP", "unwrap called on None%s", provParen(vm.provNote())))
 			case "Err":
-				panic(rtErr("E-RT-UNWRAP", "unwrap called on Err(%s)", Show(a[0].field(0))))
+				panic(rtErr("E-RT-UNWRAP", "unwrap called on Err(%s)%s", Show(a[0].field(0)), provParen(vm.provNote())))
 			}
 		}
 		panic(typeErr("unwrap", "an Option or Result", a[0]))

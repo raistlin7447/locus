@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- A runtime failure on a `None` or `Err` says where it was made (AoC 2026 day 9): without `--release`,
+  `unwrap called on None (returned by propagate at line 158, then by search)`, and the same note
+  on `let Some(..)` / `let Ok(..)` and on `fail` in a `None` / `Err` arm. Both implementations;
+  `fail/rt_provenance.loc`, `fail/rt_provenance_release.loc`. Conformance `fail/` files may require an
+  error's whole message with `// message: text` lines.
 - Faster `slice` of a Text. Rust's native tier cuts a short ASCII Text inline and calls a direct helper
   for other ASCII Texts, which reuses a long temporary nobody else holds (`slice(s ++ s, 1, -1)`); Go
   takes the result's object from the slab text-pattern captures use. AoC 2025 day 2 by brute force,

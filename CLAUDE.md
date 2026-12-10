@@ -15,7 +15,8 @@ and when they pull apart, ask first what an LLM writing Locus would expect and g
 - `tests/conformance/`: implementation-neutral programs. `pass/*.loc` must pass `locus test`;
   `fail/*.loc` start with `// expect: E-CODE` and must produce that code. A `pass/` file may start
   with `// flags: --release` to run with those flags, and a `fail/` file may have that line second.
-  A `fail/` file's `// fix: text` lines require a diagnostic whose `fix` contains that text.
+  A `fail/` file's `// fix: text` lines require a diagnostic whose `fix` contains that text, and its
+  `// message: text` lines a diagnostic or runtime error whose whole message is that text.
   `tools/X.expect` scripts `locus` commands (query, view, rename, test) against a copy of `X.loc`.
 - `impl/go/`: the Go implementation (Go 1.25, stdlib only).
 - `impl/rust/`: the Rust implementation of the same language (front end, checker, VM, stdlib, query
