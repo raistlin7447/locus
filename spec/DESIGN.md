@@ -903,9 +903,12 @@ level again, so `layoutPad` at the end of value.go keeps `run` on the boundary. 
 `go tool nm bin\go\locus.exe` for `lang.(*VM).run` after changing the package. Linking with
 `-funcalign=64` keeps every function aligned instead: days 3 and 9 ran 1-2% faster than before, but
 day 7 default mode ran 6% slower in its linear solver, whose code is unchanged, so it was not taken.
-What is left: day 7 parts 1-2 are 0-3% slower and day 5 part 2 2.5-4% slower. Go benchmarks of
-`get`/`getOrPut` on the same Text and Int keys run level against the old source, so that is code
-placement in the VM, not the key path.
+On the branch alone, day 7 parts 1-2 stayed 0-3% slower and day 5 part 2 2.5-4% slower, while Go
+benchmarks of `get`/`getOrPut` on the same Text and Int keys ran level against the old source. Merged
+into main with `shortest` and the other day 10 changes, which add code but leave the key path as it
+was, both days are level against the old binary (within 1%, interleaved in the same session in which
+the branch's binary was still 2-5% slower), and `run` is still on the boundary. So it was code
+placement, not the key path, and there is nothing to fix.
 
 ### `slice` of a Text (AoC 2025 day 2, both implementations)
 

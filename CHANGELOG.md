@@ -19,9 +19,10 @@
   Fracs, records not packed into a word) with a structural 64-bit hash confirmed by structural equality, instead of
   writing each key out as text with `fmt` (DESIGN.md "Composite map keys"). Equality is unchanged.
   Rust already hashed structurally. AoC 2026 day 10 part 2, release, warm: 1412 to 681 ms. Every other
-  AoC 2026 day and AoC 2025 days 1-2 are level, except day 7 (0-3% slower) and day 5 part 2 (2.5-4%
-  slower). Benchmarks of the key path on their keys are level, so that is code placement.
-  `pass/composite_keys.loc`.
+  AoC 2026 day and AoC 2025 days 1-2 are level on main against the binary from before the day 10
+  merges. On the branch alone day 7 was 0-3% and day 5 part 2 2.5-4% slower; merged, with the same key
+  code, both are level (day 5 part 2 within 1%, day 7 averaging +0.3% over four runs), so that was code
+  placement. `pass/composite_keys.loc`.
 - `locus run`'s input and `read_file` read each `\r\n` as `\n`, as `"""` text already did, so
   `split(input, "\n\n")` gives the blank-line sections of a CRLF file too (it gave one section, while
   tests on a `"""` example passed). STDLIB.md says so beside `split` (DESIGN.md "Text from a file has

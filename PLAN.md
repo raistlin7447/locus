@@ -558,8 +558,11 @@
      Done: Go hashes such keys structurally and confirms with structural equality, building no text
      (DESIGN.md "Composite map keys"); Rust already did. Part 2, release, warm, interleaved medians:
      1412 to 681 ms. Days 3 and 9 slowed 2-5% because `(*VM).run` moved off a 64-byte boundary;
-     `layoutPad` puts it back. Left: day 7 0-3% and day 5 part 2 2.5-4% slower, with the key path
-     level in Go benchmarks on their keys (code placement).
+     `layoutPad` puts it back. The branch left day 7 0-3% and day 5 part 2 2.5-4% slower, with the
+     key path level in Go benchmarks on their keys. On main after the merges (7aa60a1), same key code,
+     both are level against 331afdd, interleaved in the same session in which the branch's binary was
+     still 2-5% slower: day 5 part 2 0.99-1.01, day 7 averaging 1.003 over four runs (each part and mode
+     within -2.7% to +3.9%). Code placement, so nothing to fix; every other day level too.
   3. Rust native tier: `broadcast_moves`'s closures (`h`, the `map` lambda inside it) did not compile
      (`LOCUS_NATIVE_STATS`: 5 of 14 functions), so 895k closure `Call`s, 640k `Mut`s (Map set, Heap push with
      List keys) and 1.02M `JmpCmp Ne` on two List[Int] take the slow path.
