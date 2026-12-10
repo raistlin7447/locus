@@ -332,6 +332,7 @@ func runFile(file, input string, o opts) int {
 		fmt.Fprintf(os.Stderr, "cannot read input: %v\n", err)
 		return 1
 	}
+	text := lang.FileText(data)
 	ran := false
 	for i, name := range []string{"part1", "part2"} {
 		if o.part != 0 && o.part != i+1 {
@@ -346,7 +347,7 @@ func runFile(file, input string, o opts) int {
 		times := make([]float64, 0, max(o.repeat, 1))
 		for r := 0; r < max(o.repeat, 1) && err == nil; r++ {
 			start := nowTicks()
-			v, err = vm.CallName(name, lang.Text(string(data)))
+			v, err = vm.CallName(name, lang.Text(text))
 			times = append(times, elapsedMs(start))
 		}
 		sort.Float64s(times)

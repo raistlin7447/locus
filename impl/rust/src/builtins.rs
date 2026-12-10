@@ -428,10 +428,21 @@ fn b_print(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     Ok(Value::Unit)
 }
 
+/// The Text a program gets from a file (`locus run`'s input, `read_file`): each "\r\n" reads as "\n",
+/// so `split(t, "\n\n")` finds the blank lines of a CRLF file too.
+pub fn file_text(b: &[u8]) -> String {
+    let s = String::from_utf8_lossy(b);
+    if s.contains("\r\n") {
+        s.replace("\r\n", "\n")
+    } else {
+        s.into_owned()
+    }
+}
+
 fn b_read_file(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     let path = arg_text(vm, "read_file", &a[0])?;
     Ok(match std::fs::read(path) {
-        Ok(b) => Value::data(OK_ID, vec![Value::string(String::from_utf8_lossy(&b).into_owned())]),
+        Ok(b) => Value::data(OK_ID, vec![Value::string(file_text(&b))]),
         Err(e) => Value::data(ERR_ID, vec![Value::string(format!("open {path}: {e}"))]),
     })
 }

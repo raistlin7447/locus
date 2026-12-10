@@ -447,7 +447,7 @@ fn run_prog(vm: &mut Vm, prog: &Program, file: &str, input: Option<&str>, o: &Op
         }
     };
     let data = match std::fs::read(&input_path) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Ok(b) => builtins::file_text(&b),
         Err(e) => {
             eprintln!("cannot read input: open {input_path}: {e}");
             return 1;

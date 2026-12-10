@@ -22,6 +22,11 @@
   AoC 2026 day and AoC 2025 days 1-2 are level, except day 7 (0-3% slower) and day 5 part 2 (2.5-4%
   slower). Benchmarks of the key path on their keys are level, so that is code placement.
   `pass/composite_keys.loc`.
+- `locus run`'s input and `read_file` read each `\r\n` as `\n`, as `"""` text already did, so
+  `split(input, "\n\n")` gives the blank-line sections of a CRLF file too (it gave one section, while
+  tests on a `"""` example passed). STDLIB.md says so beside `split` (DESIGN.md "Text from a file has
+  `\n` line endings"). `tools/` scripts get `X_input.txt` copied beside `X.loc`.
+  `pass/blank_line_sections.loc`, `tools/sections.expect`.
 - Rust's native tier on AoC 2026 day 9 as committed (masks, 64-entry tables, `back(k)`, `for k, d in
   dirs`, `g.neighbors(p)`, duplicate pushes): `for q in neighbors(g, p)` and `neighbors8` loop without
   building the List (`GridFn::Near`; a `var` grid the body may change keeps the builtin); `xs[i]` of a

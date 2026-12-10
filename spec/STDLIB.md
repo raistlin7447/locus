@@ -10,7 +10,7 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | Function | Result |
 | --- | --- |
 | `lines(t)` | `List[Text]`, split on `\n`/`\r\n`, no trailing empty line |
-| `split(t, sep)`, `words(t)` | split on a separator / on runs of whitespace |
+| `split(t, sep)`, `words(t)` | split on a separator / on runs of whitespace; `split(input, "\n\n")` gives blank-line sections (`trim` first if blank lines trail) |
 | `trim(t)`, `upper(t)`, `lower(t)`, `reverse(t)` | `Text` |
 | `chars(t)` | `List[Text]` of code points |
 | `ints(t)` | every integer in the text, with `-` signs: `ints("x=-3,y=4") == [-3, 4]`; a `-` right after a digit separates: `ints("7-8") == [7, 8]` |
@@ -22,6 +22,9 @@ as a value (`map(chars)`, `fold(xs, 0, max)`) takes its form from how it is call
 | `join(seq, sep)` | `Text`, elements converted with `str` |
 | `char_code(t)`, `from_char_code(n)` | code point conversions |
 | `str(x)` / `show(x)` | display text / Locus literal (text quoted); `str(2.0) == "2.0"`, `str(1000000.0) == "1e+06"` |
+
+Text read from a file (the input `locus run` passes, `read_file`) has `\n` line endings, as `"""` text
+does: each `\r\n` in the file arrives as `\n`.
 
 ## Lists and sequences
 Every function here that reads `xs` (not the **mut** ones) takes any Seq: `ids.sum()` on a Set,
