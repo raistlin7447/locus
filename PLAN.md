@@ -532,6 +532,27 @@
   on both binaries (in-process medians; day 4 part 2 9.4 to 8.2 ms, day 3 part 2 13.7 to 13.0), except
   Go day 6 part 1 in release, 1.54 to 1.60 ms, whose bytecode and VM source are unchanged (default mode
   1.53 to 1.51): binary layout.
+- Day 10 (robots in walled-off mazes: part 1 a min-cost robot/shelter matching, part 2 the fewest
+  broadcast moves until every robot sits on a shelter at once): no friction. 5 commands, 0 mistakes, answers
+  at 0:38 and 0:43 (Python 7:22 with 3 failed test runs, Rust 1:39). Release: Rust tier 389 ms, Go 1.45 s,
+  Python 1.14 s, Claude's Rust 53.6 s. Part 2 is the puzzle DESIGN.md's `bfs` note waited for: a joint
+  state space too large to explore whole. Claude's Rust ran a plain BFS to the first goal layer (53 s native);
+  Python and Locus wrote A* by hand (Locus: 25 lines with a Heap, a best-g Map and the stale-entry check;
+  Python's bound is the exact cost of the worst pair of robots, so it expands fewer states).
+  Findings, ranked:
+  1. A goal-directed search builtin, e.g. `shortest(start, next, done)` (BFS that stops at the first state
+     where `done`, `Option[Int]`) and the same with a lower bound `h` (A*). The hand-written A* has the traps
+     `bfs` was added to remove (stale heap entries, when to test the goal, a consistent bound), and a native
+     search would hash states in Rust rather than in the VM.
+  2. Go: `encode` (value.go) formats every Int map/set key with `fmt.Fprintf("%d:%d")`; on part 2 (List[Int]
+     keys in `best`) `encode` is 29% of the profile, `fmt` most of that. `strconv.AppendInt` into the
+     builder (or a hash of List[Int] that skips text) should take a quarter off Go's 1.45 s.
+  3. Rust native tier: `broadcast_moves`'s closures (`h`, the `map` lambda inside it) did not compile
+     (`LOCUS_NATIVE_STATS`: 5 of 14 functions), so 895k closure `Call`s, 640k `Mut`s (Map set, Heap push with
+     List keys) and 1.02M `JmpCmp Ne` on two List[Int] take the slow path.
+  4. Doc/stdlib, smaller: splitting the input on blank lines took a 17-line helper (`lines` + `trim(line) ==
+     ""`), where Python wrote `text.strip().split("\n\n")`; `split(t, "\n\n")` breaks on CRLF input. A
+     CRLF-safe `paragraphs(t)` (or `split` treating `"\n"` as `\r?\n`) would save it.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
