@@ -1,9 +1,9 @@
 # Changelog
 
 ## Unreleased
-- Rust's native tier lowers small defs (at most 64 instructions, no call of a def, no loop) into their
-  callers, and runs `xs.contains(x)` on a List inline for an x without an object (DESIGN.md "Native
-  tier"). AoC 2026 day 9, release, median of 10: part 1 68 to 41 ms, part 2 23 to 20; 3M calls of a
+- Rust's native tier lowers small defs (at most 64 instructions, no call, no loop) into their callers,
+  runs `xs.contains(x)` on a List inline for an x without an object, and builds Ranges and grows a full
+  List's `Append` without the VM (DESIGN.md "Native tier"). AoC 2026 day 9, release, median of 10: part 1 68 to 41 ms, part 2 23 to 20; 3M calls of a
   small def 64 to 44 ms. `pass/native_inline_release.loc`, `fail/rt_inlined_def_release.loc`.
 - A List, record or constructor literal of literals (`[Pos(-1, 0), Pos(1, 0)]`) is built once, when
   its def is compiled, and shared; value semantics copy it before a change. A lambda written in place

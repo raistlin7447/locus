@@ -81,3 +81,19 @@ test inlined_defs
     a + b + c
   end do).sum()
 end inlined_defs
+
+def ranges(n: Int) -> Int
+body
+  var total = 0
+  for i in 0..n do
+    let r = 0..(i % 5)
+    let s = (i % 3)..=(i % 4)
+    total += r.length() + s.length() + (0..i % 7).map(_ * 2).sum() + (0..i % 40).filter(_ > 2).length()
+  end for
+  total
+end ranges
+
+test ranges_and_growing_lists
+  ranges(3000) == 90668 and (0..300).map(_ + 1).length() == 300 and (5..2).length() == 0
+    and (-3..=-3).length() == 1 and (2..=4).map(_ * 3) == [6, 9, 12]
+end ranges_and_growing_lists

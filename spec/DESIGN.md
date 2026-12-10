@@ -1002,13 +1002,18 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   deep recursion behaves as before. Values keep the VM's ownership: a copy increments a reference count,
   an overwrite releases the old value, and a return releases every register.
 - **Small defs are lowered into their callers** (`inline_def`). A def of at most 64 instructions that
-  calls no def and has no loop is compiled in place at each call, within 640 such instructions per
-  function: its instructions are lowered with `Lower`'s per-proto state (proto, registers, blocks,
+  calls nothing (no def, builtin or function value) and has no loop is compiled in place at each call,
+  within 640 such instructions per function: its instructions are lowered with `Lower`'s per-proto state (proto, registers, blocks,
   exits) swapped for its own, on a spill area of its own in the caller's frame, so a slow path runs the
   VM's handler on its registers and an error adds its frame and then the caller's, as a native call
   does. The checks of a call's depth stay (when one fails, the VM makes the call). A native call costs
-  about 7 ns (3M calls of day 9's `ek`: 64 to 44 ms; the same arithmetic written in place, 29 to 34);
-  day 9 itself gained little, since its calls were a small part of its time.
+  about 7 ns: 3M calls of day 9's `ek` went from 64 to 44 ms (its arithmetic written in place takes
+  about 30). Day 9 itself gained little, since its calls were a small part of its time. A def that
+  calls builtins spends its time in them, and lowering it again costs compile time that a short part
+  waits for: day 5's `press` (30 instructions, mostly builtin calls) in its `bfs` lambda took that
+  lambda's compile from 0.5 to 1.6 ms and part 2 from 4.3 to 4.8 ms, so such defs keep their calls.
+- **`Range` and a full List's `Append`** run natively (a helper builds the Range; a full List grows
+  in place through `h_grow`, as `push` does) instead of through the VM.
 - **`xs.contains(x)` on a List** compares words in a loop when x has no object (a Bool, Int, short
   Text, packed record or `Some`, a constructor without fields): equal values of those kinds have the
   same variant and the same words less padding, so each element is compared under a mask for x's kind.

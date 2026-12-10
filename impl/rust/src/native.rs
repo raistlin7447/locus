@@ -691,6 +691,11 @@ extern "sysv64" fn h_grow(l: *mut Value) -> W {
     W { lo: 0, hi: 0 }
 }
 
+/// The Range lo..hi (`Op::Range`, whose bounds native code checked and made exclusive).
+extern "sysv64" fn h_range(lo: i64, hi: i64) -> W {
+    give(Value::range(lo, hi))
+}
+
 /// A List of the n values from start, which it moves out (`Op::List`).
 extern "sysv64" fn h_list(start: *mut Value, n: u64) -> W {
     // SAFETY: native code passes n registers of its spill area.
@@ -2733,7 +2738,13 @@ impl Lower<'_> {
                 let len = self.load(vec, self.lay.vec_len);
                 let cap = self.load(vec, self.lay.vec_cap);
                 let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
-                self.guard(room, slow);
+                let (grow, put) = (self.b.create_block(), self.b.create_block());
+                self.brif(room, put, grow);
+                self.goto(grow);
+                let la = self.slot_addr(list);
+                self.helper(h_grow as *const (), self.sigs.w1, &[la]);
+                self.jump(put);
+                self.goto(put);
                 let (xlo, xhi) = self.get(x);
                 let data = self.load(vec, self.lay.vec_ptr);
                 let off = self.b.ins().ishl_imm_s(len, 4);
@@ -2768,6 +2779,20 @@ impl Lower<'_> {
                 let lt = self.b.ins().icmp(IntCC::SignedLessThan, x, y);
                 self.branch_unless(i, lt, t, slow);
                 return true;
+            }
+            Op::Range { dst, lo, hi, incl } => {
+                let slow = self.b.create_block();
+                let l = self.int(lo, slow);
+                let mut h = self.int(hi, slow);
+                if incl {
+                    // `..=` ends one past hi, saturating as the VM's does.
+                    let h1 = self.b.ins().iadd_imm_s(h, 1);
+                    let top = self.b.ins().icmp_imm_s(IntCC::Equal, h, i64::MAX);
+                    h = self.b.ins().select(top, h, h1);
+                }
+                let r = self.helper(h_range as *const (), self.sigs.w2, &[l, h]);
+                self.set(dst, r[0], r[1]);
+                self.join(i, slow);
             }
             Op::RangeNext { c, end, top, exit } => {
                 let slow = self.b.create_block();
@@ -3807,8 +3832,10 @@ impl Lower<'_> {
         self.goto(done);
     }
 
-    /// Whether a call of proto is lowered in place: a small def that calls no def itself and has no loop
-    /// (so it cannot recurse, and its code is about the size of a call), within the function's budget.
+    /// Whether a call of proto is lowered in place: a small def that calls nothing (so it cannot recurse,
+    /// and the call is a real part of its cost: a def that calls a builtin spends its time there, and
+    /// lowering it again costs compile time a short part waits for) and has no loop, within the
+    /// function's budget.
     fn can_inline(&self, proto: u32) -> bool {
         let c = &self.prog.protos[proto as usize];
         let n = c.code.len();
@@ -3817,10 +3844,9 @@ impl Lower<'_> {
             && self.inlined + n <= INLINE_BUDGET
             && proto != self.pid
             && (self.release || !(c.prov_ret || !c.prov_sites.is_empty()))
-            && c.code
-                .iter()
-                .enumerate()
-                .all(|(j, op)| !matches!(op, Op::CallDef { .. }) && !is_back_edge(op, j))
+            && c.code.iter().enumerate().all(|(j, op)| {
+                !matches!(op, Op::CallDef { .. } | Op::CallB { .. } | Op::Call { .. }) && !is_back_edge(op, j)
+            })
     }
 
     fn swap_frame(&mut self, fp: &mut Frame) {
