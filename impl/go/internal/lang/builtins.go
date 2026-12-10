@@ -1576,7 +1576,7 @@ func shortestFrom(vm *VM, starts []Value, a []Value) Value {
 	var keys []Value
 	if len(a) == 3 {
 		for _, s := range starts {
-			if _, seen := idx.getOrPut(s, len(keys)); !seen {
+			if _, seen := idx.getOrPut(s, len(keys), keys); !seen {
 				keys = append(keys, share(s))
 				if done(s) {
 					return some(Int(0))
@@ -1587,7 +1587,7 @@ func shortestFrom(vm *VM, starts []Value, a []Value) Value {
 			hi := len(keys)
 			for i := lo; i < hi; i++ {
 				for _, y := range seq("shortest", vm.call1(next, share(keys[i]))) {
-					if _, seen := idx.getOrPut(y, len(keys)); !seen {
+					if _, seen := idx.getOrPut(y, len(keys), keys); !seen {
 						keys = append(keys, share(y))
 						if done(y) {
 							return some(Int(d))
@@ -1603,7 +1603,7 @@ func shortestFrom(vm *VM, starts []Value, a []Value) Value {
 	var g, hv []int64
 	var q astarQueue
 	add := func(s Value, gs int64) {
-		i, seen := idx.getOrPut(s, len(keys))
+		i, seen := idx.getOrPut(s, len(keys), keys)
 		switch {
 		case !seen:
 			i = len(keys)
