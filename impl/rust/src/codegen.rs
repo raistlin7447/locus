@@ -938,6 +938,50 @@ impl<'a, 'm> Gen<'a, 'm> {
             );
             return;
         }
+        if let (Some(op), [ix], ExprKind::Index { x: root, .. }) = (op, idxs.as_slice(), &target.kind) {
+            // `g[p] op= v` on a Grid and `xs[i] op= v` on a List: the index once, the element read as
+            // `g[p]` reads it, then set as `g[p] = w` sets it (so as fast as writing that out).
+            let ty = self.ty_name(root);
+            let grid = ty.as_deref() == Some("Grid");
+            if grid || (ty.as_deref() == Some("List") && self.scalar(ix) == Scalar::Int) {
+                let i = self.alloc();
+                self.expr_to(ix, i);
+                let old = self.alloc();
+                if grid {
+                    let f = GridFn::At;
+                    let (a, b, c, d) = (l.reg, i, NO_REG, NO_REG);
+                    self.emit(
+                        pos,
+                        Op::Grid {
+                            f,
+                            dst: old,
+                            a,
+                            b,
+                            c,
+                            d,
+                        },
+                    );
+                } else {
+                    self.emit(pos, Op::IndexL { dst: old, x: l.reg, i });
+                }
+                self.note_kind(self.scalar(target), old);
+                let r = self.expr_any(x);
+                let dst = self.alloc();
+                if !self.pos_arith(pos, op, target, old, r, dst) {
+                    self.binop_regs(pos, op, self.scalar(target), self.scalar(x), old, r, dst);
+                }
+                self.note_kind(self.scalar(target), dst);
+                self.emit(
+                    pos,
+                    Op::SetIndex {
+                        root: l.reg,
+                        i,
+                        v: dst | TAKE,
+                    },
+                );
+                return;
+            }
+        }
         let n = idxs.len();
         let mut path = vec![];
         for ix in &idxs {
@@ -1180,8 +1224,12 @@ impl<'a, 'm> Gen<'a, 'm> {
 
     fn expr_to(&mut self, e: &Expr, dst: Reg) {
         self.expr_to_raw(e, dst);
-        // For the native tier: the instruction that wrote e's value has its static kind.
-        let kind = match self.scalar(e) {
+        self.note_kind(self.scalar(e), dst);
+    }
+
+    /// For the native tier: the instruction just emitted, if it wrote dst, has the static kind s.
+    fn note_kind(&mut self, s: Scalar, dst: Reg) {
+        let kind = match s {
             Scalar::Int => Kind::Int,
             Scalar::Float => Kind::Float,
             Scalar::Bool => Kind::Bool,

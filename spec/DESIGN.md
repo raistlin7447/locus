@@ -1055,6 +1055,16 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   lambda's compile from 0.5 to 1.6 ms and part 2 from 4.3 to 4.8 ms, so such defs keep their calls.
 - **`Range` and a full List's `Append`** run natively (a helper builds the Range; a full List grows
   in place through `h_grow`, as `push` does) instead of through the VM.
+- **A release is inline unless it frees.** An overwrite or a return releases what a register held: a
+  reference count above one is decremented in place (what `Rc::drop` does when others remain), and only
+  the last reference calls the runtime to free the object. Every release of a collection had been a
+  call, 7% of day 9 part 1. `is_empty` and `length` of a List read its length word: the builtin call,
+  which clones and drops the List, was 9% of day 9 part 1 (`while not stack.is_empty()`).
+- **`x[i] op= v` on a Grid or List element** is compiled, in both implementations, as `x[i] = x[i] op v`
+  would be with the index evaluated once: the typed element read, the operator, the plain element
+  write. The generic read and `__set_index` it used before have no inline lowering, so day 9's
+  `on[p] |= b` ran through the VM (part 2 16.1 to 11.3 ms with the release change above). A Map element
+  keeps the generic path, whose helpers already handle its default.
 - **`xs.contains(x)` on a List** compares words in a loop when x has no object (a Bool, Int, short
   Text, packed record or `Some`, a constructor without fields): equal values of those kinds have the
   same variant and the same words less padding, so each element is compared under a mask for x's kind.

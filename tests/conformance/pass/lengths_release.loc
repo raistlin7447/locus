@@ -1,0 +1,48 @@
+// flags: --release
+// `is_empty` and `length` in loops the Rust native tier compiles: a List's are read inline, and every
+// other kind of value goes to the builtin.
+
+def drain(n: Int) -> Int
+body
+  var stack = [0]
+  var seen = 0
+  while not stack.is_empty() do
+    let x = stack.pop()
+    seen += 1
+    if x < n then
+      stack.push(x + 1)
+      if x % 3 == 0 then
+        stack.push(n)
+      end if
+    end if
+  end while
+  seen + stack.length()
+end drain
+
+def kinds(n: Int) -> Int
+body
+  var total = 0
+  var m = empty_map(0)
+  var s = empty_set()
+  for i in 0..n do
+    m[i % 5] += 1
+    s.add(i % 3)
+    let t = repeat("ab", i % 4)
+    total += t.length() + m.length() + s.length()
+    if t.is_empty() or m.is_empty() or s.is_empty() then
+      total += 1000
+    end if
+    total += [i, i].length() + ([i] ++ [i]).length()
+  end for
+  total
+end kinds
+
+test drained
+  drain(3000) == 4001
+end drained
+
+test every_kind
+  // Texts 2 * (0 + 1 + 2 + 3) * 500, the Map 1 + 2 + 3 + 4 + 5 * 1996, the Set 1 + 2 + 3 * 1998, 500 empty
+  // Texts, two Lists of 2.
+  kinds(2000) == 6000 + 9990 + 5997 + 500 * 1000 + 2000 * 4
+end every_kind

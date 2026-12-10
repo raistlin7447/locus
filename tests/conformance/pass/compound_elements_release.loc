@@ -1,0 +1,155 @@
+// flags: --release
+// `x[i] op= v` on an element of a Grid, a List and a Map with a default, for every operator, in loops
+// the Rust native tier compiles. The index is evaluated once.
+
+def grid_ops(n: Int) -> List[Int]
+body
+  var g = grid(2, 3, 1)
+  for i in 0..n do
+    let p = Pos(i % 2, i % 3)
+    g[p] += i
+    g[p] -= 1
+    g[p] *= 3
+    g[p] /= 2
+    g[p] %= 1000003
+    g[p] |= 1 << (i % 5)
+    g[p] &= ~4
+    g[p] ^= 9
+    g[p] <<= 2
+    g[p] >>= 1
+  end for
+  flat(g)
+end grid_ops
+
+def flat(g: Grid[Int]) -> List[Int]
+body
+  var out = []
+  for _, x in g do
+    out.push(x)
+  end for
+  out
+end flat
+
+def list_ops(n: Int) -> List[Int]
+body
+  var xs = repeat(1, 5)
+  for i in 0..n do
+    let k = i % 5
+    xs[k] += i
+    xs[k] -= 1
+    xs[k] *= 3
+    xs[k] /= 2
+    xs[k] %= 1000003
+    xs[k] |= 1 << (i % 5)
+    xs[k] &= ~4
+    xs[k] ^= 9
+    xs[k] <<= 2
+    xs[k] >>= 1
+  end for
+  xs
+end list_ops
+
+// The same steps written out as `x = x op v`.
+def step(v: Int, i: Int) -> Int
+body
+  var x = v
+  x = x + i
+  x = x - 1
+  x = x * 3
+  x = x / 2
+  x = x % 1000003
+  x = x | 1 << (i % 5)
+  x = x & ~4
+  x = x ^ 9
+  x = x << 2
+  x = x >> 1
+  x
+end step
+
+// Grid cell Pos(i % 2, i % 3) in reading order, or List element i % 5.
+def written_out(n: Int, as_grid: Bool) -> List[Int]
+body
+  var xs = repeat(1, if as_grid then 6 else 5 end if)
+  for i in 0..n do
+    let k = if as_grid then i % 2 * 3 + i % 3 else i % 5 end if
+    xs[k] = step(xs[k], i)
+  end for
+  xs
+end written_out
+
+def map_ops(n: Int) -> Map[Int, Int]
+body
+  var m = empty_map(0)
+  for i in 0..n do
+    m[i % 7] += i
+    m[i % 7] |= 1 << (i % 3)
+  end for
+  m
+end map_ops
+
+def pos_cells(n: Int) -> Grid[Pos]
+body
+  var g = grid(2, 2, Pos(0, 0))
+  for i in 0..n do
+    g[Pos(i % 2, 0)] += Pos(1, i)
+    g[Pos(1, i % 2)] -= Pos(0, 1)
+  end for
+  g
+end pos_cells
+
+test grid_elements_match_written_out
+  grid_ops(3000) == written_out(3000, true)
+end grid_elements_match_written_out
+
+test list_elements_match_written_out
+  list_ops(3000) == written_out(3000, false)
+end list_elements_match_written_out
+
+def map_written_out(n: Int) -> Map[Int, Int]
+body
+  var m = empty_map(0)
+  for i in 0..n do
+    m[i % 7] = m[i % 7] + i
+    m[i % 7] = m[i % 7] | 1 << (i % 3)
+  end for
+  m
+end map_written_out
+
+test map_elements_with_a_default
+  let m = map_ops(3000)
+  m.length() == 7 and m == map_written_out(3000)
+end map_elements_with_a_default
+
+test pos_elements
+  let g = pos_cells(1000)
+  g[Pos(0, 0)] == Pos(500, 249500) and g[Pos(1, 0)] == Pos(500, 249500)
+    and g[Pos(0, 1)] == Pos(0, 0) and g[Pos(1, 1)] == Pos(0, -500)
+end pos_elements
+
+test text_elements
+  var g = grid("ab\ncd")
+  g[Pos(1, 0)] ++= "x"
+  var xs = ["a", "b"]
+  xs[1] ++= "y"
+  g[Pos(1, 0)] == "cx" and xs == ["a", "by"]
+end text_elements
+
+test index_evaluated_once
+  var xs = [10, 20, 30]
+  var at = [0, 2]
+  xs[at.pop()] += 5
+  var g = grid(1, 2, 0)
+  var ps = [Pos(0, 0), Pos(0, 1)]
+  g[ps.pop()] |= 6
+  xs == [10, 20, 35] and at == [0] and flat(g) == [0, 6] and ps == [Pos(0, 0)]
+end index_evaluated_once
+
+test copies_stay_apart
+  var g = grid(1, 2, 1)
+  let before = g
+  g[Pos(0, 1)] <<= 3
+  var xs = [1, 2]
+  let old = xs
+  xs[0] ^= 3
+  flat(before) == [1, 1] and flat(g) == [1, 8] and old == [1, 2] and xs == [2, 2]
+end copies_stay_apart

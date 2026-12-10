@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- `x[i] op= v` on a Grid or a List element compiles as `x[i] = x[i] op v` would (the index once, then
+  the typed read and the plain element write) instead of a generic read and the `__set_index` builtin,
+  in both implementations; Maps keep their path. In Rust's native tier the old form ran every such
+  assignment through the VM (AoC 2026 day 9's `on[p] |= b`: 19k slow paths a run in `propagate`).
+  Rust's native tier also releases a shared value inline (a reference count above one is decremented in
+  place; only the last reference calls the runtime), and answers `is_empty` and `length` of a List from
+  its length word. Day 9, release, median of 10: Rust part 1 10.5 to 8.9 ms, part 2 16.1 to 11.3; Go part
+  2 86 to 83. `pass/compound_elements_release.loc`, `pass/lengths_release.loc`,
+  `fail/rt_compound_index_release.loc`.
 - Rust's `run --release` reuses the native code an earlier run of the same program compiled: each run
   saves what it compiled in the user's cache directory (`%LOCALAPPDATA%\locus\cache`, 64 MB at most),
   and the next run starts with it, so those functions are native from their first call

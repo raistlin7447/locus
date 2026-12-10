@@ -583,6 +583,12 @@ enum MutOn {
 static CONTAINS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("contains").expect("contains is a builtin"));
 
+/// The indexes of `is_empty` and `length` in BUILTINS, which native code answers inline for a List.
+static IS_EMPTY: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("is_empty").expect("is_empty is a builtin"));
+static LENGTH: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("length").expect("length is a builtin"));
+
 /// The index of `to_int` in BUILTINS.
 static TO_INT: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("to_int").expect("to_int is a builtin"));
@@ -2342,14 +2348,23 @@ impl Lower<'_> {
         self.goto(done);
     }
 
-    /// Releases the value (lo, hi) if it holds an Rc.
+    /// Releases the value (lo, hi) if it holds an Rc: a shared one loses a reference inline (as Rc::drop
+    /// does when others remain); the last reference goes to h_drop, which frees the object.
     fn release_bits(&mut self, lo: V, hi: V) {
         let t = self.tag(lo);
         let rc = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, t, T_RC);
-        let rel = self.b.create_block();
+        let (rel, dec, last) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         let done = self.b.create_block();
         self.brif(rc, rel, done);
         self.goto(rel);
+        let n = self.load(hi, 0);
+        let shared = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, n, 1);
+        self.brif(shared, dec, last);
+        self.goto(dec);
+        let n1 = self.b.ins().iadd_imm_s(n, -1);
+        self.store(n1, hi, 0);
+        self.jump(done);
+        self.goto(last);
         self.call_h(h_drop as *const (), self.sigs.drop, &[lo, hi]);
         self.jump(done);
         self.goto(done);
@@ -3112,6 +3127,30 @@ impl Lower<'_> {
                     self.b.ins().ctz(x)
                 };
                 self.set_int(dst, r);
+                self.jump(done);
+                self.goto(slow);
+                self.call_b(i, dst, b, 1, a);
+                self.jump(done);
+                self.goto(done);
+            }
+            Op::CallB { dst, b, n: 1, a } if b as usize == *IS_EMPTY || b as usize == *LENGTH => {
+                // A List's length from its Vec; anything else is the call below.
+                let (slow, done) = (self.b.create_block(), self.b.create_block());
+                let (lo, hi) = self.rd(a[0]);
+                let c = self.is_tag(lo, T_LIST);
+                self.guard(c, slow);
+                let vec = self.b.ins().iadd_imm_s(hi, self.lay.list_val as i64);
+                let len = self.load(vec, self.lay.vec_len);
+                if a[0] & TAKE != 0 {
+                    self.def_unit(a[0]);
+                    self.release_bits(lo, hi);
+                }
+                if b as usize == *IS_EMPTY {
+                    let e = self.b.ins().icmp_imm_s(IntCC::Equal, len, 0);
+                    self.set_bool(dst, e);
+                } else {
+                    self.set_int(dst, len);
+                }
                 self.jump(done);
                 self.goto(slow);
                 self.call_b(i, dst, b, 1, a);

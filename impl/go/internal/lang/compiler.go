@@ -920,6 +920,26 @@ func (fs *funcState) assign(s *AssignStmt) {
 		fs.emit(s.Pos, OpSetIndex, l.slot)
 		return
 	}
+	if s.Op != "=" && len(idxs) == 1 && l.enumOf < 0 {
+		// `g[p] op= v` on a Grid and `xs[i] op= v` on a List: the index once, into a local, the element
+		// read as `g[p]` reads it, then set as `g[p] = w` sets it (so as fast as writing that out).
+		t := fs.tyAt(s.Target.(*Index).X)
+		list := t != nil && t.name == "List" && !t.rigid && fs.typeOf(idxs[0]) == tInt
+		if list || (t != nil && t.name == "Grid" && !t.rigid) {
+			i := fs.newSlot()
+			fs.expr(idxs[0])
+			fs.emit(s.Pos, OpStore, i)
+			if list {
+				fs.emit(s.Pos, OpIndexLL, l.slot, i)
+			} else {
+				fs.emit(s.Pos, OpLoad, i)
+				fs.emit(s.Pos, OpGridAt, 0, l.slot+1)
+			}
+			fs.value(s)
+			fs.emit(s.Pos, OpSetIndexL, l.slot, i)
+			return
+		}
+	}
 	if s.Op == "=" {
 		for _, ix := range idxs {
 			fs.expr(ix)

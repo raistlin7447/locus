@@ -1,0 +1,17 @@
+// expect: E-RT-INDEX
+// flags: --release
+// `g[p] op= v` outside the grid, in a loop the Rust native tier compiles: the VM's error, from reading g[p].
+// message: Pos(2, 0) is outside the grid of 2 rows and 3 columns (use get_or(g, p, default) or contains(g, p))
+
+def mark(n: Int) -> Grid[Int]
+body
+  var g = grid(2, 3, 0)
+  for i in 0..n do
+    g[Pos(i / 3000, i % 3)] |= 1 << (i % 7)
+  end for
+  g
+end mark
+
+test past_the_last_row
+  mark(10000).rows() == 2
+end past_the_last_row
