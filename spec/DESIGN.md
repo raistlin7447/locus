@@ -888,8 +888,9 @@ either binary does another. Its only dependencies are the Cranelift crates of th
 - **Common cases inline, everything else through the VM's own handler.** An instruction whose operands
   are the usual kinds (Ints, Bools, Floats, short Texts, packed records, Lists, Grids, `Pos`) runs
   inline: arithmetic with its overflow branch, comparisons and branches, List and Grid reads with their
-  bounds checks, `Pos` `+`/`-`, field reads of packed records, `Some`, small constructors, unique-List
-  writes and appends, loop steps, captured values, builtin calls (through a thin call, not the VM).
+  bounds checks, `Pos` `+`, `-`, `*`, negation and `==`, field reads of packed records, `Some`, small
+  constructors, unique-List and Grid writes, appends, `push` and `pop`, loop steps (also over a Grid),
+  captured values, builtin calls (through a thin call, not the VM).
   Objects whose layout Rust does not fix (records with objects, Maps, Sets) go through small runtime
   helpers rather than `Vm::step`: a field of a record or Pair with an object (any value, cloned), a Map's
   `m[k]` (with its default) and a List's, `m[k] = v` and `m[k] op= x` (the VM's `set_index`, so
@@ -971,6 +972,23 @@ VM's share while Cranelift starts (about 1 ms the first time) and compiles part 
 is bounded by its algorithm: 541,000 loop steps of about 7 ns (29 in the VM), each with a divide for `%`,
 and 1.5 million slots filled by `repeat`; Claude's Rust does far less work. With every function native,
 376 of the 381 functions in the conformance and AoC programs compile (the other 5 are never called).
+
+AoC 2026 day 9 (deducing pipe shapes on a grid of `Pos`) spent 2.6 million slow paths a run in
+instructions the tier left to `Vm::step`. Now inline: `k * p`, `p * k` and `-p` of a packed `Pos` (an
+overflow, or a field that leaves an i32, goes to the VM, which makes the unpacked `Pos` or the error);
+`p == q` and `p != q` branches on two packed `Pos`; `g[p] = x` on a Grid of its own; `for p in g` and
+`for p, x in g`; and `xs.push(x)` and `xs.pop()` on a List of its own (push grows a full List through a
+helper). Set `add` and `remove` call the builtin through a helper, and a closure is built by one, as list
+literals are. A `push`/`pop` loop had run slower native than in the VM (123 against 77 ms for 2 million
+of each), since every `Mut` went through `Vm::step`; now 8 ms. Day 9, median of 15: part 1 108 to 93 ms,
+part 2 39 to 25. Its `pick` and `search` never compile: `search` runs a handful of times (`propagate`
+forces nearly every link), so neither spends its budget, and compiling everything at its first call
+(`LOCUS_NATIVE_BUDGET=0`) gives the same times. Its 17 ms of compiling is all for hot functions
+(`propagate` 4 to 6 ms, `part2` 4 to 8, `deduce` 3.5 to 5, the rest under 2.5), on the background
+thread, so compiling more lazily would not help; cheaper compiles would. The rest of part 1 is the
+program's own work: `links(s)` builds a List at each of about a million calls (matching without one
+runs part 1 in 48 ms), and `dirs.all(fn(d) => do ... end do)` calls its lambda through the builtin,
+because codegen inlines only a lambda of one expression (a `for` loop instead saves 14 ms).
 
 What would close more of the gap, in order: compile less (the IR of a 40-instruction function is about
 1,800 Cranelift instructions, at about 1 µs each, most of it in inline type dispatch and slow paths);

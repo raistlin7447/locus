@@ -1,0 +1,80 @@
+// flags: --release
+// Collection updates the Rust native tier does itself: push and pop on a List of its own (growing it,
+// and copying a shared one first), add and remove on a Set, g[p] = x on a Grid, `for p in g` and
+// `for p, x in g`, and a lambda that captures a loop's values.
+
+def stack_walk(n: Int) -> List[Int]
+body
+  var stack = [0]
+  var kept = stack
+  var popped = 0
+  for i in 1..n do
+    stack.push(i)
+    stack.push(i * 10)
+    popped += stack.pop()
+  end for
+  let last = stack.pop()
+  [stack.length(), popped, last, kept.length(), kept[0]]
+end stack_walk
+
+def set_walk(n: Int) -> List[Int]
+body
+  var seen = empty_set()
+  var added = 0
+  var removed = 0
+  for i in 0..n do
+    if seen.add(Pos(i % 7, 1)) then
+      added += 1
+    end if
+    if seen.remove(Pos(i % 3, 1)) then
+      removed += 1
+    end if
+  end for
+  [added, removed, seen.length()]
+end set_walk
+
+def grid_walk(text: Text) -> List[Int]
+body
+  let g = grid(text)
+  var marks = grid(g.rows(), g.cols(), 0)
+  let copy = marks
+  for p, ch in g do
+    if ch == "#" then
+      marks[p] = p.r * 10 + p.c
+    end if
+  end for
+  var cells = 0
+  var sum = 0
+  for p in marks do
+    cells += 1
+    sum += marks[p]
+  end for
+  [cells, sum, copy.count(fn(x) => x != 0)]
+end grid_walk
+
+def capture_walk(xs: List[Int]) -> Int
+body
+  var total = 0
+  for k in xs do
+    let f = fn(x) => x * k + total
+    total = f(2)
+  end for
+  total
+end capture_walk
+
+test stacks
+  // 1..30 pushes i and 10i and pops 10i each time; the last pop is 29.
+  stack_walk(30) == [29, 4350, 29, 1, 0]
+end stacks
+
+test sets
+  set_walk(21) == [13, 9, 4]
+end sets
+
+test grids
+  grid_walk(".#.\n#..\n..#\n") == [9, 1 + 10 + 22, 0]
+end grids
+
+test captures
+  capture_walk([1, 2, 3]) == 2 + 4 + 6
+end captures
