@@ -283,7 +283,7 @@ impl Kind {
     }
 }
 
-/// repr(C): native code reads caps at a fixed offset (native.rs).
+/// repr(C): native code reads proto and caps at fixed offsets (native.rs).
 #[repr(C)]
 pub struct Closure {
     pub proto: u32,

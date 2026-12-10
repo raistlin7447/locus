@@ -550,6 +550,13 @@
   3. Rust native tier: `broadcast_moves`'s closures (`h`, the `map` lambda inside it) did not compile
      (`LOCUS_NATIVE_STATS`: 5 of 14 functions), so 895k closure `Call`s, 640k `Mut`s (Map set, Heap push with
      List keys) and 1.02M `JmpCmp Ne` on two List[Int] take the slow path.
+     Outcome: the closures did compile (`h` fuses its `map(...).max()` into a loop, so its lambda is not a
+     function of its own); the slow paths were the `Call` instruction itself, which went through `Vm::step`
+     for every closure, and the `Mut`s were Heap `push` and `pop` (the Map set is a `SetIndex`, already a
+     helper). The Rust native tier now calls a compiled closure directly, compares Lists of Ints inline, and
+     runs Heap `push`/`pop` through a helper; no slow path is left in part 2. Release, interleaved in-process
+     medians: 392 to 345 ms (the Rust VM alone: 640 ms); every other day level. The rest is List-key
+     hashing, Heap sifts, and the Range and List made per `h` call and per move.
   4. Doc/stdlib, smaller: splitting the input on blank lines took a 17-line helper (`lines` + `trim(line) ==
      ""`), where Python wrote `text.strip().split("\n\n")`; `split(t, "\n\n")` breaks on CRLF input. A
      CRLF-safe `paragraphs(t)` (or `split` treating `"\n"` as `\r?\n`) would save it.

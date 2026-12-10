@@ -1104,6 +1104,22 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   same variant and the same words less padding, so each element is compared under a mask for x's kind.
   An element with an object (a Frac can equal an Int), an x with one, or another collection takes the
   builtin. Day 9 part 1 calls it about 3M times: 68 to 41 ms.
+- **Closure calls, List equality and Heaps** (AoC 2026 day 10's A*, `let h = fn(s) => ...` called
+  three times a state). `Op::Call` of a function value went through `Vm::step` even when the closure
+  was compiled. Natively it now reads the closure's proto from the value, and calls that proto's code
+  from the run's table directly, with the closure as its captures, when the code exists and the proto
+  takes as many parameters as the call passes. The table's second half holds each proto's number of
+  parameters, so the check is one load, not a walk through the Program. A builtin value, a closure not
+  compiled yet (the VM's call counts toward compiling it) and a wrong arity go through the VM. `==` and
+  `!=` of two Lists (the generic `JmpCmp`, after the packed-`Pos` case) are equal for the same
+  object, unequal for different lengths, and otherwise compare elements in an inline loop while both
+  are Ints; any other element sends the whole comparison to the VM, which is safe since comparing has
+  no effects. `push` on a Heap (two arguments, which only a Heap takes) and the slow path of `pop` run
+  the builtin through `h_heap_at`, which keeps `Vm::step`'s protocol and skips its dispatch. Day 10
+  part 2: 1.0M list comparisons, 0.9M closure calls and 0.6M Heap operations had gone through the VM;
+  392 to 345 ms. What is left there is the runtime's work: hashing a List key three times per new
+  state (`get_or`, `best[next] =`, `best[s]`), Heap sifts, and a Range and a List made per `h` call
+  and per move.
 - **Compile only what is hot, off the main thread.** Each proto has a budget of VM work (20,000 loop
   back edges, a call counting 4); when it is spent, a background thread compiles it while the VM goes on,
   and the VM switches at the next call or, for a running loop, at its next back edge (on-stack

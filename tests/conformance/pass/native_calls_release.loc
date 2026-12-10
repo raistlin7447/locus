@@ -1,0 +1,105 @@
+// flags: --release
+// What the Rust native tier does itself for an A* search over Lists of Ints (AoC 2026 day 10): a
+// closure called through a local, `==` and `!=` on Lists of Ints, and push and pop on a Heap whose values
+// are Lists. Lists of other elements, and a builtin called through a local, take the VM's way.
+
+def search(goal: List[Int]) -> Int
+body
+  let far = fn(s: List[Int]) => (0..s.length()).map(fn(i) => abs(goal[i] - s[i])).sum()
+  let start = goal.map(fn(_) => 0)
+  var best = empty_map()
+  best[start] = 0
+  var open = empty_heap()
+  open.push(far(start), start)
+  var answer = -1
+  while open.length() > 0 do
+    let Pair(f, s) = open.pop()
+    let g = best[s]
+    if f > g + far(s) then
+      continue
+    end if
+    if s == goal then
+      answer = g
+      break
+    end if
+    for i in 0..s.length() do
+      let next = (0..s.length()).map(fn(j) => if j == i then s[j] + 1 else s[j] end if)
+      if next != s and g + 1 < get_or(best, next, 1_000_000) then
+        best[next] = g + 1
+        open.push(g + 1 + far(next), next)
+      end if
+    end for
+  end while
+  answer
+end search
+
+def compare_lists(n: Int) -> List[Int]
+body
+  var counts = [0, 0, 0, 0]
+  let a = [1, 2, 3]
+  for i in 0..n do
+    let b = [1, 2, i % 4]
+    let c = [1, 2]
+    if a == b then counts[0] += 1 end if
+    if a != c then counts[1] += 1 end if
+    if a == a then counts[2] += 1 end if
+    if ["x", "y"] == ["x", if i % 2 == 0 then "y" else "z" end if] then counts[3] += 1 end if
+  end for
+  counts
+end compare_lists
+
+def nested_equal(n: Int) -> Int
+body
+  var same = 0
+  for i in 0..n do
+    if [[1, i % 3], [2]] == [[1, 0], [2]] then same += 1 end if
+  end for
+  same
+end nested_equal
+
+def call_through_locals(xs: List[Int]) -> Int
+body
+  let size = length
+  var total = 0
+  for k in xs do
+    let scale = fn(x: Int, y: Int) => x * k + y
+    let twice = fn(x: Int) => scale(x, x)
+    total += twice(k) + size([k, k])
+  end for
+  total
+end call_through_locals
+
+def drain(n: Int) -> List[Int]
+body
+  var h = empty_heap()
+  for i in 0..n do
+    h.push(n - i, [i, i * i])
+  end for
+  var out = []
+  while h.length() > 0 do
+    let Pair(p, v) = h.pop()
+    out.push(p * 1000 + v[1])
+  end while
+  out.take(3)
+end drain
+
+test searches
+  search([3, 1, 2]) == 6
+end searches
+
+test list_equality
+  compare_lists(20) == [5, 20, 20, 10]
+end list_equality
+
+test nested_list_equality
+  nested_equal(9) == 3
+end nested_list_equality
+
+test closure_calls
+  // Each k adds 2k + k*k (twice(k) = k*k + k) and 2 (the length of [k, k]).
+  call_through_locals([1, 2, 3]) == (1 + 1 + 2) + (4 + 2 + 2) + (9 + 3 + 2)
+end closure_calls
+
+test heap_drains
+  drain(5) == [1016, 2009, 3004]
+end heap_drains

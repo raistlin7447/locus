@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Rust's native tier on AoC 2026 day 10's A* (`broadcast_moves`), whose closures were compiled but
+  whose calls of them were not: `f(x)` of a closure in a register calls its native code directly, with
+  the closure as its captures, once the closure is compiled (the run's table of code addresses now also
+  holds each proto's number of parameters, which the call checks); `==` and `!=` of two Lists compare
+  them inline while their elements are Ints; and `push` and `pop` on a Heap run the builtin through a
+  helper instead of `Vm::step`. Day 10 part 2, release, in-process medians interleaved with the old
+  binary: 392 to 345 ms (11 rounds: 392 to 353). Every other AoC 2026 day and AoC 2025 days 1-2 level.
+  `pass/native_calls_release.loc`, `fail/rt_empty_heap_native_release.loc`.
 - Rust's native tier on AoC 2026 day 9 as committed (masks, 64-entry tables, `back(k)`, `for k, d in
   dirs`, `g.neighbors(p)`, duplicate pushes): `for q in neighbors(g, p)` and `neighbors8` loop without
   building the List (`GridFn::Near`; a `var` grid the body may change keeps the builtin); `xs[i]` of a

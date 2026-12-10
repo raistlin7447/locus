@@ -66,6 +66,7 @@ const T_LIST: i64 = 12;
 const T_GRID: i64 = 16;
 const T_RANGE: i64 = 17;
 const T_DATA: i64 = 18;
+const T_FUNC: i64 = 19;
 /// The low byte of a native function's first result word when it failed (the error is in Vm::nerr).
 const ERR: u64 = 0xFF;
 /// The tag byte and constructor word of a Rec2, without the padding between them.
@@ -132,10 +133,11 @@ unsafe fn val(w: W) -> Value {
 /// Offsets that inline code reads, found by looking at real values (Rust does not fix Vec's layout).
 #[derive(Debug)]
 struct Layout {
-    /// From an Rc's pointer to its value, for Vec<Value>, GridObj and DataObj.
+    /// From an Rc's pointer to its value, for Vec<Value>, GridObj, DataObj and Closure.
     list_val: i32,
     grid_val: i32,
     data_val: i32,
+    func_val: i32,
     vec_ptr: i32,
     vec_len: i32,
     vec_cap: i32,
@@ -163,6 +165,7 @@ fn probe() -> Option<Layout> {
         (Value::Grid(Rc::new(GridObj::default())), T_GRID),
         (Value::range(1, 2), T_RANGE),
         (Value::data(77, vec![Value::list(vec![]); 3]), T_DATA),
+        (Value::Func(Rc::new(Closure { proto: 0, caps: vec![] })), T_FUNC),
     ];
     for (v, t) in &tags {
         if tag_byte(v) as i64 != *t || v.holds_rc() != (*t >= T_RC) {
@@ -202,6 +205,8 @@ fn probe() -> Option<Layout> {
     if caps.len() != 1 {
         return None;
     }
+    let fv = Value::Func(c.clone());
+    let func_val = (Rc::as_ptr(&c) as usize - bits_ref(&fv).hi as usize) as i32;
     let g = Rc::new(GridObj::default());
     let gv = Value::Grid(g.clone());
     let grid_val = (Rc::as_ptr(&g) as usize - bits_ref(&gv).hi as usize) as i32;
@@ -240,6 +245,7 @@ fn probe() -> Option<Layout> {
         list_val,
         grid_val,
         data_val,
+        func_val,
         vec_ptr,
         vec_len,
         vec_cap,
@@ -513,6 +519,40 @@ extern "sysv64" fn h_set_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut 
     by_vm(vm, pid, ip, regs, caps)
 }
 
+/// `Op::Mut` of `push` or `pop` without a path (mut_on's MutOn::HeapPush, and a List pop's slow path):
+/// on a Heap, the VM's handler without its dispatch (the arguments taken or cloned, then the builtin),
+/// its result written to dst, with h_step's protocol; anything else through h_step.
+extern "sysv64" fn h_heap_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut Value, caps: *const Closure) -> u64 {
+    // SAFETY: native code passes h_step's arguments.
+    let (op, prog, rs) = unsafe { frame(vm, pid, ip, regs) };
+    if let Op::Mut { dst, spec } = op {
+        let s = &prog.protos[pid as usize].muts[spec as usize];
+        if s.path.is_empty()
+            && matches!(rs.r(s.root), Value::Heap(_))
+            && let crate::builtins::BFn::Mut(f) = crate::builtins::BUILTINS[s.b as usize].f
+        {
+            let mut a = [Value::Unit, Value::Unit, Value::Unit];
+            let n = s.args.len();
+            for (x, &r) in a.iter_mut().zip(&s.args) {
+                *x = rs.get(r);
+            }
+            return match f(prog, rs.r(s.root), &mut a[..n]) {
+                Ok(v) => {
+                    rs.r(dst).set(v);
+                    0
+                }
+                Err(e) => {
+                    // SAFETY: native code passes the running Vm.
+                    unsafe { (*vm).nerr = Some(e) };
+                    h_unwind(vm, pid, ip);
+                    2
+                }
+            };
+        }
+    }
+    h_step(vm, pid, ip, regs, caps)
+}
+
 /// The slow path of `Op::SetIndex`, `Op::IterStep` and `Op::ListPairStep`, whose inline code reads
 /// Lists, Ranges and packed records: their Map, Set and object cases here, on the frame's registers,
 /// with h_step's answer (1 when the loop goes on); anything else through h_step.
@@ -597,6 +637,8 @@ enum MutOn {
     Pop,
     /// `s.add(x)` and `s.remove(x)`
     Set,
+    /// `h.push(priority, x)`, which only a Heap takes
+    HeapPush,
 }
 
 /// The index of `contains` in BUILTINS.
@@ -1778,7 +1820,8 @@ const REFUSED: u8 = 3;
 /// The native tier of one run: a table of each proto's code, filled by a compiling thread (or, with
 /// LOCUS_NATIVE=all, by the caller) as functions get hot.
 pub struct Jit {
-    /// Per proto: the address of its native code, or 0. Native code reads it to call other functions.
+    /// Per proto: the address of its native code, or 0; then, per proto, its number of parameters
+    /// (which a call of a closure checks). Native code reads it to call other functions.
     pub table: Arc<[AtomicUsize]>,
     state: Arc<[AtomicU8]>,
     pub stats: Arc<Mutex<Stats>>,
@@ -2047,7 +2090,10 @@ impl Jit {
     pub fn new(prog: &'static Program, release: bool, sync: bool) -> Jit {
         let n = prog.protos.len();
         let mut j = Jit {
-            table: (0..n).map(|_| AtomicUsize::new(0)).collect(),
+            table: (0..n)
+                .map(|_| AtomicUsize::new(0))
+                .chain(prog.protos.iter().map(|p| AtomicUsize::new(p.nparams as usize)))
+                .collect(),
             state: (0..n).map(|_| AtomicU8::new(NONE)).collect(),
             stats: Default::default(),
             prog,
@@ -3272,6 +3318,9 @@ impl Lower<'_> {
                         self.jump(done);
                         self.goto(done);
                     }
+                    MutOn::HeapPush => {
+                        self.step_via(i, h_heap_at as *const ());
+                    }
                 }
             }
             Op::ConcatT { dst, a, b } => self.concat_t(dst, a, b),
@@ -3319,8 +3368,9 @@ impl Lower<'_> {
                 b,
                 t,
             } => {
-                // Two packed Pos are equal when their fields are; anything else goes to the VM.
-                let slow = self.b.create_block();
+                // Two packed Pos are equal when their fields are, two Lists of Ints when their elements
+                // are; anything else goes to the VM.
+                let (slow, lists) = (self.b.create_block(), self.b.create_block());
                 let (alo, ahi) = self.rd(a);
                 let (blo, bhi) = self.rd(b);
                 let ma = self.b.ins().band_imm_s(alo, REC_MASK);
@@ -3328,13 +3378,22 @@ impl Lower<'_> {
                 let pa = self.b.ins().icmp_imm_s(IntCC::Equal, ma, POS_LO);
                 let pb = self.b.ins().icmp_imm_s(IntCC::Equal, mb, POS_LO);
                 let both = self.b.ins().band(pa, pb);
-                self.guard(both, slow);
+                let pos = self.b.create_block();
+                self.brif(both, pos, lists);
+                self.goto(pos);
                 let c = self.b.ins().icmp(int_cc(bop), ahi, bhi);
-                self.branch_unless(i, c, t, slow);
+                let (bt, bn) = (self.blk(t as usize), self.next(i));
+                self.brif(c, bn, bt);
+                self.goto(lists);
+                // The instruction falls through when the operands' equality is the comparison's.
+                let (eq, ne) = if bop == BinOp::Eq { (bn, bt) } else { (bt, bn) };
+                self.int_lists_eq(alo, ahi, blo, bhi, eq, ne, slow);
+                self.slow_branch(i, slow, bt, bn);
                 return true;
             }
             Op::CallDef { dst, proto, start } if self.can_inline(proto) => self.inline_def(i, dst, proto, start),
             Op::CallDef { dst, proto, start } => self.call_def(i, dst, proto, start),
+            Op::Call { dst, f, start, n } => self.call_fn(i, dst, f, start, n),
             Op::CallB { dst, b, n: 1, a } if b as usize == *TO_INT => {
                 // to_int of a short Text of digits parses in h_to_int; anything else is the call below.
                 let x = a[0];
@@ -4075,6 +4134,55 @@ impl Lower<'_> {
     }
 
     /// Falls through when c holds, else jumps to t; the slow path asks the VM.
+    /// Goes to eq when the values (alo, ahi) and (blo, bhi) are equal Lists, to ne when they are
+    /// Lists that differ, comparing elements while both are Ints (the same List, or Lists of different
+    /// lengths, need none); anything else goes to slow, which may follow some compared elements.
+    #[allow(clippy::too_many_arguments)]
+    fn int_lists_eq(&mut self, alo: V, ahi: V, blo: V, bhi: V, eq: Block, ne: Block, slow: Block) {
+        let la = self.is_tag(alo, T_LIST);
+        let lb = self.is_tag(blo, T_LIST);
+        let both = self.b.ins().band(la, lb);
+        self.guard(both, slow);
+        let same = self.b.ins().icmp(IntCC::Equal, ahi, bhi);
+        let differ = self.b.create_block();
+        self.brif(same, eq, differ);
+        self.goto(differ);
+        let va = self.b.ins().iadd_imm_s(ahi, self.lay.list_val as i64);
+        let vb = self.b.ins().iadd_imm_s(bhi, self.lay.list_val as i64);
+        let na = self.load(va, self.lay.vec_len);
+        let nb = self.load(vb, self.lay.vec_len);
+        let same_len = self.b.ins().icmp(IntCC::Equal, na, nb);
+        self.guard(same_len, ne);
+        let pa = self.load(va, self.lay.vec_ptr);
+        let pb = self.load(vb, self.lay.vec_ptr);
+        let bytes = self.b.ins().ishl_imm_s(na, 4);
+        let end = self.b.ins().iadd(pa, bytes);
+        // One element of each per turn: (x, y) are the addresses of the next ones.
+        let (head, body) = (self.b.create_block(), self.b.create_block());
+        let x = self.b.append_block_param(head, I64);
+        let y = self.b.append_block_param(head, I64);
+        self.b.ins().jump(head, &[BlockArg::Value(pa), BlockArg::Value(pb)]);
+        self.b.switch_to_block(head);
+        let at_end = self.b.ins().icmp(IntCC::Equal, x, end);
+        self.brif(at_end, eq, body);
+        self.goto(body);
+        let xlo = self.load(x, 0);
+        let ylo = self.load(y, 0);
+        let xi = self.is_tag(xlo, T_INT);
+        let yi = self.is_tag(ylo, T_INT);
+        let ints = self.b.ins().band(xi, yi);
+        self.guard(ints, slow);
+        let xn = self.load(x, 8);
+        let yn = self.load(y, 8);
+        let e = self.b.ins().icmp(IntCC::Equal, xn, yn);
+        let x1 = self.b.ins().iadd_imm_s(x, 16);
+        let y1 = self.b.ins().iadd_imm_s(y, 16);
+        self.b
+            .ins()
+            .brif(e, head, &[BlockArg::Value(x1), BlockArg::Value(y1)], ne, &[]);
+        self.b.seal_block(head);
+    }
+
     fn branch_unless(&mut self, i: usize, c: V, t: u32, slow: Block) {
         let (bt, bn) = (self.blk(t as usize), self.next(i));
         self.brif(c, bn, bt);
@@ -4344,6 +4452,7 @@ impl Lower<'_> {
             1 if b == m[0] => Some(MutOn::Push),
             0 if b == m[1] => Some(MutOn::Pop),
             1 if b == m[2] || b == m[3] => Some(MutOn::Set),
+            2 if b == m[0] => Some(MutOn::HeapPush),
             _ => None,
         }
     }
@@ -4381,8 +4490,8 @@ impl Lower<'_> {
         self.join(i, slow);
     }
 
-    /// `xs.pop()` on a List of its own that is not empty: its last value moves out; anything else (a
-    /// shared List, an empty one, a Heap) goes to the VM.
+    /// `xs.pop()` on a List of its own that is not empty: its last value moves out; a Heap's pop goes to
+    /// h_heap_at, and anything else (a shared List, an empty one) to the VM.
     fn pop(&mut self, i: usize, dst: Reg, root: Reg) {
         let slow = self.b.create_block();
         let (lo, hi) = self.rd(root);
@@ -4402,7 +4511,7 @@ impl Lower<'_> {
         let elo = self.load(addr, 0);
         let ehi = self.load(addr, 8);
         self.set(dst, elo, ehi);
-        self.join(i, slow);
+        self.join_via(i, h_heap_at as *const (), slow);
     }
 
     /// Whether spec is `m[k] = v` without a path (the builtin __set_index).
@@ -4786,26 +4895,60 @@ impl Lower<'_> {
     /// A call of a def: straight into its native code when it has some, else through the VM.
     fn call_def(&mut self, i: usize, dst: Reg, proto: u32, start: Reg) {
         let np = self.prog.protos[proto as usize].nparams;
-        let args: Vec<Reg> = (start..start + np).collect();
         let slow = self.b.create_block();
-        let done = self.b.create_block();
         let faddr = self.addr(Sym::Table, proto as i64 * 8);
         let f = self.b.ins().load(I64, self.m_vm, faddr, 0);
         let has = self.b.ins().icmp_imm_s(IntCC::NotEqual, f, 0);
+        let caps = self.ic(0);
+        self.enter_native(i, dst, f, has, caps, start, np, slow);
+    }
+
+    /// A call of the function value in f (`Op::Call`): a closure whose proto has native code and takes
+    /// n parameters runs that code directly, with the closure as its captures; anything else (a
+    /// builtin, a closure not compiled yet, a wrong number of arguments) goes through the VM, which
+    /// also counts the call toward compiling the closure.
+    fn call_fn(&mut self, i: usize, dst: Reg, f: Reg, start: Reg, n: u32) {
+        let slow = self.b.create_block();
+        let (lo, hi) = self.rd(f);
+        let is_fn = self.is_tag(lo, T_FUNC);
+        self.guard(is_fn, slow);
+        let c = self.b.ins().iadd_imm_s(hi, self.lay.func_val as i64);
+        let proto = self.b.ins().uload32(self.m_heap, c, 0);
+        let off = self.b.ins().ishl_imm_s(proto, 3);
+        let table = self.addr(Sym::Table, 0);
+        let at = self.b.ins().iadd(table, off);
+        let code = self.b.ins().load(I64, self.m_vm, at, 0);
+        // The proto's number of parameters, in the table's second half.
+        let np = self
+            .b
+            .ins()
+            .load(I64, self.m_vm, at, (self.prog.protos.len() * 8) as i32);
+        let has = self.b.ins().icmp_imm_s(IntCC::NotEqual, code, 0);
+        let arity = self.b.ins().icmp_imm_s(IntCC::Equal, np, n as i64);
+        let ok = self.b.ins().band(has, arity);
+        self.enter_native(i, dst, code, ok, c, start, n, slow);
+    }
+
+    /// Calls native code f, with captures caps and the n arguments from start, which it moves out,
+    /// when ok holds and the native stack and the call depth have room; otherwise slow runs
+    /// instruction i through the VM.
+    #[allow(clippy::too_many_arguments)]
+    fn enter_native(&mut self, i: usize, dst: Reg, f: V, ok: V, caps: V, start: Reg, n: u32, slow: Block) {
+        let done = self.b.create_block();
         let sp = self.b.ins().get_stack_pointer(I64);
         let lim = self.b.ins().load(I64, self.m_vm, self.vm, OFF_STACK_LIMIT as i32);
         let deep_ok = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, sp, lim);
         let nd = self.b.ins().load(I64, self.m_vm, self.vm, OFF_NDEPTH as i32);
         let nm = self.b.ins().load(I64, self.m_vm, self.vm, OFF_NMAX as i32);
         let room = self.b.ins().icmp(IntCC::SignedLessThan, nd, nm);
-        let ok = self.b.ins().band(has, deep_ok);
+        let ok = self.b.ins().band(ok, deep_ok);
         let ok = self.b.ins().band(ok, room);
         self.guard(ok, slow);
         let nd1 = self.b.ins().iadd_imm_s(nd, 1);
         self.b.ins().store(self.m_vm, nd1, self.vm, OFF_NDEPTH as i32);
         let a = self.slot_addr(start);
         let z = self.ic(0);
-        let call = self.b.ins().call_indirect(self.sigs.native, f, &[self.vm, a, z, z]);
+        let call = self.b.ins().call_indirect(self.sigs.native, f, &[self.vm, a, caps, z]);
         let (rlo, rhi) = {
             let rs = self.b.inst_results(call);
             (rs[0], rs[1])
@@ -4819,7 +4962,7 @@ impl Lower<'_> {
         self.goto(fail);
         self.goto_err(i);
         self.goto(ok);
-        for &r in &args {
+        for r in start..start + n {
             self.def_unit(r);
         }
         self.set(dst, rlo, rhi);

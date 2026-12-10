@@ -1,0 +1,21 @@
+// expect: E-RT-EMPTY
+// flags: --release
+// message: pop from an empty heap
+// A pop from an empty Heap in a loop, where the Rust native tier pops Heaps itself: the same error and
+// trace as the VM's.
+
+def pops(n: Int) -> Int
+body
+  var h = empty_heap()
+  h.push(1, [1])
+  var t = 0
+  for _ in 0..n do
+    let Pair(p, _) = h.pop()
+    t += p
+  end for
+  t
+end pops
+
+test pops_too_many
+  pops(2) == 1
+end pops_too_many
