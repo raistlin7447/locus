@@ -35,6 +35,12 @@ runs through the native tier; `LOCUS_NATIVE_STATS=1` prints to stderr which func
 and which instructions ran most often through the VM from native code; `LOCUS_NATIVE_BUDGET=n` sets
 how much VM work a function does before it is compiled.
 
+Such an implementation may save the machine code a run compiles and start the next run of the same
+program with it. Rust does, in the user's cache directory (`%LOCALAPPDATA%\locus\cache`,
+`$XDG_CACHE_HOME/locus` or `~/.cache/locus`, `~/Library/Caches/locus`), at most about 64 MB.
+`LOCUS_CACHE=off` turns that off and `LOCUS_CACHE=<dir>` uses another directory. Output never depends
+on it: a file from another program, binary or machine, or a damaged one, is ignored.
+
 ## Exit codes
 
 `0` success; `1` a compile error, runtime error, or failing test; `2` bad usage.

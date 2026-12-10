@@ -992,8 +992,8 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   `LOCUS_NATIVE=all` instead compiles every function at its first call, on the main thread, to run the
   conformance suite natively; `LOCUS_NATIVE_BUDGET=n` sets the budget for experiments.
 - **Dependencies:** `cranelift-codegen`, `-frontend` and `-native` 0.138.1, pinned, behind the default
-  `native` feature. Code goes into pages the tier allocates itself (`VirtualAlloc`/`mmap`) and calls
-  runtime functions through absolute addresses, so `cranelift-jit` and `-module` are not needed. The
+  `native` feature. Code goes into pages the tier allocates itself (`VirtualAlloc`/`mmap`), and the tier
+  fills in its relocations itself ("Native code cache"), so `cranelift-jit` and `-module` are not needed. The
   in-crate tests build without the feature (the test harness unwinds, which would compile Cranelift
   twice); the conformance runs test the tier instead.
 
@@ -1036,6 +1036,65 @@ What would close more of the gap, in order: compile less (the IR of a 40-instruc
 1,800 Cranelift instructions, at about 1 µs each, most of it in inline type dispatch and slow paths);
 let a register that holds one packed record (a `Pos`) skip its tag checks; and call small defs with
 their arguments in machine registers.
+
+### Native code cache
+
+A run of the native tier saves the machine code it compiled, and the next run of the same program
+starts with it (`impl/rust/src/native_cache.rs`, decided 2026-12-10). Day 9 spent 8 to 19 ms of every
+run compiling, about all of Claude's hand-written Rust's part 1 (9.9 ms), which pays its compiling in
+`cargo build`, outside the timing. The user asked for compiled code saved and reused automatically, for
+every release run. The decisions:
+
+- **Every address in compiled code is a relocation.** A lowering never puts an address in as a
+  constant: `Lower::helper` and `call_h` call a function of this binary as an imported function, and
+  `Lower::addr` gives the address of a static, of the run's table of code (`call_def`) or of a
+  constant's `Rc` as a symbol. Cranelift reports each one as a relocation, and one `link` fills them in
+  for fresh code and for code from the cache alike, so every compile in the conformance suite tests that
+  path. An address in this binary is saved as its offset from one function (`anchor`): Windows and Linux
+  move a binary as a whole, so the offset holds in every run of the same binary, and a helper that a new
+  lowering adds needs no registration. The code is the same `movabs` as before (day 9 timed both ways in
+  one binary: equal). `ic` checks that a constant does not look like an address (near this binary, the
+  table or a constant's `Rc`); code where one does runs, but is not saved.
+- **Keyed so that stale code never runs.** A file's name is a cheap hash: this binary's path,
+  `--release`, and each proto's name and sizes, so a run with no file pays one failed open (0.06 ms).
+  Inside is a fingerprint, computed only when the file exists: the binary's size and modification time,
+  Cranelift's target and the CPU features it detected, the value layout the tier probes, and all of the
+  bytecode the tier reads (each proto's instructions, constants, lines, patterns and kinds; the
+  constructors, globals and field table). A different fingerprint, a bad checksum, or a relocation that
+  does not fit the program is a miss: the run compiles as if there were no file, then overwrites it. An
+  edit to the program, a rebuild of locus or another CPU therefore recompiles. Functions that cannot
+  compile are saved too, so the next run does not try them.
+- **Saving costs the run little.** The compiling thread writes the file once it has had no request for
+  20 ms, beside the run, and gets the fingerprint ready while idle; exit writes only what is left. A
+  write costs about 0.5 ms on Windows, most of it creating the file, so a run whose unsaved code took
+  under 1 ms to compile writes nothing (`LOCUS_NATIVE=all` always writes, to test the cache). The file is
+  written in place, not as a temporary file renamed over it: the checksum already makes a half-written
+  file a miss, and the rename cost 0.3 ms. Writing after each compile instead delayed day 9's later
+  compiles by 0.9 ms each.
+- **Where, and how big.** `%LOCALAPPDATA%\locus\cache` on Windows, `$XDG_CACHE_HOME/locus` or
+  `~/.cache/locus` on Linux, `~/Library/Caches/locus` on macOS; `LOCUS_CACHE=off` turns it off and
+  `LOCUS_CACHE=<dir>` moves it. When a new file takes the directory over 64 MB, the least recently used
+  files go until it is under 48 MB (a hit marks its file used, at most once an hour). Day 9's file is
+  79 KB, and the files of every conformance and AoC program, all functions compiled, 2.4 MB.
+- **The bytecode is not cached.** The front end takes about 1.2 ms of day 9's run (`check` 7.1 ms
+  against `version` 5.9), and caching it would mean serializing all of `Program`, where a field that a
+  later change forgets to save would be a wrong answer instead of a miss.
+
+Day by day (release, median of 11 interleaved whole runs; cold with an empty cache, which then saves,
+warm with the file the run before saved, off with `LOCUS_CACHE=off`):
+
+| Day | Whole run off / cold / warm | Part 1, part 2 off | Part 1, part 2 warm |
+| ---: | ---: | ---: | ---: |
+| 3 | 17.9 / 18.8 / 14.2 ms | 0.79, 9.99 ms | 0.24, 7.07 ms |
+| 4 | 15.3 / 16.0 / 13.2 ms | 1.67, 5.88 ms | 0.84, 4.68 ms |
+| 5 | 10.9 / 11.9 / 9.9 ms | 0.06, 4.24 ms | 0.06, 2.96 ms |
+| 9 | 140.4 / 141.7 / 126.9 ms | 98.7, 33.2 ms | 93.4, 25.1 ms |
+
+Days that compile nothing (6, 7, 8, and 2025's 1 and 2) are level within noise. Day 9's part 1 gains
+5 ms: a cold run compiles its hot functions early in part 1 anyway (17 ms of compiling, on the other
+thread), and the rest of part 1 is the program's own work (above). The cache keys on the whole program, so the first run after any edit is
+cold; keying each function by what its own code depends on would keep the code of the functions an
+edit did not touch.
 
 ## Static type checker
 

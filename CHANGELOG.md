@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- Rust's `run --release` reuses the native code an earlier run of the same program compiled: each run
+  saves what it compiled in the user's cache directory (`%LOCALAPPDATA%\locus\cache`, 64 MB at most),
+  and the next run starts with it, so those functions are native from their first call
+  (DESIGN.md "Native code cache"). `LOCUS_CACHE=off` turns it off; `LOCUS_CACHE=<dir>` moves it (CLI.md).
+  Compiled code now reaches helpers, statics, the code table and constants only through relocations.
+  AoC 2026, whole runs, median of 11, cache off against warm: day 9 140.4 to 126.9 ms (part 2 33.2 to
+  25.1), day 3 17.9 to 14.2, day 4 15.3 to 13.2, day 5 10.9 to 9.9; a first run, which saves, 0.7 to
+  1.3 ms slower than with the cache off; days that compile nothing level. `tools/native_cache.expect`
+  (an `.expect` script may now set environment variables with `# env NAME=value`), and
+  `build.ps1 -Impl rust` checks that a second run compiles nothing.
 - Rust's native tier does day 9's slow paths itself: `k * p`, `p * k`, `-p` and `p == q` of a `Pos`,
   `g[p] = x`, `for p, x in g`, `push`/`pop` on a List of its own, Set `add`/`remove` and building a
   closure (DESIGN.md "Native tier"). AoC 2026 day 9, release, median of 15: part 1 108 to 93 ms, part 2

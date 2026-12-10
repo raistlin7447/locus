@@ -64,6 +64,13 @@
   compiles to its own proto. `E-TYPE-CONSTRAINT`, and fixes that rewrite the def's brackets. No puzzle
   needed it; it is for the generic sum an LLM writes first. See DESIGN.md "Static type checker".
 
+- Native code cache (2026-12-10): Rust's `run --release` saves the native code a run compiles in the
+  user's cache directory and starts the next run of the same program with it, so a repeated run pays no
+  compiling (day 9's 8 to 19 ms a run was what Claude's Rust pays in `cargo build`). Warm against cache
+  off, whole runs: day 9 140.4 to 126.9 ms, day 3 17.9 to 14.2, day 4 15.3 to 13.2, day 5 10.9 to 9.9; a
+  first run 0.7 to 1.3 ms slower. Compiled code now refers to addresses only through relocations. See
+  DESIGN.md "Native code cache".
+
 ## Next
 - Solve AoC 2026 days 1-6 (already released) one at a time, extending Locus where it is awkward.
 - Typing, possible later steps (none is needed by a puzzle yet):
@@ -101,6 +108,8 @@
        These speed up both VMs and the native tier at once. Concretely: automatic parallelism for pure
        `map`/`filter`/`fold` over large collections, dropping proved checks, fast hashing by default.
     2. Keep Cranelift as the native tier. Next for it:
+       - key the native code cache per function, by what each function's code depends on, so the first
+         run after an edit keeps the code of the functions the edit did not touch (it is cold now);
        - inline the instructions that still take the VM's handler in hot loops (`LOCUS_NATIVE_STATS=1`
          lists them);
        - keep `Any` registers that hold one packed record kind in machine registers;
