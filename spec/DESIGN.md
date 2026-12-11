@@ -1067,8 +1067,13 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   bounds checks, `Pos` `+`, `-`, `*`, negation and `==`, field reads of packed records, `Some`, small
   constructors, unique-List and Grid writes, appends, `push` and `pop`, loop steps (also over a Grid),
   captured values, builtin calls (through a thin call, not the VM).
-  Objects whose layout Rust does not fix (records with objects, Maps, Sets) go through small runtime
-  helpers rather than `Vm::step`: a field of a record or Pair with an object (any value, cloned), a Map's
+  A record with an object (a field past 32 bits, a long Text, a List...) is read inline too: `Fields` is
+  `repr(u8)`, so its variant and its inline array or Vec sit at offsets `probe` finds; an Int field is
+  two loads and anything else a load and an inline reference count increment. Its constructor, when the
+  fields do not pack, is one direct call (`h_data_obj`), not `Vm::step` (AoC 2026 day 11's `Span`s near
+  1e13: part 2 127 to 107 ms; day 9 part 2 12.5 to 9.6 ms).
+  Objects whose layout Rust does not fix (Maps, Sets) go through small runtime
+  helpers rather than `Vm::step`: a field of anything else that has fields (any value, cloned), a Map's
   `m[k]` (with its default) and a List's, `m[k] = v` and `m[k] op= x` (the VM's `set_index`, so
   copy-on-write is the VM's), `for` over a Map's keys or entries and a Set's elements (compacting holes at
   step 0, as the VM), Pair patterns in `for Pair(a, b) in xs` over records with objects, list literals,
