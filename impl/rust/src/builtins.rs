@@ -178,7 +178,7 @@ pub static BUILTINS: &[Builtin] = &[
     p("zip", 2, 2, b_zip),
     p("enumerate", 1, 1, b_enumerate),
     p("to_list", 1, 1, |vm, a| {
-        Ok(Value::list(seq(vm, "to_list", &a[0])?.into_owned()))
+        Ok(Value::list(seq_into(vm, "to_list", std::mem::take(&mut a[0]))?))
     }),
     p("flatten", 1, 1, b_flatten),
     p("unique", 1, 1, b_unique),
@@ -365,6 +365,15 @@ pub fn seq<'v>(vm: &Vm, f: &str, v: &'v Value) -> R<Cow<'v, [Value]>> {
             Ok(Cow::Owned((r.0..r.1).map(Value::Int).collect()))
         }
         _ => Err(type_err(vm, f, "a List, Set, Map or Range", v)),
+    }
+}
+
+/// The elements of any iterable as a Vec the caller owns. A List nothing else holds gives up its own Vec,
+/// so its elements move instead of being cloned.
+pub fn seq_into(vm: &Vm, f: &str, v: Value) -> R<Vec<Value>> {
+    match v {
+        Value::List(l) => Ok(Rc::try_unwrap(l).unwrap_or_else(|l| (*l).clone())),
+        v => Ok(seq(vm, f, &v)?.into_owned()),
     }
 }
 
@@ -1091,7 +1100,7 @@ fn stable_sort<T>(xs: &mut [T], cmp: impl Fn(&T, &T) -> Result<Ordering, String>
 }
 
 fn sort(vm: &mut Vm, f: &str, a: &mut [Value], desc: bool) -> R<Value> {
-    let mut out = seq(vm, f, &a[0])?.into_owned();
+    let mut out = seq_into(vm, f, std::mem::take(&mut a[0]))?;
     stable_sort(&mut out, |x, y| {
         compare(x, y).map(|o| if desc { o.reverse() } else { o })
     })?;
@@ -1100,8 +1109,31 @@ fn sort(vm: &mut Vm, f: &str, a: &mut [Value], desc: bool) -> R<Value> {
 
 fn sort_by(vm: &mut Vm, f: &str, a: &mut [Value], desc: bool) -> R<Value> {
     arg_fn(vm, f, &a[1])?;
-    let xs = seq(vm, f, &a[0])?.into_owned();
-    let mut keyed = Vec::with_capacity(xs.len());
+    let xs = seq_into(vm, f, std::mem::take(&mut a[0]))?;
+    let n = xs.len();
+    let mut xs = xs.into_iter();
+    // Int keys, the common case, sort by a primitive compare; the first other key moves them all to Values.
+    let mut ints: Vec<(i64, Value)> = Vec::with_capacity(n);
+    let mut keyed = Vec::new();
+    for x in xs.by_ref() {
+        match vm.call1(&a[1], x.clone())? {
+            Value::Int(k) => ints.push((k, x)),
+            k => {
+                keyed.reserve(n);
+                keyed.extend(ints.drain(..).map(|(k, x)| (Value::Int(k), x)));
+                keyed.push((k, x));
+                break;
+            }
+        }
+    }
+    if keyed.is_empty() {
+        if desc {
+            ints.sort_by_key(|x| std::cmp::Reverse(x.0));
+        } else {
+            ints.sort_by_key(|x| x.0);
+        }
+        return Ok(Value::list(ints.into_iter().map(|(_, x)| x).collect()));
+    }
     for x in xs {
         let k = vm.call1(&a[1], x.clone())?;
         keyed.push((k, x));
@@ -1115,7 +1147,7 @@ fn sort_by(vm: &mut Vm, f: &str, a: &mut [Value], desc: bool) -> R<Value> {
 fn b_map(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     arg_fn(vm, "map", &a[1])?;
     let f = a[1].clone();
-    let xs = seq(vm, "map", &a[0])?.into_owned();
+    let xs = seq_into(vm, "map", std::mem::take(&mut a[0]))?;
     let mut out = Vec::with_capacity(xs.len());
     for x in xs {
         out.push(vm.call1(&f, x)?);
@@ -1126,11 +1158,15 @@ fn b_map(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 fn b_flat_map(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     arg_fn(vm, "flat_map", &a[1])?;
     let f = a[1].clone();
-    let xs = seq(vm, "flat_map", &a[0])?.into_owned();
+    let xs = seq_into(vm, "flat_map", std::mem::take(&mut a[0]))?;
     let mut out = vec![];
     for x in xs {
         let ys = vm.call1(&f, x)?;
-        out.extend(seq(vm, "flat_map", &ys)?.iter().cloned());
+        if out.is_empty() {
+            out = seq_into(vm, "flat_map", ys)?;
+        } else {
+            out.extend(seq_into(vm, "flat_map", ys)?);
+        }
     }
     Ok(Value::list(out))
 }
@@ -1138,7 +1174,7 @@ fn b_flat_map(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 fn b_filter(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     arg_fn(vm, "filter", &a[1])?;
     let f = a[1].clone();
-    let xs = seq(vm, "filter", &a[0])?.into_owned();
+    let xs = seq_into(vm, "filter", std::mem::take(&mut a[0]))?;
     let mut out = vec![];
     for x in xs {
         let r = vm.call1(&f, x.clone())?;
@@ -1153,7 +1189,7 @@ fn b_fold(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     arg_fn(vm, "fold", &a[2])?;
     let f = a[2].clone();
     let mut acc = std::mem::take(&mut a[1]);
-    let xs = seq(vm, "fold", &a[0])?.into_owned();
+    let xs = seq_into(vm, "fold", std::mem::take(&mut a[0]))?;
     for x in xs {
         acc = vm.call2(&f, acc, x)?;
     }
@@ -1164,7 +1200,7 @@ fn b_scan(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     arg_fn(vm, "scan", &a[2])?;
     let f = a[2].clone();
     let mut acc = std::mem::take(&mut a[1]);
-    let xs = seq(vm, "scan", &a[0])?.into_owned();
+    let xs = seq_into(vm, "scan", std::mem::take(&mut a[0]))?;
     let mut out = Vec::with_capacity(xs.len() + 1);
     for x in xs {
         out.push(acc.clone());
@@ -1177,7 +1213,7 @@ fn b_scan(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 fn b_any(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     arg_fn(vm, "any", &a[1])?;
     let f = a[1].clone();
-    let xs = seq(vm, "any", &a[0])?.into_owned();
+    let xs = seq_into(vm, "any", std::mem::take(&mut a[0]))?;
     for x in xs {
         let r = vm.call1(&f, x)?;
         if truthy(vm, "any", r)? {
@@ -1190,7 +1226,7 @@ fn b_any(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 fn b_all(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     arg_fn(vm, "all", &a[1])?;
     let f = a[1].clone();
-    let xs = seq(vm, "all", &a[0])?.into_owned();
+    let xs = seq_into(vm, "all", std::mem::take(&mut a[0]))?;
     for x in xs {
         let r = vm.call1(&f, x)?;
         if !truthy(vm, "all", r)? {
@@ -1207,7 +1243,7 @@ fn b_count(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     }
     arg_fn(vm, "count", &a[1])?;
     let f = a[1].clone();
-    let xs = seq(vm, "count", &a[0])?.into_owned();
+    let xs = seq_into(vm, "count", std::mem::take(&mut a[0]))?;
     let mut n = 0;
     for x in xs {
         let r = vm.call1(&f, x)?;
@@ -1221,7 +1257,7 @@ fn b_count(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 fn b_find(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     arg_fn(vm, "find", &a[1])?;
     let f = a[1].clone();
-    let xs = seq(vm, "find", &a[0])?.into_owned();
+    let xs = seq_into(vm, "find", std::mem::take(&mut a[0]))?;
     for x in xs {
         let r = vm.call1(&f, x.clone())?;
         if truthy(vm, "find", r)? {
@@ -1333,7 +1369,7 @@ fn minmax(vm: &mut Vm, name: &str, a: &mut [Value], sign: i32) -> R<Value> {
 }
 
 fn minmax_by(vm: &mut Vm, name: &str, a: &mut [Value], sign: i32) -> R<Value> {
-    let xs = seq(vm, &format!("{name}_by"), &a[0])?.into_owned();
+    let xs = seq_into(vm, &format!("{name}_by"), std::mem::take(&mut a[0]))?;
     if xs.is_empty() {
         return Err(rt("E-RT-EMPTY", format!("{name}_by of an empty collection")));
     }
