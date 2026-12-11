@@ -299,7 +299,9 @@ pub struct DataObj {
     pub f: Fields,
 }
 
+/// repr(u8): native code reads the variant and the fields at fixed offsets (native.rs).
 #[derive(Clone)]
+#[repr(u8)]
 pub enum Fields {
     Inline(u8, [Value; 2]),
     Heap(Vec<Value>),

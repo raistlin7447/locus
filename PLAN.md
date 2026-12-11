@@ -602,6 +602,15 @@
      calls out. Build such records natively (a direct `h_data`-style helper, no VM step) and read their
      fields inline from the `DataObj` (Int fields as a load; others with an inline refcount increment).
      Gains on days 9, 10 and 11; expected 20-25% off day 11 part 2 and day 9.
+       Done: `h_data_obj` builds a record whose fields do not pack (no `Vm::step`; n > 2 already used
+       `h_data`), and field reads of a `Value::Data` load from the `DataObj` inline (`Fields` is now
+       `repr(u8)`; Int fields two loads, others an inline refcount increment). Day 11 part 2 has no
+       slow-path `Data` left (1.07M before). Best of 9 interleaved rounds against main's binary: day 11
+       part 2 127.5 to 107.4 ms (-16%), day 9 part 2 12.5 to 9.6 ms (-23%), day 10 part 2 434 to 376 ms
+       (-13%), day 5 part 2 -23%, day 6 part 2 -25%, day 3 part 2 -17%; the rest level (day 7 within
+       0.5% over 21 rounds; AoC 2025 day 1, no records, 1-3% (2 µs) slower in both orders: placement).
+       Day 11 part 2 profile after: `h_step` 16% to 1.9% inclusive, `h_int_field_at` gone, `h_data_obj`
+       9.7% (its `Rc::new`). Less than the expected 20-25% on day 11: the allocation remains.
   2. Rust native tier, small builtins through `h_callb`: `last`, `first`, `length`, `is_empty` of a
      List and `min`/`max` of two Ints each cost a generic call that moves three Values in and out
      (13% self on day 11, 5.5% day 9, plus `b_last` 7.5% and `minmax` 2% on day 11). Lower them inline

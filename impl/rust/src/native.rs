@@ -137,6 +137,12 @@ struct Layout {
     list_val: i32,
     grid_val: i32,
     data_val: i32,
+    /// A DataObj's Fields, from the Rc's pointer: the variant byte, its value for Inline, the inline
+    /// array and a Heap's Vec.
+    data_kind: i32,
+    data_inline: i64,
+    data_vals: i32,
+    data_vec: i32,
     func_val: i32,
     vec_ptr: i32,
     vec_len: i32,
@@ -217,6 +223,23 @@ fn probe() -> Option<Layout> {
     if unsafe { *((bits_ref(&d).hi as usize + data_val as usize) as *const u32) } != 77 {
         return None;
     }
+    let (dp, df) = (bits_ref(&d).hi as usize, &dr.f);
+    let two = Value::Data(Rc::new(DataObj::two(78, Value::list(vec![]), Value::range(1, 2))));
+    let Value::Data(tr2) = &two else { return None };
+    let (ip, Fields::Inline(2, vals)) = (bits_ref(&two).hi as usize, &tr2.f) else {
+        return None;
+    };
+    let Fields::Heap(hv) = df else { return None };
+    let data_kind = data_val + std::mem::offset_of!(DataObj, f) as i32;
+    // SAFETY: Fields is repr(u8), so its first byte is the variant, and both objects are live.
+    let variant = |p: usize| unsafe { *((p + data_kind as usize) as *const u8) };
+    let (kh, ki) = (variant(dp), variant(ip));
+    let data_vals = (vals.as_ptr() as usize - ip) as i32;
+    let data_vec = (hv as *const Vec<Value> as usize - dp) as i32;
+    // The Vec where the inline array is, so reading its words from an Inline object stays inside it.
+    if kh == ki || data_vals != data_vec || data_vec <= data_kind {
+        return None;
+    }
     // Vm::gstate is a Vec<u8>: its data pointer must sit where Vec<Value>'s does.
     let bytes: Vec<u8> = Vec::with_capacity(5);
     // SAFETY: a Vec is three words.
@@ -245,6 +268,10 @@ fn probe() -> Option<Layout> {
         list_val,
         grid_val,
         data_val,
+        data_kind,
+        data_inline: ki as i64,
+        data_vals,
+        data_vec,
         func_val,
         vec_ptr,
         vec_len,
@@ -804,12 +831,26 @@ extern "sysv64" fn h_closure(proto: u64, start: *mut Value, n: u64) -> W {
 }
 
 /// Constructor ctor of more than two fields, the n values from start, which it moves out (`Op::Data`;
-/// those of two or fewer, which pack, stay in the VM: calling Value::rec2 from here too changed how it
-/// inlines into the VM, which made day 1's VM 5% slower).
+/// those of two or fewer pack inline or go to h_data_obj: calling Value::rec2 from here too changed how
+/// it inlines into the VM, which made day 1's VM 5% slower).
 extern "sysv64" fn h_data(ctor: u64, start: *mut Value, n: u64) -> W {
     // SAFETY: native code passes n registers of its spill area.
     let take = |j: usize| unsafe { std::mem::take(&mut *start.add(j)) };
     give(Value::data(ctor as u32, (0..n as usize).map(take).collect()))
+}
+
+/// Constructor ctor of one or two fields that do not pack (Op::Data's path after the packed one), the
+/// values from start, which it moves out: a DataObj without the VM's step.
+extern "sysv64" fn h_data_obj(ctor: u64, start: *mut Value, n: u64) -> W {
+    // SAFETY: native code passes n registers of its spill area.
+    let take = |j: usize| unsafe { std::mem::take(&mut *start.add(j)) };
+    let a = take(0);
+    let d = if n == 1 {
+        DataObj::one(ctor as u32, a)
+    } else {
+        DataObj::two(ctor as u32, a, take(1))
+    };
+    give(Value::Data(Rc::new(d)))
 }
 
 /// Enters native code f, which `Jit::compile` made, with the frame's registers at regs (moved out).
@@ -4393,7 +4434,8 @@ impl Lower<'_> {
         self.goto(done);
     }
 
-    /// `Data` of at most two fields: packed when the fields allow (as Value::rec1 and rec2 do).
+    /// `Data` of at most two fields: packed when the fields allow (as Value::rec1 and rec2 do), else a
+    /// DataObj (h_data_obj).
     fn data(&mut self, i: usize, dst: Reg, ctor: u32, start: Reg, n: u32) {
         if n == 0 {
             let w = bits_ref(&Value::Tag(ctor));
@@ -4427,7 +4469,37 @@ impl Lower<'_> {
             self.def_unit(r);
         }
         self.set(dst, lo, hi);
-        self.join(i, slow);
+        let done = self.b.create_block();
+        self.jump(done);
+        self.goto(slow);
+        let c = self.ic(ctor as i64);
+        let sa = self.slot_addr(start);
+        let nn = self.ic(n as i64);
+        let r = self.helper(h_data_obj as *const (), self.sigs.w3, &[c, sa, nn]);
+        self.set(dst, r[0], r[1]);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// The address of field f of the DataObj whose Rc pointer is p: in the object (Fields::Inline) or in
+    /// its Vec (Fields::Heap); a field past a Heap's end goes to slow.
+    fn data_field(&mut self, p: V, f: i64, slow: Block) -> V {
+        let kind = self.b.ins().uload8(I64, self.m_heap, p, self.lay.data_kind);
+        let inl = self.b.ins().icmp_imm_s(IntCC::Equal, kind, self.lay.data_inline);
+        // An Inline object's array is where a Heap's Vec is, so these loads stay inside it.
+        let vec = self.b.ins().iadd_imm_s(p, self.lay.data_vec as i64);
+        let n = self.ic(f);
+        let (haddr, inb) = self.vec_slot(vec, n);
+        if f >= 2 {
+            let heap = self.b.ins().icmp_imm_s(IntCC::NotEqual, kind, self.lay.data_inline);
+            let ok = self.b.ins().band(heap, inb);
+            self.guard(ok, slow);
+            return haddr;
+        }
+        let ok = self.b.ins().bor(inl, inb);
+        self.guard(ok, slow);
+        let iaddr = self.b.ins().iadd_imm_s(p, self.lay.data_vals as i64 + 16 * f);
+        self.b.ins().select(inl, iaddr, haddr)
     }
 
     /// Constructor ctor of registers start..start + n, which it moves out (h_data).
@@ -4595,9 +4667,17 @@ impl Lower<'_> {
         let mlo = self.b.ins().band_imm_s(lo, !0xFF);
         let slo = self.b.ins().bor_imm_s(mlo, T_STEXT);
         to_got(self, slo, hi);
-        // A record or Pair with an object: its field, whatever it holds, cloned; anything else through
-        // the VM, in the same call.
+        // A record with an object: its field, whatever it holds, cloned; anything else through the VM,
+        // in h_field_at's call.
         self.goto(other3);
+        let by_h = self.b.create_block();
+        let is_data = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_DATA);
+        self.guard(is_data, by_h);
+        let addr = self.data_field(hi, f, by_h);
+        let (flo, fhi) = (self.load(addr, 0), self.load(addr, 8));
+        self.incref_into(dst, flo, fhi);
+        to_got(self, flo, fhi);
+        self.goto(by_h);
         let (flo, fhi) = self.value_or_vm(i, h_field_at as *const (), done);
         to_got(self, flo, fhi);
         self.goto(got);
@@ -4607,10 +4687,12 @@ impl Lower<'_> {
         self.goto(done);
     }
 
-    /// A field the checker proved an Int: of a Rec2 (whose Int fields have no character flag), a Rec1
-    /// or a SomeI, inline; of a record with an object, or anything else, in the slow path (h_int_field_at).
+    /// A field the checker proved an Int: of a Rec2 (whose Int fields have no character flag), a Rec1,
+    /// a SomeI or a record with an object, inline; anything else in the slow path (h_int_field_at).
     fn int_field_at(&mut self, i: usize, dst: Reg, x: Reg, f: i64) {
         let slow = self.b.create_block();
+        let got = self.b.create_block();
+        self.b.append_block_param(got, I64);
         let (lo, hi) = self.rd(x);
         let t = self.tag(lo);
         let is_rec2 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC2);
@@ -4618,7 +4700,9 @@ impl Lower<'_> {
         let s10 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC1);
         let one = self.b.ins().bor(s7, s10);
         let ok = self.b.ins().bor(one, is_rec2);
-        self.guard(ok, slow);
+        let (packed, obj) = (self.b.create_block(), self.b.create_block());
+        self.brif(ok, packed, obj);
+        self.goto(packed);
         let fv = if f == 0 {
             let x = self.b.ins().ireduce(I32, hi);
             self.b.ins().sextend(I64, x)
@@ -4626,6 +4710,18 @@ impl Lower<'_> {
             self.b.ins().sshr_imm_s(hi, 32)
         };
         let v = self.b.ins().select(is_rec2, fv, hi);
+        self.b.ins().jump(got, &[BlockArg::Value(v)]);
+        self.goto(obj);
+        let is_data = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_DATA);
+        self.guard(is_data, slow);
+        let addr = self.data_field(hi, f, slow);
+        let flo = self.load(addr, 0);
+        let int = self.is_tag(flo, T_INT);
+        self.guard(int, slow);
+        let v = self.load(addr, 8);
+        self.b.ins().jump(got, &[BlockArg::Value(v)]);
+        self.goto(got);
+        let v = self.b.block_params(got)[0];
         self.set_int(dst, v);
         self.join_via(i, h_int_field_at as *const (), slow);
     }
