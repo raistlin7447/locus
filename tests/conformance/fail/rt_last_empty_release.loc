@@ -1,0 +1,20 @@
+// expect: E-RT-EMPTY
+// flags: --release
+// message: last of an empty collection
+// `last` of a List emptied in a loop, where the Rust native tier reads a non-empty List's last element
+// itself: the VM's error and trace.
+
+def tops(n: Int) -> Int
+body
+  var xs = [1, 2]
+  var t = 0
+  for _ in 0..n do
+    t += xs.last()
+    xs.pop()
+  end for
+  t
+end tops
+
+test last_of_empty
+  tops(3) == 3
+end last_of_empty

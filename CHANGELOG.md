@@ -31,6 +31,15 @@
   12.5 to 9.6 ms, day 10 part 2 434 to 376 ms, days 3, 5 and 6 part 2 8.98 to 7.47, 4.03 to 3.09 and
   1.26 to 0.95 ms; every other AoC 2026 and AoC 2025 part level (AoC 2025 day 1, which builds no
   records, 1-3% or 2 µs slower in both orders: code placement). `pass/native_wide_records_release.loc`.
+- Rust's native tier answers small builtins inline instead of through `h_callb` (PLAN.md day 11 finding
+  2): `first` and `last` of a non-empty List (the element, with a reference taken), `min` and `max` of two
+  Ints (one instruction, and an Int result the flow analysis knows when both operands are Ints), and
+  `index_of` of a List by the word-by-word search `contains` already used. `length` and `is_empty`
+  results are known to be an Int and a Bool. An empty List, other kinds of value and an element with an
+  object before a match go to the builtin as before, so errors and traces are the VM's. Release, `--repeat
+  5`, medians of 10 rounds interleaved with main's binary: day 11 part 2 128 to 100 ms, day 9 part 2 11.1
+  to 10.0 ms; every other AoC 2026 day and AoC 2025 days 1-2 level. `pass/small_builtins_release.loc`,
+  `fail/rt_last_empty_release.loc`.
 - `shortest(start, next, done)` → `Option[Int]`: the fewest steps to a state where `done(state)` (or to a
   goal state), breadth-first, stopping at the first; `shortest(start, next, done, h)` searches A*-style
   with `h` a lower bound on the steps left. Starts and states as in `bfs`. Unknown-name hints for

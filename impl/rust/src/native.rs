@@ -56,6 +56,8 @@ const T_BOOL: i64 = 1;
 const T_INT: i64 = 2;
 const T_FLOAT: i64 = 3;
 const T_STEXT: i64 = 4;
+/// A constructor without fields (`None`, a union's bare case); its id is in the first word's high half.
+const T_TAG: i64 = 5;
 const T_SOMEI: i64 = 7;
 const T_SOMES: i64 = 8;
 const T_REC2: i64 = 9;
@@ -162,6 +164,7 @@ fn probe() -> Option<Layout> {
         (Value::Int(1), T_INT),
         (Value::Float(1.0), T_FLOAT),
         (Value::ascii(b'a'), T_STEXT),
+        (Value::none(), T_TAG),
         (Value::SomeI(1), T_SOMEI),
         (Value::some(Value::ascii(b'a')), T_SOMES),
         (Value::Rec2(3, 1, 2), T_REC2),
@@ -668,15 +671,29 @@ enum MutOn {
     HeapPush,
 }
 
-/// The index of `contains` in BUILTINS.
+/// The indexes of `contains` and `index_of` in BUILTINS, which native code answers inline for a List.
 static CONTAINS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("contains").expect("contains is a builtin"));
+static INDEX_OF: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("index_of").expect("index_of is a builtin"));
 
 /// The indexes of `is_empty` and `length` in BUILTINS, which native code answers inline for a List.
 static IS_EMPTY: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("is_empty").expect("is_empty is a builtin"));
 static LENGTH: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("length").expect("length is a builtin"));
+
+/// The indexes of `first` and `last` in BUILTINS, which native code answers inline for a non-empty List.
+static FIRST: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("first").expect("first is a builtin"));
+static LAST: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("last").expect("last is a builtin"));
+
+/// The indexes of `min` and `max` in BUILTINS, which native code answers inline for two Ints.
+static MIN: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("min").expect("min is a builtin"));
+static MAX: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("max").expect("max is a builtin"));
 
 /// The index of `to_int` in BUILTINS.
 static TO_INT: std::sync::LazyLock<usize> =
@@ -1308,9 +1325,20 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
             range(k, start, prog.protos[proto as usize].nparams);
             set(k, dst, Any);
         }
-        Op::CallB { dst, b, n: 1, a } if bit_builtin(b) => {
+        Op::CallB { dst, b, n: 1, a } if bit_builtin(b) || b as usize == *LENGTH => {
             took(k, a[0]);
             set(k, dst, Int);
+        }
+        Op::CallB { dst, b, n: 1, a } if b as usize == *IS_EMPTY => {
+            took(k, a[0]);
+            set(k, dst, Bool);
+        }
+        Op::CallB { dst, b, n: 2, a } if b as usize == *MIN || b as usize == *MAX => {
+            // Inline for two Ints, which always gives an Int.
+            let ints = a[..2].iter().all(|&r| k[(r & !TAKE) as usize] == Int);
+            took(k, a[0]);
+            took(k, a[1]);
+            set(k, dst, if ints { Int } else { Any });
         }
         Op::CallB { dst, n, a, .. } => {
             for &r in &a[..n as usize] {
@@ -3499,8 +3527,33 @@ impl Lower<'_> {
                 self.jump(done);
                 self.goto(done);
             }
+            Op::CallB { dst, b, n: 1, a } if b as usize == *FIRST || b as usize == *LAST => self.list_end(i, dst, b, a),
+            Op::CallB { dst, b, n: 2, a } if b as usize == *MIN || b as usize == *MAX => {
+                // Two Ints: one instruction; anything else is the call below.
+                let (slow, done) = (self.b.create_block(), self.b.create_block());
+                let x = self.int(a[0], slow);
+                let y = self.int(a[1], slow);
+                for &r in &a[..2] {
+                    if r & TAKE != 0 {
+                        self.def_unit(r);
+                    }
+                }
+                let m = if b as usize == *MIN {
+                    self.b.ins().smin(x, y)
+                } else {
+                    self.b.ins().smax(x, y)
+                };
+                self.set_int(dst, m);
+                self.jump(done);
+                self.goto(slow);
+                self.call_b(i, dst, b, 2, a);
+                self.jump(done);
+                self.goto(done);
+            }
             Op::CallB { dst, b, n: 3, a } if b as usize == *SLICE => self.slice_t(i, dst, b, a),
-            Op::CallB { dst, b, n: 2, a } if b as usize == *CONTAINS => self.list_contains(i, dst, b, a),
+            Op::CallB { dst, b, n: 2, a } if b as usize == *CONTAINS || b as usize == *INDEX_OF => {
+                self.list_find(i, dst, b, a)
+            }
             Op::CallB { dst, b, n, a } => self.call_b(i, dst, b, n, a),
             Op::Global { dst, g } => {
                 // A constant already computed is read in place; the first read computes it in the VM.
@@ -3680,11 +3733,11 @@ impl Lower<'_> {
         false
     }
 
-    /// `xs.contains(x)` on a List, for an x without an object: equal values of those kinds have the same
-    /// variant and the same words (`equal`), less padding, so the elements are compared word by word
-    /// under a mask for x's kind. An element with an object (which could be a Frac equal to an Int) or
-    /// anything else goes to the builtin, as does any other `contains`.
-    fn list_contains(&mut self, i: usize, dst: Reg, b: u16, a: [Reg; 3]) {
+    /// `xs.contains(x)` or `xs.index_of(x)` on a List, for an x without an object: equal values of those
+    /// kinds have the same variant and the same words (`equal`), less padding, so the elements are
+    /// compared word by word under a mask for x's kind. An element with an object (which could be a Frac
+    /// equal to an Int) before a match, or anything else, goes to the builtin, as does any other call.
+    fn list_find(&mut self, i: usize, dst: Reg, b: u16, a: [Reg; 3]) {
         let (slow, done) = (self.b.create_block(), self.b.create_block());
         let (llo, lhi) = self.rd(a[0]);
         let is_list = self.is_tag(llo, T_LIST);
@@ -3694,7 +3747,7 @@ impl Lower<'_> {
         // Per kind of x: the bits of the first word and of the second that make the value.
         let eq = |l: &mut Self, k: i64| l.b.ins().icmp_imm_s(IntCC::Equal, t, k);
         let (is_bool, is_int, is_somei) = (eq(self, T_BOOL), eq(self, T_INT), eq(self, T_SOMEI));
-        let (is_st, is_somes, is_tag) = (eq(self, T_STEXT), eq(self, T_SOMES), eq(self, 5));
+        let (is_st, is_somes, is_tag) = (eq(self, T_STEXT), eq(self, T_SOMES), eq(self, T_TAG));
         let (is_rec2, is_rec1) = (eq(self, T_REC2), eq(self, T_REC1));
         let int_like = self.b.ins().bor(is_int, is_somei);
         let text = self.b.ins().bor(is_st, is_somes);
@@ -3721,14 +3774,14 @@ impl Lower<'_> {
         let end = self.b.ins().iadd(data, end);
         let (head, body, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         let fin = self.b.create_block();
+        // fin takes the matching element's address, or end when none matches.
         self.b.append_block_param(head, I64);
-        self.b.append_block_param(fin, I8);
+        self.b.append_block_param(fin, I64);
         self.b.ins().jump(head, &[BlockArg::Value(data)]);
         self.b.switch_to_block(head);
         let at = self.b.block_params(head)[0];
         let past = self.b.ins().icmp(IntCC::Equal, at, end);
-        let no = self.b.ins().iconst(I8, 0);
-        self.b.ins().brif(past, fin, &[BlockArg::Value(no)], body, &[]);
+        self.b.ins().brif(past, fin, &[BlockArg::Value(end)], body, &[]);
         self.goto(body);
         let elo = self.load(at, 0);
         let ehi = self.load(at, 8);
@@ -3737,8 +3790,7 @@ impl Lower<'_> {
         let same_lo = self.b.ins().icmp(IntCC::Equal, el, xl);
         let same_hi = self.b.ins().icmp(IntCC::Equal, eh, xh);
         let same = self.b.ins().band(same_lo, same_hi);
-        let yes = self.b.ins().iconst(I8, 1);
-        self.b.ins().brif(same, fin, &[BlockArg::Value(yes)], next, &[]);
+        self.b.ins().brif(same, fin, &[BlockArg::Value(at)], next, &[]);
         self.goto(next);
         let et = self.tag(elo);
         let obj = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, et, T_RC);
@@ -3746,16 +3798,62 @@ impl Lower<'_> {
         self.b.ins().brif(obj, slow, &[], head, &[BlockArg::Value(at1)]);
         self.b.seal_block(head);
         self.goto(fin);
-        let found = self.b.block_params(fin)[0];
+        let hit = self.b.block_params(fin)[0];
+        let found = self.b.ins().icmp(IntCC::NotEqual, hit, end);
         for &r in &a[..2] {
             if r & TAKE != 0 {
                 self.set(r & !TAKE, z, z);
             }
         }
-        self.set_bool(dst, found);
+        if b as usize == *INDEX_OF {
+            // Some(k) is a SomeI; None a Tag.
+            let k = self.b.ins().isub(hit, data);
+            let k = self.b.ins().sshr_imm_s(k, 4);
+            let some = self.ic(T_SOMEI);
+            let none = self.ic(T_TAG | (crate::compiler::NONE_ID as i64) << 32);
+            let lo = self.b.ins().select(found, some, none);
+            let hi = self.b.ins().select(found, k, z);
+            self.set(dst, lo, hi);
+        } else {
+            self.set_bool(dst, found);
+        }
         self.jump(done);
         self.goto(slow);
         self.call_b(i, dst, b, 2, a);
+        self.jump(done);
+        self.goto(done);
+    }
+
+    /// `first` or `last` of a non-empty List: its element, cloned; anything else (an empty List, whose
+    /// error the builtin raises) is the call below.
+    fn list_end(&mut self, i: usize, dst: Reg, b: u16, a: [Reg; 3]) {
+        let (slow, done) = (self.b.create_block(), self.b.create_block());
+        let (lo, hi) = self.rd(a[0]);
+        let c = self.is_tag(lo, T_LIST);
+        self.guard(c, slow);
+        let vec = self.b.ins().iadd_imm_s(hi, self.lay.list_val as i64);
+        let len = self.load(vec, self.lay.vec_len);
+        let some = self.b.ins().icmp_imm_s(IntCC::NotEqual, len, 0);
+        self.guard(some, slow);
+        let data = self.load(vec, self.lay.vec_ptr);
+        let addr = if b as usize == *LAST {
+            let off = self.b.ins().ishl_imm_s(len, 4);
+            let end = self.b.ins().iadd(data, off);
+            self.b.ins().iadd_imm_s(end, -16)
+        } else {
+            data
+        };
+        let (elo, ehi) = (self.load(addr, 0), self.load(addr, 8));
+        // The element's reference comes before the List's release, which may free it.
+        self.incref_into(dst, elo, ehi);
+        if a[0] & TAKE != 0 {
+            self.def_unit(a[0]);
+            self.release_bits(lo, hi);
+        }
+        self.set(dst, elo, ehi);
+        self.jump(done);
+        self.goto(slow);
+        self.call_b(i, dst, b, 1, a);
         self.jump(done);
         self.goto(done);
     }

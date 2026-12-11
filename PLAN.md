@@ -615,6 +615,17 @@
      List and `min`/`max` of two Ints each cost a generic call that moves three Values in and out
      (13% self on day 11, 5.5% day 9, plus `b_last` 7.5% and `minmax` 2% on day 11). Lower them inline
      in native code. Expected 15% off day 11 part 2.
+     Done: `first`/`last` of a non-empty List, `min`/`max` of two Ints and `index_of` of a List (day 9's
+     `dirs.index_of(y - x)`, 8.8% inclusive there) are answered inline; `length` and `is_empty` already
+     were, and now give the flow analysis an Int and a Bool. Empty Lists and other values go to the
+     builtin (same E-RT-EMPTY message and trace as the VM and Go). Release, `--repeat 5`, medians of 10
+     rounds interleaved with main's binary: day 11 part 2 127.8 to 99.7 ms (0.78), day 9 part 2 11.1 to
+     10.0 ms (0.90); every other AoC 2026 day and AoC 2025 days 1-2 within 0.96-1.03 (AoC 2025 day 1,
+     which calls none of these, at 0.12 ms reads 1.01-1.02 against a build of the unchanged source too:
+     placement). Profiles: `h_callb` 12.8% self to under 1.4% on day 11 (what is left in it is `sort_by`
+     and `flat_map`, finding 3), 19.3% inclusive to 4.4% on day 9. Letting `can_inline` take small defs
+     that call only these builtins (day 11's `clip`) measured level, so defs with any builtin call still
+     stay out.
   3. Rust, higher-order builtins copy their input: `map`, `filter`, `flat_map`, `sort_by` and the like
      start from `seq(..).into_owned()`, which clones every element even when the List was moved in
      (unique), and `sort_by` clones each again for its key call; `flat_map` clones the elements of
