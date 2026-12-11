@@ -1071,7 +1071,12 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   `repr(u8)`, so its variant and its inline array or Vec sit at offsets `probe` finds; an Int field is
   two loads and anything else a load and an inline reference count increment. Its constructor, when the
   fields do not pack, is one direct call (`h_data_obj`), not `Vm::step` (AoC 2026 day 11's `Span`s near
-  1e13: part 2 127 to 107 ms; day 9 part 2 12.5 to 9.6 ms).
+  1e13: part 2 123 to 103 ms; day 9 part 2 10.6 to 9.3 ms). The Int field read, and the constructor's
+  call, are cold blocks at the function's end, the Int read with a slow path of its own: in line with
+  the packed path, or sharing its slow path, they cost day 3's loop of packed `Pos` reads 1-2% through
+  register allocation alone (split critical edges in line, and `0xFF` held in a callee-saved register
+  for a loaded tag's `and`, which a byte load avoids). Check a change there in the `LOCUS_NATIVE_ASM`
+  output, not just the IR.
   Objects whose layout Rust does not fix (Maps, Sets) go through small runtime
   helpers rather than `Vm::step`: a field of anything else that has fields (any value, cloned), a Map's
   `m[k]` (with its default) and a List's, `m[k] = v` and `m[k] op= x` (the VM's `set_index`, so
