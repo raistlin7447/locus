@@ -605,10 +605,12 @@
        Done: `h_data_obj` builds a record whose fields do not pack (no `Vm::step`; n > 2 already used
        `h_data`), and field reads of a `Value::Data` load from the `DataObj` inline (`Fields` is now
        `repr(u8)`; Int fields two loads, others an inline refcount increment). Day 11 part 2 has no
-       slow-path `Data` left (1.07M before). Best of 9 interleaved rounds against main's binary: day 11
-       part 2 127.5 to 107.4 ms (-16%), day 9 part 2 12.5 to 9.6 ms (-23%), day 10 part 2 434 to 376 ms
-       (-13%), day 5 part 2 -23%, day 6 part 2 -25%, day 3 part 2 -17%; the rest level (day 7 within
-       0.5% over 21 rounds; AoC 2025 day 1, no records, 1-3% (2 µs) slower in both orders: placement).
+       slow-path `Data` left (1.07M before). The Int read is cold code at the function's end with its own
+       slow path: in line it cost day 3 part 2 1.5-2% through register allocation alone (split critical
+       edges, 0xFF kept in a callee-saved register for a loaded tag's `and`). Best of 9 interleaved
+       rounds against main's binary: day 11 part 2 122.7 to 103.0 ms (-16%), day 9 part 2 10.6 to 9.3 ms
+       (-12%), day 10 part 2 342 to 314 ms (-8%), day 3 part 2 -0.6% over 25 rounds; the rest level
+       (2-3 µs slower on AoC 2026 day 2 part 1 and AoC 2025 day 1, whose native code is unchanged).
        Day 11 part 2 profile after: `h_step` 16% to 1.9% inclusive, `h_int_field_at` gone, `h_data_obj`
        9.7% (its `Rc::new`). Less than the expected 20-25% on day 11: the allocation remains.
   2. Rust native tier, small builtins through `h_callb`: `last`, `first`, `length`, `is_empty` of a

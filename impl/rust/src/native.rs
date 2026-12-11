@@ -470,9 +470,9 @@ extern "sysv64" fn h_field_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mu
     by_vm(vm, pid, ip, regs, caps)
 }
 
-/// `Op::FieldAt` that the checker typed Int, of a record with an object: writes the Int to the frame,
-/// with h_step's protocol, so native code's slow path is the one it had (a different one, even with one
-/// call, made day 3's loop of packed Pos reads 2% slower).
+/// `Op::FieldAt` that the checker typed Int, of what native code does not read inline: writes the Int
+/// to the frame, with h_step's protocol, so native code's slow path is the one it had (a different one,
+/// even with one call, made day 3's loop of packed Pos reads 2% slower).
 extern "sysv64" fn h_int_field_at(
     vm: *mut Vm<'static>,
     pid: u64,
@@ -4569,10 +4569,12 @@ impl Lower<'_> {
         self.set(dst, lo, hi);
         let done = self.b.create_block();
         self.jump(done);
+        self.b.set_cold_block(slow);
         self.goto(slow);
-        let c = self.ic(ctor as i64);
+        // Constants of the block's own, not ic's: one in the entry block lives across the function.
+        let c = self.b.ins().iconst(I64, ctor as i64);
         let sa = self.slot_addr(start);
-        let nn = self.ic(n as i64);
+        let nn = self.b.ins().iconst(I64, n as i64);
         let r = self.helper(h_data_obj as *const (), self.sigs.w3, &[c, sa, nn]);
         self.set(dst, r[0], r[1]);
         self.jump(done);
@@ -4586,7 +4588,7 @@ impl Lower<'_> {
         let inl = self.b.ins().icmp_imm_s(IntCC::Equal, kind, self.lay.data_inline);
         // An Inline object's array is where a Heap's Vec is, so these loads stay inside it.
         let vec = self.b.ins().iadd_imm_s(p, self.lay.data_vec as i64);
-        let n = self.ic(f);
+        let n = self.b.ins().iconst(I64, f);
         let (haddr, inb) = self.vec_slot(vec, n);
         if f >= 2 {
             let heap = self.b.ins().icmp_imm_s(IntCC::NotEqual, kind, self.lay.data_inline);
@@ -4785,12 +4787,13 @@ impl Lower<'_> {
         self.goto(done);
     }
 
-    /// A field the checker proved an Int: of a Rec2 (whose Int fields have no character flag), a Rec1,
-    /// a SomeI or a record with an object, inline; anything else in the slow path (h_int_field_at).
+    /// A field the checker proved an Int: of a Rec2 (whose Int fields have no character flag), a Rec1
+    /// or a SomeI, inline; of a record with an object, inline in cold code at the function's end, with a
+    /// slow path of its own (h_int_field_at) for anything else. Day 3's loop of Pos reads keeps the code it
+    /// had: the slow path in line with it, a slow path shared with the object read (whose critical edges
+    /// are split in line), or a constant the object read needs in a register cost it 1-2%.
     fn int_field_at(&mut self, i: usize, dst: Reg, x: Reg, f: i64) {
-        let slow = self.b.create_block();
-        let got = self.b.create_block();
-        self.b.append_block_param(got, I64);
+        let obj = self.b.create_block();
         let (lo, hi) = self.rd(x);
         let t = self.tag(lo);
         let is_rec2 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC2);
@@ -4798,9 +4801,7 @@ impl Lower<'_> {
         let s10 = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_REC1);
         let one = self.b.ins().bor(s7, s10);
         let ok = self.b.ins().bor(one, is_rec2);
-        let (packed, obj) = (self.b.create_block(), self.b.create_block());
-        self.brif(ok, packed, obj);
-        self.goto(packed);
+        self.guard(ok, obj);
         let fv = if f == 0 {
             let x = self.b.ins().ireduce(I32, hi);
             self.b.ins().sextend(I64, x)
@@ -4808,20 +4809,31 @@ impl Lower<'_> {
             self.b.ins().sshr_imm_s(hi, 32)
         };
         let v = self.b.ins().select(is_rec2, fv, hi);
-        self.b.ins().jump(got, &[BlockArg::Value(v)]);
+        self.set_int(dst, v);
+        let done = self.b.create_block();
+        self.jump(done);
+        let first = self.b.func.dfg.num_blocks();
         self.goto(obj);
+        let slow = self.b.create_block();
         let is_data = self.b.ins().icmp_imm_s(IntCC::Equal, t, T_DATA);
         self.guard(is_data, slow);
         let addr = self.data_field(hi, f, slow);
-        let flo = self.load(addr, 0);
-        let int = self.is_tag(flo, T_INT);
+        // The tag as a byte load: `and` of a loaded word with 0xFF holds 0xFF in a register for the whole
+        // function, one more callee-saved register in day 3's loop.
+        let ft = self.b.ins().uload8(I64, self.m_heap, addr, 0);
+        let int = self.b.ins().icmp_imm_s(IntCC::Equal, ft, T_INT);
         self.guard(int, slow);
         let v = self.load(addr, 8);
-        self.b.ins().jump(got, &[BlockArg::Value(v)]);
-        self.goto(got);
-        let v = self.b.block_params(got)[0];
         self.set_int(dst, v);
-        self.join_via(i, h_int_field_at as *const (), slow);
+        self.jump(done);
+        self.goto(slow);
+        self.step_via(i, h_int_field_at as *const ());
+        self.jump(done);
+        self.b.set_cold_block(obj);
+        for b in first..self.b.func.dfg.num_blocks() {
+            self.b.set_cold_block(Block::from_u32(b as u32));
+        }
+        self.goto(done);
     }
 
     /// Calls helper f with sig on args; its results.

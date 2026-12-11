@@ -26,11 +26,14 @@
   near 1e13): a 1- or 2-field constructor whose fields do not pack is one direct call (`h_data_obj`)
   instead of `Vm::step`, and a field read of a `Value::Data` loads the field from the `DataObj` inline
   (an Int as two loads, anything else with an inline reference count increment) instead of calling
-  `h_field_at` / `h_int_field_at`. `Fields` is `repr(u8)` so its layout can be probed. Release, best of 9
-  interleaved rounds of `--repeat 5` against main's binary: day 11 part 2 127.5 to 107.4 ms, day 9 part 2
-  12.5 to 9.6 ms, day 10 part 2 434 to 376 ms, days 3, 5 and 6 part 2 8.98 to 7.47, 4.03 to 3.09 and
-  1.26 to 0.95 ms; every other AoC 2026 and AoC 2025 part level (AoC 2025 day 1, which builds no
-  records, 1-3% or 2 µs slower in both orders: code placement). `pass/native_wide_records_release.loc`.
+  `h_field_at` / `h_int_field_at`. `Fields` is `repr(u8)` so its layout can be probed. The Int read and
+  the constructor's call are cold blocks at the function's end, so the packed path's code and register
+  allocation are what they were (in line, they cost day 3's loop of packed `Pos` reads 1.5-2%).
+  Release, best of 9 interleaved rounds of `--repeat 5` against main's binary: day 11 part 2 122.7 to
+  103.0 ms (-16%), day 9 part 2 10.6 to 9.3 ms (-12%), day 10 part 2 342 to 314 ms (-8%), day 3 part 2
+  -0.6% (25 rounds); the rest level, but for parts of 0.05-0.12 ms (AoC 2026 day 2 part 1, AoC 2025
+  day 1) 2-3 µs slower, whose native code is identical to main's: placement in the binary.
+  `pass/native_wide_records_release.loc`.
 - Rust's native tier answers small builtins inline instead of through `h_callb` (PLAN.md day 11 finding
   2): `first` and `last` of a non-empty List (the element, with a reference taken), `min` and `max` of two
   Ints (one instruction, and an Int result the flow analysis knows when both operands are Ints), and
