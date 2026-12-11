@@ -22,7 +22,8 @@ cranelift-frontend = { version = "=0.138.1", optional = true, default-features =
 cranelift-native = { version = "=0.138.1", optional = true, default-features = false, features = ["std"] }
 
 [profile.release]
-debug = false
+# Line tables in the pdb, for scripts\profile.ps1's function and line names (no slower: DESIGN.md "Profiling").
+debug = "line-tables-only"
 panic = "abort"
 incremental = true
 

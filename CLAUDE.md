@@ -65,7 +65,9 @@ writes progress to stderr, which then reads as a failure.
 - Collections have value semantics via copy-on-write (Go: `share` / `frozen`; Rust: `Rc`). Any builtin
   that copies an element out of a container must share it (Go: pass it through `share()`).
 - Speed work is measured in both: `..\AoC2026\scripts\timings.ps1` once with Go's binary and once with
-  `$env:LOCUS` set to `bin\rust\locus.exe`, and neither may regress a day.
+  `$env:LOCUS` set to `bin\rust\locus.exe`, and neither may regress a day. Profile Go with
+  `locus run <file> --release --repeat N --cpuprofile FILE` and Rust with
+  `.\scripts\profile.ps1 [-Lines] run <file> --release --repeat N` (a sampler; `spec/CLI.md`).
 
 ## Licensing
 

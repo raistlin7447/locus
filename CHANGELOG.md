@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- `scripts\profile.ps1` (with `scripts\sampler.py`): a sampling profiler for the Rust implementation, its
+  counterpart of Go's `--cpuprofile`. It starts `bin\rust\locus.exe` suspended, samples each busy thread
+  every millisecond (a copy of its stack, walked with dbghelp while the thread runs on; native-tier code
+  through its frame pointers) and prints the share of time per function, self and inclusive, and with
+  `-Lines` per source line; `-Folded FILE` writes flame graph input. Python and Windows only, no admin.
+  The release profile now builds with `debug = "line-tables-only"`, and `build.ps1` copies `locus.pdb`
+  beside the exe: function names in a `debug = false` pdb are only publics, wrong where identical code
+  was folded. Speed is unchanged: interleaved against a `debug = false` build of the same source, AoC
+  2026 days 5, 7 and 9 within 1%, days 10-11 level or faster.
 - `shortest(start, next, done)` → `Option[Int]`: the fewest steps to a state where `done(state)` (or to a
   goal state), breadth-first, stopping at the first; `shortest(start, next, done, h)` searches A*-style
   with `h` a lower bound on the steps left. Starts and states as in `bfs`. Unknown-name hints for

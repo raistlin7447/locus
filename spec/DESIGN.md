@@ -1053,6 +1053,21 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   build after an edit, 2.2 s for its tests. A workspace split was not needed at this size, full LTO with
   one codegen unit was no faster on any AoC day, and `scripts\build.ps1 -Impl rust` (fmt check, build,
   clippy with warnings as errors, tests) takes 10 s after an edit against Go's 6 to 9 s.
+- **Profiling: a sampler outside the binary, line tables in the release build (decided 2026-12-11).** Go
+  has `--cpuprofile` from its runtime; Rust has nothing built in, and a flag would mean a sampling thread
+  and a symbolizer inside `locus.exe`. `scripts\profile.ps1` (`sampler.py`, Python's `ctypes` over
+  dbghelp) does it from outside with no admin rights: it starts the program suspended, so no early
+  milliseconds are lost, and every millisecond suspends each thread that used CPU, copies its registers
+  and up to 64 KB of stack, resumes it (33 µs stopped, median), then walks the copy with `StackWalk64`
+  while the thread runs on: about 770 samples a second of one busy thread. Cranelift code has no unwind
+  tables, so a frame outside any image is walked through by `rbp` until a return lands in an image again:
+  the helpers native code calls and the VM frames that entered it both resolve. A `debug = false` pdb has
+  only public symbols, and identical-code folding gives one body several of them, so names come out wrong;
+  the release profile has `debug = "line-tables-only"` and `build.ps1` keeps `locus.pdb` beside the exe.
+  Line tables change the code a little (`.text` 512 bytes longer), not its speed: interleaved against a
+  `debug = false` build of the same source, AoC 2026 days 5, 7 and 9 are within 1% and days 10-11 level or
+  faster (day 11 part 2 median 126 against 134 ms). It found the AoC 2026 day 11 findings (PLAN.md) in
+  minutes.
 
 ### Native tier
 

@@ -616,6 +616,18 @@
      builds with `debug = false` give only publics, whose names are wrong (ICF). Set
      `debug = "line-tables-only"` in the release profile (same speed: 122 vs 126 ms on day 11 part 2)
      and commit the sampler under `scripts/`, documented beside Go's `--cpuprofile`.
+     Done (2026-12-11, branch claude/rust-profiler-125409; CLI.md, CLAUDE.md, DESIGN.md "Profiling"):
+     `.\scripts\profile.ps1 [-Lines] [-Top N] [-Stacks K] [-Folded FILE] run <file> --release --repeat N`
+     over `scripts\sampler.py`. It starts locus suspended (a 10 ms run is sampled from its first
+     instruction; the old one attached after 150 ms), finds threads with `NtGetNextThread` (a Toolhelp
+     snapshot took 50 ms a call), and copies each busy thread's stack while it is suspended (33 µs
+     median) and walks the copy after resuming it (the old walk held the thread for ~800 µs, so day 11
+     ran 4x slower under it); about 770 samples a second. It walks native-tier frames by `rbp`, so stacks
+     now reach `Vm::call_proto` and `real_main` through Cranelift code: on day 11 part 2, `flat_map`
+     inclusive is 29%, not the 9% the old walk, which stopped at the first `?jit` frame, reported.
+     `debug = "line-tables-only"` is on, and `build.ps1` copies `locus.pdb` beside `bin\rust\locus.exe`.
+     The line tables make `.text` 512 bytes longer, but interleaved against a `debug = false` build of
+     the same source, days 5, 7 and 9 are within 1% and days 10-11 level or faster.
   5. Go: `is_empty`, `get_or` and `OpToIntL`'s fallback find another builtin by
      `builtinIndex["length"]` (a string-keyed map) on every call: 4.3% of day 11 part 2. Resolve the
      index once.

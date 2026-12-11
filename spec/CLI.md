@@ -23,7 +23,10 @@ runtime type checks other than those on `Int`, `Float`, `Bool` and `Text` parame
 fields, which the compiler relies on), `--part N`, `--dry-run` (`rename` only). An implementation may
 add profiling flags; the Go one has `--cpuprofile FILE` and `--memprofile FILE` (allocations, with
 their totals on stderr) for `run` and `test`; both have `--repeat N`, which makes `run` call each part N
-times and report the median time.
+times and report the median time. Rust has no profiling flag: `scripts\profile.ps1 run <file> --release
+--repeat N` samples `bin\rust\locus.exe` (Windows x64) and prints the share of time in each function, by
+itself and with what it calls, and with `-Lines` in each source line (`-Top N`, `-Stacks K`, `-Folded
+FILE` for a flame graph). It reads the line tables in `locus.pdb` beside the exe.
 
 An implementation with a native tier (Rust) compiles hot functions to machine code in `run --release`
 by default; `--no-native` keeps `run` in its bytecode VM. Results, output, error codes, messages and

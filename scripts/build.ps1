@@ -31,6 +31,9 @@ try {
             cargo build --release
             if (-not $?) { exit 1 }
             Copy-Item 'target\release\locus.exe' (Join-Path $out 'locus.exe') -Force
+            # Its line tables, for scripts\profile.ps1: the profiler looks beside the exe first, and the
+            # path inside the exe names target\, which the next build overwrites.
+            Copy-Item 'target\release\locus.pdb' (Join-Path $out 'locus.pdb') -Force
             cargo clippy --release -q -- -D warnings
             if (-not $?) { exit 1 }
             # Without the native tier, whose Cranelift would compile again for the test harness's unwinding;
