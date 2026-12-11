@@ -803,7 +803,7 @@ func (vm *VM) run(stopAt int) Value {
 					break
 				}
 			}
-			vm.push(builtinList[builtinIndex["to_int"]].Fn(vm, []Value{share(vm.stack[base+int(in.A)])}))
+			vm.push(bToInt(vm, []Value{share(vm.stack[base+int(in.A)])}))
 		case OpSomeL:
 			x := share(vm.stack[base+int(in.A)])
 			if h := (*hdr)(x.p); h != nil && h.kind >= KText && h.someOf == 0 && uint64(x.N) < 255*someStep {

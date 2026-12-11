@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Go: `is_empty`, `get_or` and `to_int`'s fallback after a fused load call `length`, `get` and `to_int`
+  directly instead of looking them up by name on every call, and `sort`, `sort_desc`, `sort_by`,
+  `sort_by_desc` and `sort_in_place` use `slices.SortStableFunc` instead of `sort.SliceStable` and its
+  reflect swapper, with `sort_by` comparing Int keys as `int64`. Order, stability and errors are
+  unchanged. AoC 2026 day 11 part 2, release, interleaved medians: 231 to 210 ms with `sort_by(_.lo)`,
+  270 to 231 ms with `sort()`. Every other day level. `pass/sort_stable_long.loc`.
 - `shortest(start, next, done)` → `Option[Int]`: the fewest steps to a state where `done(state)` (or to a
   goal state), breadth-first, stopping at the first; `shortest(start, next, done, h)` searches A*-style
   with `h` a lower bound on the steps left. Starts and states as in `bfs`. Unknown-name hints for

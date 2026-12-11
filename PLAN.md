@@ -619,10 +619,21 @@
   5. Go: `is_empty`, `get_or` and `OpToIntL`'s fallback find another builtin by
      `builtinIndex["length"]` (a string-keyed map) on every call: 4.3% of day 11 part 2. Resolve the
      index once.
+     Done: `length`, `get` and `to_int` are named Go functions (`bLength`, `bGet`, `bToInt`) that
+     `is_empty`, `get_or` and `OpToIntL` call directly; `mapaccess1_faststr` is gone from the profile.
+     Measured together with 6 below.
   6. Go: `sort`, `sort_by` (and the desc forms, `sort_in_place`) use `sort.SliceStable`, whose reflect
      swapper shows in the profile: 6.4% of day 11 part 2. Use `slices.SortStableFunc` on typed slices,
      with an Int-key fast path for `sort_by`. Also explains `sort()` of records being slower than
      `sort_by(_.lo)` in Go (243 vs 213 ms) while the Rust tier is faster with it (112 vs 126 ms).
+     Done: the four sorts and `sort_in_place` use `slices.SortStableFunc` (the same insertion-sort and
+     symMerge steps, so a mixed-kind List still fails on the same pair), and `sort_by` sorts (key, value)
+     pairs, with Int keys compared as `int64` when every key is an Int. With 5, day 11 part 2, release,
+     11 interleaved rounds of `--repeat 15` against main's code: 231 to 210 ms median (min 214 to 199);
+     default mode 233 to 218. `sort()` in place of `sort_by(_.lo)`: 270 to 231 ms median (min 243 to
+     208), now level with `sort_by`. Every other AoC 2026 day and AoC 2025 days 1-2 level in both
+     modes (days 4, 7 and 9 rechecked at `--repeat 15`: within 2%); `(*VM).run` stays on a 64-byte
+     boundary. `pass/sort_stable_long.loc` sorts Lists long enough to merge runs.
   7. Not a candidate yet: Go boxes wide records too (`newData`, and most of the 25% GC). Packing two
      64-bit fields needs a wider Value; leave it unless a later day needs it.
   8. Diagnostics: nothing. `filter(_.lo <= _.hi)`, tried only while measuring, gives E-PARSE-PLACEHOLDER

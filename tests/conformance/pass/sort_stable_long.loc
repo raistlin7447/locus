@@ -1,0 +1,45 @@
+// Sorts of lists long enough to merge sorted runs keep equal keys in their original order: Int keys,
+// keys of other kinds, ascending and descending; sort and sort_in_place order records and Ints.
+
+type Item = record
+  key: Int
+  at: Int
+end Item
+
+def items() -> List[Item]
+body
+  map(0..45, fn(i) => Item(i % 3, i))
+end items
+
+def ats(r: Int) -> List[Int]
+body
+  filter(0..45, fn(i) => i % 3 == r)
+end ats
+
+test sort_by_int_keys_is_stable
+  items().sort_by(_.key).map(_.at) == ats(0) ++ ats(1) ++ ats(2)
+end sort_by_int_keys_is_stable
+
+test sort_by_desc_int_keys_is_stable
+  items().sort_by_desc(_.key).map(_.at) == ats(2) ++ ats(1) ++ ats(0)
+end sort_by_desc_int_keys_is_stable
+
+test sort_by_list_keys_is_stable
+  items().sort_by(fn(x) => [x.key]).map(_.at) == ats(0) ++ ats(1) ++ ats(2)
+end sort_by_list_keys_is_stable
+
+test sort_by_desc_text_keys_is_stable
+  let keys = ["a", "b", "c"]
+  items().sort_by_desc(fn(x) => keys[x.key]).map(_.at) == ats(2) ++ ats(1) ++ ats(0)
+end sort_by_desc_text_keys_is_stable
+
+test sort_orders_records_by_fields
+  let xs = items().map(fn(x) => Item(x.key, 44 - x.at))
+  xs.sort().map(_.at) == ats(2) ++ ats(1) ++ ats(0) and xs.sort_desc().map(_.key).take(15) == map(0..15, fn(_i) => 2)
+end sort_orders_records_by_fields
+
+test sort_in_place_long
+  var xs = map(0..45, fn(i) => (i * 7) % 45)
+  xs.sort_in_place()
+  xs == to_list(0..45)
+end sort_in_place_long
