@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/bits"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -299,6 +300,27 @@ func registerCore() {
 	isCtor("is_err", "Err")
 }
 
+// bToInt is to_int, named so that OpToIntL's fallback calls it directly.
+func bToInt(vm *VM, a []Value) Value {
+	if a[0].K() == KFrac {
+		f := a[0].fr()
+		if f.d != 1 {
+			panic(rtErr("E-RT-ARG", "to_int: %s is not a whole number (use floor, ceil, round or trunc)",
+				fracText(f.n, f.d)))
+		}
+		return Int(f.n)
+	}
+	if n, ok := fastInt(argText("to_int", a[0])); ok {
+		return Int(n)
+	}
+	s := strings.TrimSpace(argText("to_int", a[0]))
+	n, err := strconv.ParseInt(strings.TrimPrefix(s, "+"), 10, 64)
+	if err != nil {
+		panic(rtErr("E-RT-PARSE", "to_int: %q is not an integer (parse_int returns an Option)", s))
+	}
+	return Int(n)
+}
+
 func registerText() {
 	def("lines", 1, 1, func(vm *VM, a []Value) Value {
 		s := argText("lines", a[0])
@@ -324,25 +346,7 @@ func registerText() {
 		}
 		return listVal(l)
 	})
-	def("to_int", 1, 1, func(vm *VM, a []Value) Value {
-		if a[0].K() == KFrac {
-			f := a[0].fr()
-			if f.d != 1 {
-				panic(rtErr("E-RT-ARG", "to_int: %s is not a whole number (use floor, ceil, round or trunc)",
-					fracText(f.n, f.d)))
-			}
-			return Int(f.n)
-		}
-		if n, ok := fastInt(argText("to_int", a[0])); ok {
-			return Int(n)
-		}
-		s := strings.TrimSpace(argText("to_int", a[0]))
-		n, err := strconv.ParseInt(strings.TrimPrefix(s, "+"), 10, 64)
-		if err != nil {
-			panic(rtErr("E-RT-PARSE", "to_int: %q is not an integer (parse_int returns an Option)", s))
-		}
-		return Int(n)
-	})
+	def("to_int", 1, 1, bToInt)
 	def("parse_int", 1, 1, func(vm *VM, a []Value) Value {
 		n, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(argText("parse_int", a[0])), "+"), 10, 64)
 		if err != nil {
@@ -527,26 +531,52 @@ func clampSlice(n, a, b int64) (int, int) {
 	return int(a), int(b)
 }
 
-func registerList() {
-	def("length", 1, 1, func(vm *VM, a []Value) Value {
-		switch a[0].K() {
-		case KText:
-			return Int(a[0].N)
-		case KList:
-			return Int(int64(len(a[0].L().items)))
-		case KMap:
-			return Int(int64(a[0].M().n()))
-		case KSet:
-			return Int(int64(a[0].St().n()))
-		case KHeap:
-			return Int(int64(len(a[0].H().prios)))
-		case KRange:
-			return Int(max(0, a[0].R().hi-a[0].R().lo))
+// bLength and bGet are length and get, named so that is_empty and get_or call them directly.
+func bLength(vm *VM, a []Value) Value {
+	switch a[0].K() {
+	case KText:
+		return Int(a[0].N)
+	case KList:
+		return Int(int64(len(a[0].L().items)))
+	case KMap:
+		return Int(int64(a[0].M().n()))
+	case KSet:
+		return Int(int64(a[0].St().n()))
+	case KHeap:
+		return Int(int64(len(a[0].H().prios)))
+	case KRange:
+		return Int(max(0, a[0].R().hi-a[0].R().lo))
+	}
+	panic(typeErr("length", "a Text or collection", a[0]))
+}
+
+func bGet(vm *VM, a []Value) Value {
+	switch a[0].K() {
+	case KMap:
+		if v, ok := a[0].M().get(a[1]); ok {
+			return some(share(v))
 		}
-		panic(typeErr("length", "a Text or collection", a[0]))
-	}).borrow()
+		return none()
+	case KList:
+		i, items := argInt("get", a[1]), a[0].L().items
+		if i < 0 || i >= int64(len(items)) {
+			return none()
+		}
+		return some(share(items[i]))
+	case KGrid:
+		g := a[0].G()
+		if i := g.at(posOf("get", a[1])); i >= 0 {
+			return some(share(g.cells[i]))
+		}
+		return none()
+	}
+	panic(typeErr("get", "a List, Map or Grid", a[0]))
+}
+
+func registerList() {
+	def("length", 1, 1, bLength).borrow()
 	def("is_empty", 1, 1, func(vm *VM, a []Value) Value {
-		n := builtinList[builtinIndex["length"]].Fn(vm, a)
+		n := bLength(vm, a)
 		return Bool(n.N == 0)
 	}).borrow()
 	def("contains", 2, 2, func(vm *VM, a []Value) Value {
@@ -572,28 +602,7 @@ func registerList() {
 		}
 		return Bool(false)
 	}).borrow()
-	def("get", 2, 2, func(vm *VM, a []Value) Value {
-		switch a[0].K() {
-		case KMap:
-			if v, ok := a[0].M().get(a[1]); ok {
-				return some(share(v))
-			}
-			return none()
-		case KList:
-			i, items := argInt("get", a[1]), a[0].L().items
-			if i < 0 || i >= int64(len(items)) {
-				return none()
-			}
-			return some(share(items[i]))
-		case KGrid:
-			g := a[0].G()
-			if i := g.at(posOf("get", a[1])); i >= 0 {
-				return some(share(g.cells[i]))
-			}
-			return none()
-		}
-		panic(typeErr("get", "a List, Map or Grid", a[0]))
-	}).borrow()
+	def("get", 2, 2, bGet).borrow()
 	def("get_or", 3, 3, func(vm *VM, a []Value) Value {
 		if a[0].K() == KGrid {
 			g := a[0].G()
@@ -602,7 +611,7 @@ func registerList() {
 			}
 			return a[2]
 		}
-		r := builtinList[builtinIndex["get"]].Fn(vm, a[:2])
+		r := bGet(vm, a[:2])
 		if r.ctor().Name == "Some" {
 			return r.field(0)
 		}
@@ -668,35 +677,57 @@ func registerList() {
 		if desc {
 			name, byName = "sort_desc", "sort_by_desc"
 		}
-		// Stable either way: elements with equal keys keep their original order.
-		less := func(x, y Value) bool {
+		// Stable either way: elements with equal keys keep their original order. cmp calls compare(x, y)
+		// in the order sort.SliceStable's less did, so a mixed-kind List fails on the same pair.
+		cmp := func(x, y Value) int {
 			if desc {
-				return compare(x, y) > 0
+				return -compare(x, y)
 			}
-			return compare(x, y) < 0
+			return compare(x, y)
 		}
 		def(name, 1, 1, func(vm *VM, a []Value) Value {
 			out := sharedCopy(seq(name, a[0]))
-			sort.SliceStable(out, func(i, j int) bool { return less(out[i], out[j]) })
+			slices.SortStableFunc(out, cmp)
 			return NewList(out)
 		}).borrow()
 		def(byName, 2, 2, func(vm *VM, a []Value) Value {
 			xs := sharedCopy(seq(byName, a[0]))
 			f := argFn(byName, a[1])
 			keys := make([]Value, len(xs))
+			allInt := true
 			for i, x := range xs {
 				keys[i] = vm.call1(f, x)
+				allInt = allInt && keys[i].IsInt()
 			}
-			idx := make([]int, len(xs))
-			for i := range idx {
-				idx[i] = i
+			if allInt {
+				type keyed struct {
+					k int64
+					v Value
+				}
+				ps := make([]keyed, len(xs))
+				for i, x := range xs {
+					ps[i] = keyed{keys[i].N, x}
+				}
+				if desc {
+					slices.SortStableFunc(ps, func(x, y keyed) int { return cmpInt(y.k, x.k) })
+				} else {
+					slices.SortStableFunc(ps, func(x, y keyed) int { return cmpInt(x.k, y.k) })
+				}
+				for i := range ps {
+					xs[i] = ps[i].v
+				}
+				return NewList(xs)
 			}
-			sort.SliceStable(idx, func(i, j int) bool { return less(keys[idx[i]], keys[idx[j]]) })
-			out := make([]Value, len(xs))
-			for i, k := range idx {
-				out[i] = xs[k]
+			type keyed struct{ k, v Value }
+			ps := make([]keyed, len(xs))
+			for i, x := range xs {
+				ps[i] = keyed{keys[i], x}
 			}
-			return NewList(out)
+			slices.SortStableFunc(ps, func(x, y keyed) int { return cmp(x.k, y.k) })
+			for i := range ps {
+				xs[i] = ps[i].v
+			}
+			return NewList(xs)
 		}).borrow()
 	}
 	def("map", 2, 2, func(vm *VM, a []Value) Value {
@@ -1090,7 +1121,7 @@ func registerList() {
 	}).mut()
 	def("sort_in_place", 1, 1, func(vm *VM, a []Value) Value {
 		l := argList("sort_in_place", a[0])
-		sort.SliceStable(l.items, func(i, j int) bool { return compare(l.items[i], l.items[j]) < 0 })
+		slices.SortStableFunc(l.items, compare)
 		return Unit
 	}).mut()
 	def("__set_index", 3, 3, func(vm *VM, a []Value) Value {
