@@ -15,6 +15,7 @@ mod frac;
 mod hints;
 mod lexer;
 mod linsolve;
+mod moves;
 #[cfg(all(feature = "native", target_arch = "x86_64"))]
 mod native;
 #[cfg(not(all(feature = "native", target_arch = "x86_64")))]

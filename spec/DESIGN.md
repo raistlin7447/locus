@@ -996,6 +996,7 @@ either binary does another. Its only dependencies are the Cranelift crates of th
 | `compiler.go` (registration, diagnostics, codegen), `inline.go`, `fuse.go` | `compiler.rs`, `codegen.rs` |
 | `bytecode.go`, `vm.go`, `value.go`, `builtins.go`, `inttable.go` | `bytecode.rs`, `vm.rs`, `value.rs`, `builtins.rs` |
 | `index.go`, `internal/tools` | `tools.rs` |
+| `borrow.go` (no counterpart) | `moves.rs` (no counterpart; see "Moving a local at its last read") |
 
 - **Same front end, ported rather than redesigned.** Diagnostics are part of the contract (codes, and
   `fix` text that conformance checks), so the checker and the codegen checks follow Go's algorithms
@@ -1018,6 +1019,30 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   The price is that a stale reference costs a copy, so instructions *move* values out of temporaries:
   an operand register with the `TAKE` bit set is a temporary that dies with that use. Loop sources and
   match scrutinees that could hold a collection are cleared when the loop or match ends.
+- **Moving a local at its last read (decided 2026-12-11, Rust only).** Codegen gave `TAKE` only to
+  temporaries, so a local passed to a call was cloned into it and reached the callee shared: AoC 2026 day
+  11's `spans.sort_by(_.lo)` and `undone.flat_map(...)` copied their input's Vec although the local was
+  never read again (`Vec::clone` under `seq_into` was 4-5% of part 2). Now codegen records each read of
+  a local holding anything but an Int, Float or Bool as a call's argument (the `Move` into a def's or
+  function value's argument register, a `CallB` operand, or a mutating builtin's argument after the
+  first, as in `rows.push(row)`), and `moves.rs` sets `TAKE` on it once the
+  proto's code is final, when a backward liveness pass over the registers finds the register dead after
+  that instruction on every path: not read again before a write, in this loop iteration or the next
+  (a loop step writes its variables only on its back edge, so a loop variable is dead there). The pass
+  works on registers, not names, so shadowing needs no special case. A closure copies its captures into
+  registers when it is built, so one built later is a later read and one built earlier holds its own
+  reference. A register read twice by one instruction is moved by neither read. `requires` and `ensures`
+  failures print the arguments, so those instructions read every parameter register: a def with
+  `ensures` keeps its parameters to the end (`tools/moved_args.expect`). Errors and stack traces are
+  otherwise unchanged, since a moved value is the one the callee reports and traces show no values.
+  Day 11 part 2, native tier: 76 to 64 ms median over 21 interleaved rounds; the VM 280 to 269 ms.
+  Go needs no counterpart: its builtins that only read a collection (`map`, `filter`, `flat_map`,
+  `sort_by`...) are borrowed, loaded with `LOAD_B`, and walk the List's slice in place, so passing a local
+  costs no copy of the input there; what they copy is their own result. A def's read-only parameters are
+  borrowed too (see "Read-only parameters"). What a move could still save in Go is a builtin reusing a
+  dead input's slice (sorting it in place), which needs the builtin to know its argument is owned, and
+  `LOAD_B` passes unfrozen values that are still owned by a var. `pass/moved_locals.loc` and
+  `pass/moved_locals_release.loc` pin value semantics around moved locals.
 - **16-byte values.** `Value` is a `repr(u8)` enum: Unit, Bool, Int, Float, Text of up to 14 bytes,
   constructors without fields, builtins, `Some` of an Int or short Text, and constructors of one or two
   small Ints (`Rec1`, `Rec2`; see "Records without objects") are stored inline (no allocation; the

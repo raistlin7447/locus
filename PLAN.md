@@ -642,6 +642,11 @@
      `undone`, `after`), which codegen clones into a call even at their last read (only temporaries
      carry `TAKE`), so their Vec is still copied: `Vec::clone` from `seq_into` is 4-5% of the new
      profile. Moving a local at its last read would remove that, in both implementations.
+     Done (codegen half, 2026-12-11): codegen records a non-scalar local passed to a call, and
+     `moves.rs` sets `TAKE` where register liveness finds it dead afterwards (DESIGN.md, "Moving a local
+     at its last read"). Day 11 part 2, 21 interleaved rounds against main's binary: native 76 to 64 ms
+     median (0.84), VM 280 to 269 ms; every other day level. Go needs no counterpart: its reading
+     builtins are borrowed and walk the slice in place, so no input copy happens there.
   4. Tooling: no `--cpuprofile` in Rust. A ~150-line Python sampler (dbghelp `StackWalk64` and
      `SymGetLineFromAddr64`, no admin) found 1-3 above in minutes, once the pdb had line tables; release
      builds with `debug = false` give only publics, whose names are wrong (ICF). Set

@@ -54,6 +54,8 @@ struct FuncState {
     /// Calls that tell where a None or Err came from (prov.rs), and their pcs once compiled.
     prov: Option<crate::prov::ProvMarks>,
     prov_pc: HashMap<ExprId, u32>,
+    /// Reads of locals passed to calls, which moves.rs turns into moves where they are the last.
+    moves: Vec<crate::moves::Cand>,
 }
 
 struct Gen<'a, 'm> {
@@ -251,12 +253,15 @@ impl<'a, 'm> Gen<'a, 'm> {
             trust_tag: false,
             prov: None,
             prov_pc: HashMap::new(),
+            moves: vec![],
         });
     }
 
     fn end_func(&mut self) -> Proto {
-        let mut p = self.fs.pop().unwrap().proto;
+        let fs = self.fs.pop().unwrap();
+        let mut p = fs.proto;
         thread_jumps(&mut p.code);
+        crate::moves::apply(&mut p, &fs.moves);
         // A loop's first step is a copy of its last (the jump into the loop, threaded): the copy leaves
         // the loop variables with the same kinds.
         let mut copies = vec![];
@@ -1785,8 +1790,23 @@ impl<'a, 'm> Gen<'a, 'm> {
             let m = self.mark();
             self.expr_to(a, start + i as u32);
             self.reset(m);
+            if let Some(pc) = self.here().checked_sub(1) {
+                self.may_move(a, pc, 0);
+            }
         }
         start
+    }
+
+    /// Records that operand slot of the instruction at pc reads e, for moves.rs to move if e is a local
+    /// holding a collection or other reference (not an Int, Float or Bool) and this is its last read.
+    fn may_move(&mut self, e: &Expr, pc: u32, slot: u8) {
+        let ExprKind::Ident(name) = &e.kind else { return };
+        let Some(l) = self.lookup_local(name) else { return };
+        if l.enum_of.is_some() || matches!(self.scalar(e), Scalar::Int | Scalar::Float | Scalar::Bool) {
+            return;
+        }
+        let reg = l.reg;
+        self.f().moves.push(crate::moves::Cand { pc, slot, reg });
     }
 
     fn call(&mut self, e: &Expr, func: &Expr, args: &[Expr], method: bool, dst: Reg) {
@@ -1945,7 +1965,10 @@ impl<'a, 'm> Gen<'a, 'm> {
                     args: av,
                 });
                 let spec = (p.muts.len() - 1) as u32;
-                self.emit(e.pos, Op::Mut { dst, spec });
+                let pc = self.emit(e.pos, Op::Mut { dst, spec }) as u32;
+                for (i, a) in args[1..].iter().enumerate() {
+                    self.may_move(a, pc, i as u8);
+                }
                 return;
             }
             if self.inline_ho(e, name, args, dst) || self.grid_call(e.pos, name, args, dst) {
@@ -1986,7 +2009,7 @@ impl<'a, 'm> Gen<'a, 'm> {
             let ops = self.operands(&refs);
             let mut a = [NO_REG; 3];
             a[..ops.len()].copy_from_slice(&ops);
-            self.emit(
+            let pc = self.emit(
                 e.pos,
                 Op::CallB {
                     dst,
@@ -1994,7 +2017,10 @@ impl<'a, 'm> Gen<'a, 'm> {
                     n: ops.len() as u8,
                     a,
                 },
-            );
+            ) as u32;
+            for (i, x) in args.iter().enumerate() {
+                self.may_move(x, pc, i as u8);
+            }
             return;
         }
         if method {
@@ -3040,6 +3066,7 @@ impl<'a, 'm> Gen<'a, 'm> {
         self.epilogue(pos, &[]);
         let mut inner = self.fs.pop().unwrap();
         thread_jumps(&mut inner.proto.code);
+        crate::moves::apply(&mut inner.proto, &inner.moves);
         self.protos[idx as usize] = inner.proto;
         let n = inner.caps.len() as u32;
         let start = self.alloc_n(n);

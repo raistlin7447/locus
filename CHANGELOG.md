@@ -1,6 +1,19 @@
 # Changelog
 
 ## Unreleased
+- Rust moves a local into a call at its last read instead of cloning it (PLAN.md day 11 finding 3, the
+  codegen half): codegen records each local holding anything but an Int, Float or Bool that it passes
+  to a def, a function value, a builtin or a mutating builtin's later arguments, and `moves.rs` sets
+  `TAKE` on that read when a liveness pass over the proto's registers finds it dead afterwards on every
+  path (not read again in this loop iteration or the next, nor by a closure built later; `requires` and
+  `ensures` read every parameter, since their failures show them). So `spans.sort_by(_.lo)`,
+  `undone.flat_map(...)` and `spans = preimage(ins, spans)` hand over a List nothing else holds, and the
+  builtin takes its Vec instead of copying it. Go is unchanged: its reading builtins are borrowed and
+  walk the slice in place (DESIGN.md, "Moving a local at its last read"). AoC 2026 day 11 part 2,
+  release, `--repeat 5`, 21 rounds interleaved with main's binary: native tier 76.2 to 63.6 ms median
+  (min 68.9 to 59.4), VM 280 to 269 ms. Every other AoC 2026 day and AoC 2025 days 1-2 level in both
+  tiers (days 3, 4 and 9 rechecked over 31-41 rounds against a main-against-main control).
+  `pass/moved_locals.loc`, `pass/moved_locals_release.loc`, `tools/moved_args.expect`.
 - `scripts\profile.ps1` (with `scripts\sampler.py`): a sampling profiler for the Rust implementation, its
   counterpart of Go's `--cpuprofile`. It starts `bin\rust\locus.exe` suspended, samples each busy thread
   every millisecond (a copy of its stack, walked with dbghelp while the thread runs on; native-tier code

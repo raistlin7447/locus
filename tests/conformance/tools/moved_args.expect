@@ -1,0 +1,10 @@
+# See queries.expect for the format. An `ensures` failure shows each argument as the caller passed it,
+# though the body's last read of it passed it on to a builtin (part 1) or a function (part 2).
+
+$ locus run --part 1 --json
+# exit 1
+{"kind":"error","def":"part1","code":"E-RT-ENSURES","message":"ensures clause 1 of sorted_size failed","detail":"arguments: xs = [4, 5]\nresult = 2","stack":["sorted_size (moved_args.loc:10)","part1 (moved_args.loc:27)"]}
+
+$ locus run --part 2 --json
+# exit 1
+{"kind":"error","def":"part2","code":"E-RT-ENSURES","message":"ensures clause 1 of named_size failed","detail":"arguments: xs = [4, 5], name = \"ab\"\nresult = 4","stack":["named_size (moved_args.loc:16)","part2 (moved_args.loc:32)"]}

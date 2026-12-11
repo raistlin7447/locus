@@ -1,0 +1,118 @@
+// flags: --release
+// moved_locals.loc in release, where the native tier runs the moves: a local passed to a function
+// or builtin at its last read reads the same as if it had been copied.
+
+def appended(xs: List[Int], x: Int) -> List[Int]
+body
+  var ys = xs
+  ys.push(x)
+  ys
+end appended
+
+def sorted_or_reversed(flag: Bool, xs: List[Int]) -> List[Int]
+body
+  if flag then xs.sort() else xs.reverse() end if
+end sorted_or_reversed
+
+def firsts_of_sorted(xs: List[Int]) -> List[Int]
+body
+  var out = []
+  for i in 0..3 do
+    out.push(xs.sort_by(fn(x) => -x)[i])
+  end for
+  out
+end firsts_of_sorted
+
+test read_again_in_a_later_iteration
+  let xs = [3, 1, 2]
+  firsts_of_sorted(xs) == [3, 2, 1] and xs == [3, 1, 2]
+end read_again_in_a_later_iteration
+
+test reassigned_from_itself_in_a_loop
+  var xs = [0]
+  var seen = []
+  for i in 1..4 do
+    seen.push(xs)
+    xs = appended(xs, i)
+  end for
+  xs == [0, 1, 2, 3] and seen == [[0], [0, 1], [0, 1, 2]]
+end reassigned_from_itself_in_a_loop
+
+test loop_variable
+  var out = []
+  for row in [[2, 1], [4, 3]] do
+    out.push(row.sort())
+    out.push(appended(row, 0))
+  end for
+  out == [[1, 2], [2, 1, 0], [3, 4], [4, 3, 0]]
+end loop_variable
+
+test captured_before_the_call
+  let xs = [3, 1, 2]
+  let at = fn(i) => xs[i]
+  let sorted = xs.sort()
+  at(0) == 3 and sorted == [1, 2, 3]
+end captured_before_the_call
+
+test captured_after_the_call
+  let xs = [3, 1, 2]
+  let sorted = xs.sort()
+  let at = fn(i) => xs[i]
+  at(0) == 3 and sorted == [1, 2, 3]
+end captured_after_the_call
+
+test closure_outlives_the_var
+  var xs = [3, 1, 2]
+  let at = fn(i) => xs[i]
+  xs = xs.sort()
+  xs.push(4)
+  at(0) == 3 and xs == [1, 2, 3, 4]
+end closure_outlives_the_var
+
+test shadowed
+  let xs = [3, 1, 2]
+  let inner = do
+    let xs = [9, 8]
+    xs.sort()
+  end do
+  let outer = xs.sort()
+  inner == [8, 9] and outer == [1, 2, 3] and xs == [3, 1, 2]
+end shadowed
+
+test read_on_another_path
+  let xs = [3, 1, 2]
+  let a = sorted_or_reversed(true, xs)
+  let b = sorted_or_reversed(false, xs)
+  a == [1, 2, 3] and b == [2, 1, 3] and xs == [3, 1, 2]
+end read_on_another_path
+
+test read_after_a_branch
+  let xs = [3, 1, 2]
+  let n = if xs.length() > 2 then appended(xs, 7).length() else 0 end if
+  n == 4 and xs == [3, 1, 2]
+end read_after_a_branch
+
+test passed_twice_to_one_call
+  let xs = [3, 1]
+  xs.zip(xs) == [pair(3, 3), pair(1, 1)] and appended(xs, xs.length()) == [3, 1, 2]
+end passed_twice_to_one_call
+
+test pushed_at_its_last_read
+  var rows = []
+  for i in 0..3 do
+    var row = [i]
+    row.push(i * 10)
+    rows.push(row)
+  end for
+  rows == [[0, 0], [1, 10], [2, 20]]
+end pushed_at_its_last_read
+
+test pushed_then_changed
+  var acc = [0]
+  var all = []
+  for i in 1..3 do
+    all.push(acc)
+    acc.push(i)
+  end for
+  all == [[0], [0, 1]] and acc == [0, 1, 2]
+end pushed_then_changed

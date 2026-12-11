@@ -1,0 +1,33 @@
+// An `ensures` failure reports the arguments, so a parameter whose last read in the body passes it to a
+// builtin or function is still there to show (DESIGN.md, "Moving a local at its last read").
+
+def size_of(xs: List[Int]) -> Int
+body
+  xs.length()
+end size_of
+
+def sorted_size(xs: List[Int]) -> Int
+  ensures result > 2
+body
+  xs.sort().length()
+end sorted_size
+
+def named_size(xs: List[Int], name: Text) -> Int
+  ensures result > 5
+body
+  size_of(xs) + name.length()
+end named_size
+
+test sizes
+  sorted_size([3, 1, 2]) == 3 and named_size([4, 5], "abcd") == 6
+end sizes
+
+def part1(input: Text) -> Int
+body
+  sorted_size(input.lines().map(to_int).take(2))
+end part1
+
+def part2(input: Text) -> Int
+body
+  named_size(input.lines().map(to_int), "ab")
+end part2
