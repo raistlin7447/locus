@@ -1,0 +1,39 @@
+// Higher-order builtins leave their inputs as they were, whether or not anything else holds them, and
+// sort_by keeps equal keys in their first order.
+
+test sort_by_int_keys_is_stable
+  let words = ["bb", "a", "cc", "ddd", "e"]
+  sort_by(words, length) == ["a", "e", "bb", "cc", "ddd"]
+end sort_by_int_keys_is_stable
+
+test sort_by_negative_int_keys
+  sort_by([3, -7, 0, 5, -2], fn(x) => -x) == [5, 3, 0, -2, -7]
+    and sort_by_desc([3, -7, 0, 5, -2], fn(x) => -x) == [-7, -2, 0, 3, 5]
+end sort_by_negative_int_keys
+
+test sort_by_float_keys
+  sort_by([3, 1, 2], fn(x) => to_float(x) / 2.0) == [1, 2, 3]
+end sort_by_float_keys
+
+test inputs_held_elsewhere_are_unchanged
+  let xs = [pair(2, "b"), pair(1, "a"), pair(2, "c")]
+  let sorted = xs.sort_by(_.first)
+  let doubled = xs.map(fn(p) => p.first * 2)
+  let twos = xs.filter(fn(p) => p.first == 2)
+  let flat = xs.flat_map(fn(p) => [p.first, p.first])
+  let total = xs.fold(0, fn(acc, p) => acc + p.first)
+  sorted.map(_.second) == ["a", "b", "c"] and doubled == [4, 2, 4] and twos.length() == 2
+    and flat == [2, 2, 1, 1, 2, 2] and total == 5 and xs.map(_.second) == ["b", "a", "c"]
+end inputs_held_elsewhere_are_unchanged
+
+test flat_map_of_a_list_held_elsewhere
+  let ys = [1, 2]
+  var zs = [1, 2, 3].flat_map(fn(x) => ys)
+  zs.push(9)
+  zs == [1, 2, 1, 2, 1, 2, 9] and ys == [1, 2]
+end flat_map_of_a_list_held_elsewhere
+
+test the_function_can_read_its_input
+  let xs = [3, 1, 2]
+  xs.map(fn(x) => xs.length() + x) == [6, 4, 5] and xs.sort_by(fn(x) => xs[x - 1]) == [2, 3, 1]
+end the_function_can_read_its_input

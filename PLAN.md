@@ -611,6 +611,15 @@
      (unique), and `sort_by` clones each again for its key call; `flat_map` clones the elements of
      each result list. Take the Vec of a unique List and move elements out; give `sort_by` Int keys a
      primitive compare. Day 11: `sort_by` self 9%, `clone_rc` 6%, drops 7%. Expected 10%.
+     Done: `seq_into` hands a builtin the Vec of a unique List (`Rc::try_unwrap`), used by `map`,
+     `filter`, `flat_map` (also for each result), `fold`, `scan`, `any`, `all`, `count`, `find`, `sort`,
+     `sort_by`, `min_by`/`max_by`, `to_list`; `sort_by` sorts Int keys as `(i64, Value)` by
+     `sort_by_key`. Day 11 part 2, 21 interleaved rounds against main's binary: native tier 129 to
+     122 ms median (124 to 115 min), VM 196 to 188 ms; every other day level (day 7 rechecked over 41
+     rounds). Short of the 10% because day 11's `sort_by` and `flat_map` inputs are locals (`spans`,
+     `undone`, `after`), which codegen clones into a call even at their last read (only temporaries
+     carry `TAKE`), so their Vec is still copied: `Vec::clone` from `seq_into` is 4-5% of the new
+     profile. Moving a local at its last read would remove that, in both implementations.
   4. Tooling: no `--cpuprofile` in Rust. A ~150-line Python sampler (dbghelp `StackWalk64` and
      `SymGetLineFromAddr64`, no admin) found 1-3 above in minutes, once the pdb had line tables; release
      builds with `debug = false` give only publics, whose names are wrong (ICF). Set

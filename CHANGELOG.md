@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Rust's higher-order builtins (`map`, `filter`, `flat_map`, `fold`, `scan`, `any`, `all`, `count`,
+  `find`, `sort`, `sort_by`, `min_by`, `max_by`, `to_list`) take the Vec of a List nothing else holds
+  instead of cloning every element, and `flat_map` moves the elements of each unique result list.
+  `sort_by` (and `sort_by_desc`) sorts Int keys with a primitive compare, still stable. AoC 2026 day 11
+  part 2, interleaved with main's binary, 21 rounds: native tier 129 to 122 ms (min 124 to 115), VM 196
+  to 188 ms. Every other AoC 2026 day and AoC 2025 days 1-2 level. `pass/builtin_inputs.loc`.
 - `shortest(start, next, done)` → `Option[Int]`: the fewest steps to a state where `done(state)` (or to a
   goal state), breadth-first, stopping at the first; `shortest(start, next, done, h)` searches A*-style
   with `h` a lower bound on the steps left. Starts and states as in `bfs`. Unknown-name hints for
