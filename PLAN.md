@@ -586,20 +586,48 @@
   (Python 3:06 with one run killed after 133 s, Claude's Rust 0:48). All three ran the program backwards
   on a merged list of spans (118k spans at most, 839k over the 172 steps). Release, part 2: Rust tier
   131 ms, Go 221 ms, Python 224 ms, Claude's Rust 8.4 ms, so Locus is 15x behind it.
+  The idiom is not the cost: `map(clip).filter(...)` in place of `flat_map` of one-element lists and
+  `sort()` in place of `sort_by(_.lo)` only took the Rust tier from 125 to 104 ms. Profiled with a
+  sampling profiler (dbghelp stack walks of a `debug = "line-tables-only"` build; see finding 4), part 2,
+  Rust tier, inclusive: `h_callb` 53% (`sort_by` 19%, `flat_map` 9%, `last` 7.5%, `min`/`max` 2%; 13%
+  self in the call itself), `h_step` 16% (all of it `Data` of a wide `Span`: `rec2_chars`, `Rc::new`),
+  `h_int_field_at` 10%, Value drops 7%, `clone_rc` 6%. Days 9 and 10 show the same helpers: `h_callb`
+  20-25%, `h_field_at` + `h_int_field_at` 30% (day 9) and 14% (day 10). Go, part 2: GC 25%, `call1`
+  from builtins 31%, `newData` 6%, `sort.SliceStable` 6%, a string-keyed map lookup 4%.
   Findings, ranked:
-  1. Rust native tier: a 2-field record is packed inline only when both fields fit in 32 bits, so every
-     `Span(lo, hi)` (values near 1e13) takes the VM slow path: 1.25M slow-path `Data` on part 2
-     (`LOCUS_NATIVE_STATS`). Microbenchmark, 1.25M constructions: 4.0 ms with small fields, 28.9 ms with
-     wide ones, about 20 ns each, so 25-30 ms of part 2's 131 ms. Box wide records through a helper
-     (`make_data`) in native code instead of the VM step. Any record holding 64-bit ids or ranges gains.
-  2. The other ~100 ms of part 2: `map`/`flat_map`/`filter` with lambdas, `sort_by`, `++`, and a new List
-     of records per step. The idiom is not the cost: `map(clip).filter(...)` in place of `flat_map` of
-     one-element lists and `sort()` in place of `sort_by(_.lo)` only took the Rust tier from 125 to 104 ms.
-     Profile the Rust binary on part 2 to split it before choosing a change.
-  3. Go: `sort()` of records (structural compare) is slower than `sort_by(_.lo)`, 243 vs 213 ms on part 2,
-     while the Rust tier is faster with it (112 vs 126 ms). Small; Go's VM is not judged.
-  4. Diagnostics: nothing. `filter(_.lo <= _.hi)`, tried only while measuring, gives E-PARSE-PLACEHOLDER
-     with a fix that points the right way.
+  1. Rust native tier, records with an object. A 2-field record is packed inline only when both fields
+     fit in 32 bits, so every `Span(lo, hi)` (values near 1e13) builds through `h_step` and `Vm::step`
+     (1.25M slow-path `Data`; 1.25M constructions take 28.9 ms wide against 4.0 ms small), and every
+     `.lo`/`.hi` read goes through `h_int_field_at`, which spills, decodes the instruction again and
+     calls out. Build such records natively (a direct `h_data`-style helper, no VM step) and read their
+     fields inline from the `DataObj` (Int fields as a load; others with an inline refcount increment).
+     Gains on days 9, 10 and 11; expected 20-25% off day 11 part 2 and day 9.
+  2. Rust native tier, small builtins through `h_callb`: `last`, `first`, `length`, `is_empty` of a
+     List and `min`/`max` of two Ints each cost a generic call that moves three Values in and out
+     (13% self on day 11, 5.5% day 9, plus `b_last` 7.5% and `minmax` 2% on day 11). Lower them inline
+     in native code. Expected 15% off day 11 part 2.
+  3. Rust, higher-order builtins copy their input: `map`, `filter`, `flat_map`, `sort_by` and the like
+     start from `seq(..).into_owned()`, which clones every element even when the List was moved in
+     (unique), and `sort_by` clones each again for its key call; `flat_map` clones the elements of
+     each result list. Take the Vec of a unique List and move elements out; give `sort_by` Int keys a
+     primitive compare. Day 11: `sort_by` self 9%, `clone_rc` 6%, drops 7%. Expected 10%.
+  4. Tooling: no `--cpuprofile` in Rust. A ~150-line Python sampler (dbghelp `StackWalk64` and
+     `SymGetLineFromAddr64`, no admin) found 1-3 above in minutes, once the pdb had line tables; release
+     builds with `debug = false` give only publics, whose names are wrong (ICF). Set
+     `debug = "line-tables-only"` in the release profile (same speed: 122 vs 126 ms on day 11 part 2)
+     and commit the sampler under `scripts/`, documented beside Go's `--cpuprofile`.
+  5. Go: `is_empty`, `get_or` and `OpToIntL`'s fallback find another builtin by
+     `builtinIndex["length"]` (a string-keyed map) on every call: 4.3% of day 11 part 2. Resolve the
+     index once.
+  6. Go: `sort`, `sort_by` (and the desc forms, `sort_in_place`) use `sort.SliceStable`, whose reflect
+     swapper shows in the profile: 6.4% of day 11 part 2. Use `slices.SortStableFunc` on typed slices,
+     with an Int-key fast path for `sort_by`. Also explains `sort()` of records being slower than
+     `sort_by(_.lo)` in Go (243 vs 213 ms) while the Rust tier is faster with it (112 vs 126 ms).
+  7. Not a candidate yet: Go boxes wide records too (`newData`, and most of the 25% GC). Packing two
+     64-bit fields needs a wider Value; leave it unless a later day needs it.
+  8. Diagnostics: nothing. `filter(_.lo <= _.hi)`, tried only while measuring, gives E-PARSE-PLACEHOLDER
+     with a fix that points the right way. Merging spans is new on day 11 (no earlier solution does it),
+     so no stdlib builtin for it yet.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
