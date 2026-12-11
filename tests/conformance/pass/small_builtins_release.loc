@@ -1,0 +1,82 @@
+// flags: --release
+// Small builtins in loops the Rust native tier compiles: `first` and `last` of a non-empty List, `min`
+// and `max` of two Ints, and `index_of` and `contains` on a List are answered inline; an empty List,
+// other kinds of value and elements with an object go to the builtin.
+
+type Span = record
+  lo: Int
+  hi: Int
+end Span
+
+def ends(n: Int) -> Int
+body
+  var spans = [Span(0, 1)]
+  var words = ["a"]
+  var total = 0
+  for i in 1..n do
+    if i % 3 == 0 then
+      spans.push(Span(i, i * 1000000000000))
+      words.push(repeat("x", i % 20))
+    end if
+    total += spans.last().lo + spans.first().hi + words.last().length() + words.first().length()
+    total += (1..i + 1).last() + [i, i + 1].first() + [i, i + 1].last()
+  end for
+  // Taken from a local that is not used again: the List's last reference goes with it.
+  let moved = [Span(1, 2), Span(3, 4)]
+  total + moved.last().hi + spans.last().hi % 1000
+end ends
+
+def extremes(n: Int) -> List[Int]
+body
+  var lo = n
+  var hi = 0
+  var mixed = 0.0
+  var texts = ""
+  for i in 0..n do
+    let x = (i * 7919) % n
+    lo = min(lo, x)
+    hi = max(x, hi)
+    mixed = max(mixed, to_float(x) / 2.0)
+    texts = max(texts, str(x))
+  end for
+  [lo, hi, round(mixed * 2.0), texts.length(), min(-5, 3), max(-5, -3)]
+end extremes
+
+def finds(n: Int) -> List[Int]
+body
+  let dirs = [Pos(-1, 0), Pos(0, 1), Pos(1, 0), Pos(0, -1)]
+  let names = ["north", "east", "a text longer than fourteen bytes", "west"]
+  let spans = [Span(1, 2), Span(3, 4)]
+  var found = 0
+  var missed = 0
+  var sum = 0
+  for i in 0..n do
+    match dirs.index_of(Pos(i % 3 - 1, 0))
+      Some(k) -> sum += k
+      None -> missed += 1
+    end match
+    if names.contains("west") and names.index_of("east") == Some(1) and [i + 8, 7].index_of(7) == Some(1) then
+      found += 1
+    end if
+    if names.index_of("a text longer than fourteen bytes") == Some(2) and spans.index_of(Span(3, 4)) == Some(1) then
+      found += 1
+    end if
+    if "abcd".index_of("cd") == Some(2) and [1, 2].index_of(3) == None and not [1, 2].contains(3) then
+      found += 1
+    end if
+  end for
+  [found, missed, sum]
+end finds
+
+test first_and_last
+  ends(3000) == 18028503
+end first_and_last
+
+test min_and_max
+  extremes(1000) == [0, 999, 999, 3, -5, -3]
+end min_and_max
+
+test index_of_and_contains
+  // Pos(-1, 0) at 0, Pos(1, 0) at 2, Pos(0, 0) missing: 1000 each.
+  finds(3000) == [9000, 1000, 2000]
+end index_of_and_contains
