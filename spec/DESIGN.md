@@ -1023,9 +1023,10 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   temporaries, so a local passed to a call was cloned into it and reached the callee shared: AoC 2026 day
   11's `spans.sort_by(_.lo)` and `undone.flat_map(...)` copied their input's Vec although the local was
   never read again (`Vec::clone` under `seq_into` was 4-5% of part 2). Now codegen records each read of
-  a local holding anything but an Int, Float or Bool as a call's argument (the `Move` into a def's or
-  function value's argument register, a `CallB` operand, or a mutating builtin's argument after the
-  first, as in `rows.push(row)`), and `moves.rs` sets `TAKE` on it once the
+  a local holding a collection (List, Map, Set, Heap or Grid, or a type variable) that hands it on: a
+  `Move` into another register (a def's or function value's argument, or another local, as in
+  `var todo = moves`), a `CallB` operand, or a mutating builtin's argument after the first, as in
+  `rows.push(row)`. `moves.rs` sets `TAKE` on it once the
   proto's code is final, when a backward liveness pass over the registers finds the register dead after
   that instruction on every path: not read again before a write, in this loop iteration or the next
   (a loop step writes its variables only on its back edge, so a loop variable is dead there). The pass
@@ -1035,6 +1036,22 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   failures print the arguments, so those instructions read every parameter register: a def with
   `ensures` keeps its parameters to the end (`tools/moved_args.expect`). Errors and stack traces are
   otherwise unchanged, since a moved value is the one the callee reports and traces show no values.
+  Only reads that can save a copy move. Anything but a collection (a `Pos`, a record, a Text) is never
+  copied on write, so moving it only adds a store. Two reads keep the local:
+  - a loop's source, which is only read;
+  - a return, where the frame drops the local anyway.
+  A List, record or constructor built from a local does take it. A List's element can then change in
+  place (`rows[0].push(x)`). A record field can't, but the record holding the only reference frees it
+  with the record.
+  The first version moved loop sources, returns and Pos or record values, and missed `var x = local`.
+  Day 9 part 2 lost 4-5% on the native tier:
+  - its list of moves reached `propagate` unshared, but `var todo = moves` shared it again;
+  - so the first `pop` still copied it, and the list's 100k records were then freed somewhere else;
+  - `cells` was moved into `for c in cells` on every step.
+  Day 9 part 2 also swings by about 2% with when its Grids are freed: moving `off` and `ends` into
+  `State(...)` once makes it 2% faster. Builds of identical source differ by up to 2.5% on such days,
+  so compare them interleaved, with a second build of the baseline as a control, and with both parts
+  in one process as `timings.ps1` runs them.
   Day 11 part 2, native tier: 76 to 64 ms median over 21 interleaved rounds; the VM 280 to 269 ms.
   Go needs no counterpart: its builtins that only read a collection (`map`, `filter`, `flat_map`,
   `sort_by`...) are borrowed, loaded with `LOAD_B`, and walk the List's slice in place, so passing a local

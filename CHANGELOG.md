@@ -1,6 +1,21 @@
 # Changelog
 
 ## Unreleased
+- Rust's moves at a local's last read now go only where they can help (DESIGN.md, "Moving a local at
+  its last read"). 50eb55b made AoC 2026 day 9 part 2 4-5% slower on the native tier.
+  - It now moves only collections (List, Map, Set, Heap, Grid) and type variables, not a `Pos`, record
+    or Text, which copy-on-write never copies.
+  - It also moves a local copied into another (`var todo = moves`), so `propagate`'s list stays
+    unshared and its first `pop` no longer copies 100k elements.
+  - It no longer moves into a loop's source or a value that is only returned.
+  Release, `--repeat 5`, both parts per process, interleaved with dcce693's binary and a second build of
+  it as a control:
+  - day 9 part 2 is 0.980 median and min, 31 rounds (the control 1.006 and 0.999);
+  - day 11 part 2 is 0.876 median and 0.879 min, 21 rounds;
+  - day 10 part 2 is level, 21 rounds: 1.008 median and 0.997 min (control 1.004 and 0.996).
+  A full 21-round sweep of every AoC 2026 day and AoC 2025 days 1-2, both tiers, found nothing else
+  outside ±2.5%. `pass/moved_locals*.loc` adds copies into a variable, a drained copy, a Grid, a loop
+  source and a List built from a local.
 - Rust moves a local into a call at its last read instead of cloning it (PLAN.md day 11 finding 3, the
   codegen half): codegen records each local holding anything but an Int, Float or Bool that it passes
   to a def, a function value, a builtin or a mutating builtin's later arguments, and `moves.rs` sets

@@ -1,14 +1,15 @@
-//! Moves a local into a call at its last read (DESIGN.md, "Moving a local at its last read").
+//! Moves a local at its last read (DESIGN.md, "Moving a local at its last read").
 //!
 //! Codegen sets `TAKE` only on temporaries, so a local passed to a call is cloned into it: a List or Map
 //! held that way reaches the callee shared, and the callee's copy-on-write (or a builtin taking the Vec
-//! of a unique List) copies it. Codegen records where it passed a local holding a collection (a `Move`
-//! into a call's argument register, a `CallB` operand, or a mutating builtin's argument after the
-//! first), and once a proto's code is final this pass sets `TAKE` on each of those reads after which
-//! the register is dead on every path: no later read before a write, in this iteration of a loop or the
-//! next. Captures are copied into a closure's registers when it is built, so a closure built later is a
-//! later read and one built earlier holds its own reference. `requires` and `ensures` failures show the
-//! parameters, so those instructions read every parameter register.
+//! of a unique List) copies it. Codegen records where it read a local holding a collection (a `Move`
+//! into another register, as for `var b = a` or a call's argument, a `CallB` operand, or a mutating
+//! builtin's argument after the first), and once a proto's code is final this pass sets `TAKE` on each
+//! of those reads after which the register is dead on every path: no later read before a write, in this
+//! iteration of a loop or the next. A read that only feeds a return is left alone. Captures are copied
+//! into a closure's registers when it is built, so a closure built later is a later read and one built
+//! earlier holds its own reference. `requires` and `ensures` failures show the parameters, so those
+//! instructions read every parameter register.
 
 use crate::bytecode::{NO_REG, Op, Proto, Reg, TAKE, dst_of, target_mut};
 
@@ -54,6 +55,10 @@ pub fn apply(p: &mut Proto, cands: &[Cand]) {
         if out[c.reg as usize / 64] >> (c.reg % 64) & 1 != 0 {
             continue;
         }
+        // The frame drops the register at the return anyway, so moving it there saves no copy.
+        if returns_next(p, i) {
+            continue;
+        }
         match &mut p.code[i] {
             Op::Move { src, .. } if c.slot == 0 && *src == c.reg => *src |= TAKE,
             Op::CallB { n, a, .. } if (c.slot as usize) < *n as usize && a[c.slot as usize] == c.reg => {
@@ -72,6 +77,31 @@ pub fn apply(p: &mut Proto, cands: &[Cand]) {
             _ => {}
         }
     }
+}
+
+/// Whether every instruction after pc up to a `Ret` only builds or moves values (a returned local, or
+/// `Some(State(a, b))`): no call or mutation that could find a value shared.
+fn returns_next(p: &Proto, pc: usize) -> bool {
+    let mut j = pc + 1;
+    for _ in 0..32 {
+        match p.code.get(j) {
+            Some(Op::Ret { .. }) => return true,
+            Some(Op::Jmp { t }) => j = *t as usize,
+            Some(
+                Op::Move { .. }
+                | Op::Data { .. }
+                | Op::List { .. }
+                | Op::Some { .. }
+                | Op::Clear { .. }
+                | Op::Unit { .. }
+                | Op::IntK { .. }
+                | Op::Const { .. }
+                | Op::Bool { .. },
+            ) => j += 1,
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn set(bits: &mut [u64], r: Reg) {

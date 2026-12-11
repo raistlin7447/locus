@@ -1557,6 +1557,8 @@ impl<'a, 'm> Gen<'a, 'm> {
             }
             if l.reg != dst {
                 self.emit(e.pos, Op::Move { dst, src: l.reg });
+                let pc = self.here() - 1;
+                self.may_move(e, pc, 0);
             }
             return;
         }
@@ -1790,19 +1792,33 @@ impl<'a, 'm> Gen<'a, 'm> {
             let m = self.mark();
             self.expr_to(a, start + i as u32);
             self.reset(m);
-            if let Some(pc) = self.here().checked_sub(1) {
-                self.may_move(a, pc, 0);
-            }
         }
         start
     }
 
+    /// Evaluates a loop's source into dst. A loop only reads it, so moving a local there saves no copy.
+    fn loop_source_to(&mut self, e: &Expr, dst: Reg) {
+        let n = self.f().moves.len();
+        self.expr_to(e, dst);
+        if matches!(e.kind, ExprKind::Ident(_)) {
+            self.f().moves.truncate(n);
+        }
+    }
+
     /// Records that operand slot of the instruction at pc reads e, for moves.rs to move if e is a local
-    /// holding a collection or other reference (not an Int, Float or Bool) and this is its last read.
+    /// holding a collection and this is its last read: a copy into another local, an argument or an operand.
     fn may_move(&mut self, e: &Expr, pc: u32, slot: u8) {
         let ExprKind::Ident(name) = &e.kind else { return };
         let Some(l) = self.lookup_local(name) else { return };
-        if l.enum_of.is_some() || matches!(self.scalar(e), Scalar::Int | Scalar::Float | Scalar::Bool) {
+        if l.enum_of.is_some() {
+            return;
+        }
+        // Only a collection can be copied on write; moving anything else saves nothing and costs a store.
+        let copyable = match self.ty_name(e).as_deref() {
+            Some(n) => matches!(n, "List" | "Map" | "Set" | "Heap" | "Grid"),
+            None => self.c.ty_at(e).is_some(),
+        };
+        if !copyable {
             return;
         }
         let reg = l.reg;
@@ -2694,7 +2710,7 @@ impl<'a, 'm> Gen<'a, 'm> {
         let src = self.alloc();
         let idx = self.alloc();
         let m = self.mark();
-        self.expr_to(iter, src);
+        self.loop_source_to(iter, src);
         self.reset(m);
         self.emit(pos, Op::IntK { dst: idx, v: 0 });
         let mut regs = vec![];
@@ -3488,7 +3504,7 @@ impl<'a, 'm> Gen<'a, 'm> {
         // One register per stage parameter, then one for the value that reaches the sink.
         let vals = self.alloc_n(stages.len() as u32 + 1);
         let m = self.mark();
-        self.expr_to(src, src_reg);
+        self.loop_source_to(src, src_reg);
         self.reset(m);
         self.emit(pos, Op::IntK { dst: idx, v: 0 });
         if chars {

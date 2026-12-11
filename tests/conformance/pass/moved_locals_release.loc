@@ -1,6 +1,6 @@
 // flags: --release
 // moved_locals.loc in release, where the native tier runs the moves: a local passed to a function
-// or builtin at its last read reads the same as if it had been copied.
+// or builtin, or copied into another variable, at its last read reads the same as if it had been copied.
 
 def appended(xs: List[Int], x: Int) -> List[Int]
 body
@@ -22,6 +22,16 @@ body
   end for
   out
 end firsts_of_sorted
+
+def drained(moves: List[Int]) -> Int
+body
+  var todo = moves
+  var total = 0
+  while not todo.is_empty() do
+    total += todo.pop()
+  end while
+  total
+end drained
 
 test read_again_in_a_later_iteration
   let xs = [3, 1, 2]
@@ -116,3 +126,54 @@ test pushed_then_changed
   end for
   all == [[0], [0, 1]] and acc == [0, 1, 2]
 end pushed_then_changed
+
+test copied_into_a_var
+  let xs = [3, 1, 2]
+  var ys = xs
+  ys.push(4)
+  ys == [3, 1, 2, 4]
+end copied_into_a_var
+
+test copied_then_read_again
+  let xs = [3, 1, 2]
+  var ys = xs
+  ys.push(4)
+  xs == [3, 1, 2] and ys == [3, 1, 2, 4]
+end copied_then_read_again
+
+test copied_and_drained
+  let xs = [1, 2, 3]
+  drained(xs) == 6 and drained(xs) == 6 and xs == [1, 2, 3]
+end copied_and_drained
+
+test copied_grid_changed
+  let g = grid(2, 2, 0)
+  var h = g
+  h[Pos(0, 0)] = 5
+  g[Pos(0, 0)] == 0 and h[Pos(0, 0)] == 5
+end copied_grid_changed
+
+test looped_over_then_changed
+  var xs = [1, 2]
+  var total = 0
+  for x in xs do
+    total += x
+  end for
+  let ys = xs
+  xs.push(total)
+  ys == [1, 2] and xs == [1, 2, 3]
+end looped_over_then_changed
+
+test moved_into_a_list_then_changed
+  let xs = [1, 2]
+  var rows = [xs]
+  rows[0].push(3)
+  rows == [[1, 2, 3]]
+end moved_into_a_list_then_changed
+
+test built_into_a_list_then_read
+  let xs = [1, 2]
+  var rows = [xs]
+  rows[0].push(3)
+  xs == [1, 2] and rows == [[1, 2, 3]]
+end built_into_a_list_then_read
