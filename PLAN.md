@@ -581,6 +581,25 @@
      input and `read_file` now read `\r\n` as `\n` in both implementations, so the Python habit works
      (`split(input, "\n\n").map(grid)` is day 10's `regions`); STDLIB.md says so beside `split`, with
      `trim` first if blank lines trail (DESIGN.md "Text from a file has `\n` line endings").
+- Day 11 (an accumulator program of `acc = acc + X` / `acc = X - acc` with optional `if acc < Y`; part 2
+  counts every start that ends at 2026): no friction. 4 commands, 0 mistakes, answers at 0:20 and 0:32
+  (Python 3:06 with one run killed after 133 s, Claude's Rust 0:48). All three ran the program backwards
+  on a merged list of spans (118k spans at most, 839k over the 172 steps). Release, part 2: Rust tier
+  131 ms, Go 221 ms, Python 224 ms, Claude's Rust 8.4 ms, so Locus is 15x behind it.
+  Findings, ranked:
+  1. Rust native tier: a 2-field record is packed inline only when both fields fit in 32 bits, so every
+     `Span(lo, hi)` (values near 1e13) takes the VM slow path: 1.25M slow-path `Data` on part 2
+     (`LOCUS_NATIVE_STATS`). Microbenchmark, 1.25M constructions: 4.0 ms with small fields, 28.9 ms with
+     wide ones, about 20 ns each, so 25-30 ms of part 2's 131 ms. Box wide records through a helper
+     (`make_data`) in native code instead of the VM step. Any record holding 64-bit ids or ranges gains.
+  2. The other ~100 ms of part 2: `map`/`flat_map`/`filter` with lambdas, `sort_by`, `++`, and a new List
+     of records per step. The idiom is not the cost: `map(clip).filter(...)` in place of `flat_map` of
+     one-element lists and `sort()` in place of `sort_by(_.lo)` only took the Rust tier from 125 to 104 ms.
+     Profile the Rust binary on part 2 to split it before choosing a change.
+  3. Go: `sort()` of records (structural compare) is slower than `sort_by(_.lo)`, 243 vs 213 ms on part 2,
+     while the Rust tier is faster with it (112 vs 126 ms). Small; Go's VM is not judged.
+  4. Diagnostics: nothing. `filter(_.lo <= _.hi)`, tried only while measuring, gives E-PARSE-PLACEHOLDER
+     with a fix that points the right way.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
