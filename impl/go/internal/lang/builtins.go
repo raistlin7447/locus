@@ -1232,7 +1232,19 @@ func registerGrid() {
 		rows := argList("grid", a[0]).items
 		g := &GridObj{rows: len(rows)}
 		for r, row := range rows {
-			items := argList("grid", row).items
+			var items []Value
+			if row.K() == KText {
+				// A Text row is one cell per character, as grid(text) reads a line.
+				for _, ch := range row.S() {
+					if ch < utf8.RuneSelf {
+						items = append(items, asciiText[ch])
+					} else {
+						items = append(items, runeText(ch))
+					}
+				}
+			} else {
+				items = argList("grid", row).items
+			}
 			if r == 0 {
 				g.cols = len(items)
 				g.cells = make([]Value, 0, len(rows)*len(items))

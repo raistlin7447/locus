@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- `grid(rows)` also takes a `List[Text]`, one row per Text and one cell per character, as `grid(t)` reads
+  a line (PLAN.md day 12 finding 3): `grid(input.lines())` and `grid(ws.take(n))` read a grid the way
+  Python's and Rust's parsers hold one. Rows must have one length (E-RT-ARG). A `List[Text]` is not a
+  `List[List[T]]`, so the two overloads never both fit a known type; an empty or untyped `[]` makes an
+  empty grid either way. `pass/grid_text_rows.loc`, `fail/rt_grid_text_rows_ragged.loc`.
 - Rust's moves at a local's last read now go only where they can help (DESIGN.md, "Moving a local at
   its last read"). 50eb55b made AoC 2026 day 9 part 2 4-5% slower on the native tier.
   - It now moves only collections (List, Map, Set, Heap, Grid) and type variables, not a `Pos`, record

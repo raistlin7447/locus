@@ -717,6 +717,8 @@
   3. `grid(List[Text])` as rows, which is what Python's and Rust's parsers hold after splitting. It
      cost the day's only compile error. If it is not accepted, the E-TYPE-OPERAND fix for that case
      should say `grid(rows.join("\n"))`.
+     Done (2026-12-11, branch claude/grid-text-rows-7c0f50): `grid(rows)` takes a `List[Text]`, one
+     row per Text; `pass/grid_text_rows.loc`, `fail/rt_grid_text_rows_ragged.loc`.
   4. Not a candidate: in the Dijkstra loop, the per-pop closure `sub(i, j)` (a Text-keyed Map read and
      a grid read) costs 12% (78 to 69 ms when hoisted into a List). That is the program's choice, not
      the language's. Constant list literals indexed in the loop (`[-1, 0, 0, 1][d]`) cost about 1 ms:

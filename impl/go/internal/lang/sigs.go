@@ -93,7 +93,8 @@ var builtinSigSrc = map[string][]string{
 		"(Seq[T], Fn(T) -> List[T], Fn(T) -> Bool, Fn(T) -> Int) -> Option[Int]"},
 	"range": {"(Int, Int) -> List[Int]", "(Int, Int, Int) -> List[Int]"},
 
-	"grid":       {"(Text) -> Grid[Text]", "(List[List[T]]) -> Grid[T]", "(Int, Int, T) -> Grid[T]"},
+	"grid": {"(Text) -> Grid[Text]", "(List[Text]) -> Grid[Text]", "(List[List[T]]) -> Grid[T]",
+		"(Int, Int, T) -> Grid[T]"},
 	"rows":       {"(Grid[T]) -> Int"},
 	"cols":       {"(Grid[T]) -> Int"},
 	"positions":  {"(Grid[T], Fn(T) -> Bool) -> List[Pos]", "(Grid[T], T) -> List[Pos]"},

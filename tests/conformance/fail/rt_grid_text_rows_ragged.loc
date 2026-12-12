@@ -1,0 +1,6 @@
+// expect: E-RT-ARG
+// message: grid rows must have one length: row 1 has 2 cells, row 0 has 3
+// grid(rows) on a List[Text] needs every row to have the same number of characters.
+test ragged
+  grid(["#.#", "#."]).rows() == 2
+end ragged

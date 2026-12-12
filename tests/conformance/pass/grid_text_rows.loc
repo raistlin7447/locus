@@ -1,0 +1,49 @@
+// grid(rows) takes a List[Text], one row per Text and one cell per character, as grid(text) reads a
+// line; a List of Lists still makes a Grid of its elements, and an empty List an empty grid.
+
+const maze = """
+  #.#
+  .S.
+  """
+
+test rows_of_text
+  let g = grid(["#.#", ".S."])
+  g.rows() == 2 and g.cols() == 3 and g[Pos(1, 1)] == "S" and g == grid(maze)
+end rows_of_text
+
+test rows_from_lines_and_take
+  let ws = maze.lines()
+  grid(ws) == grid(maze) and grid(ws.take(1)).rows() == 1 and grid(ws.take(1)).cols() == 3
+end rows_from_lines_and_take
+
+test cells_are_characters
+  let g = grid(["aé", "ßb"])
+  g[Pos(0, 1)] == "é" and g[Pos(1, 0)] == "ß" and g.cols() == 2 and g.positions("b") == [Pos(1, 1)]
+end cells_are_characters
+
+test written_on_a_var
+  var g = grid(["..", ".."])
+  g[Pos(0, 1)] = "#"
+  str(g) == ".#\n.." and g.count("#") == 1
+end written_on_a_var
+
+test list_of_lists_unchanged
+  let g = grid([[1, 2], [3, 4]])
+  let h = grid([["ab", "c"], ["d", "e"]])
+  g[Pos(1, 0)] + 1 == 4 and h[Pos(0, 0)] == "ab" and h.cols() == 2
+end list_of_lists_unchanged
+
+test empty
+  let none: List[Text] = []
+  let blank = grid(["", ""])
+  grid(none).rows() == 0 and grid([]).cols() == 0 and blank.rows() == 2 and blank.cols() == 0
+end empty
+
+def parse(text: Text) -> Grid[Text]
+body
+  grid(text.lines().filter(_ != ""))
+end parse
+
+test typed_result
+  parse(maze)[Pos(0, 1)] == "."
+end typed_result

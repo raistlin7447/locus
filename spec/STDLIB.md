@@ -83,7 +83,8 @@ Write `g[Pos(r, c)]`, not `g[r][c]`.
 | Function | Result |
 | --- | --- |
 | `grid(t)` | `Grid[Text]`, one cell per character of each line of t; every row must have one length |
-| `grid(rows)`, `grid(n_rows, n_cols, x)` | `Grid[T]` from a List of Lists, or n_rows by n_cols copies of x |
+| `grid(rows)` | `Grid[Text]` from a `List[Text]`, one row per Text; `Grid[T]` from a `List[List[T]]`; rows of one length |
+| `grid(n_rows, n_cols, x)` | `Grid[T]`, n_rows by n_cols copies of x |
 | `rows(g)`, `cols(g)` | `Int` |
 | `positions(g, x)`, `positions(g, f)` | `List[Pos]` of the cells equal to x, or where `f(cell)`, in reading order |
 | `count(g, x)`, `count(g, f)` | `Int`, the same cells |

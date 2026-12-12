@@ -615,16 +615,28 @@ fn b_grid(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
     };
     g.rows = rows.len();
     for (r, row) in rows.iter().enumerate() {
-        let Value::List(items) = row else {
+        let n = g.cells.len();
+        if let Some(s) = row.as_str() {
+            // A Text row is one cell per character, as grid(text) reads a line.
+            g.cells.extend(s.chars().map(|c| {
+                if c.is_ascii() {
+                    Value::ascii(c as u8)
+                } else {
+                    Value::string(c.to_string())
+                }
+            }));
+        } else if let Value::List(items) = row {
+            g.cells.extend(items.iter().cloned());
+        } else {
             return Err(type_err(vm, "grid", "a List", row));
-        };
-        if r == 0 {
-            g.cols = items.len();
-            g.cells.reserve(rows.len() * items.len());
-        } else if items.len() != g.cols {
-            return Err(ragged(r, items.len(), g.cols));
         }
-        g.cells.extend(items.iter().cloned());
+        let len = g.cells.len() - n;
+        if r == 0 {
+            g.cols = len;
+            g.cells.reserve(rows.len().saturating_sub(1) * len);
+        } else if len != g.cols {
+            return Err(ragged(r, len, g.cols));
+        }
     }
     Ok(Value::Grid(Rc::new(g)))
 }

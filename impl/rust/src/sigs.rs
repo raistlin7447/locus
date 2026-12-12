@@ -145,6 +145,7 @@ pub const SIG_SRC: &[(&str, &[&str])] = &[
         "grid",
         &[
             "(Text) -> Grid[Text]",
+            "(List[Text]) -> Grid[Text]",
             "(List[List[T]]) -> Grid[T]",
             "(Int, Int, T) -> Grid[T]",
         ],
