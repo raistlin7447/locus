@@ -834,6 +834,9 @@ impl<'a, 'm> Gen<'a, 'm> {
                     self.bind(name, r, *mutable);
                     return;
                 }
+                if self.heap_pop_let(pat, x) {
+                    return;
+                }
                 let tmp = self.alloc();
                 let m = self.mark();
                 self.expr_to(x, tmp);
@@ -866,6 +869,60 @@ impl<'a, 'm> Gen<'a, 'm> {
                 self.reset(m);
             }
         }
+    }
+
+    /// `let Pair(p, v) = h.pop()` with names or `_` for p and v, where h is a var holding a Heap and pop
+    /// is the builtin: one `HeapPop` writes both names, so the Pair is never built.
+    fn heap_pop_let(&mut self, pat: &Pattern, x: &Expr) -> bool {
+        let PatKind::Ctor { name, args: parts } = &pat.kind else {
+            return false;
+        };
+        let ExprKind::Call { func, args, method } = &x.kind else {
+            return false;
+        };
+        let builtin = *method || (self.lookup_local("pop").is_none() && !self.is_capturable("pop"));
+        if name != "Pair"
+            || self.c.ctor(name).map(|c| c.id) != Some(crate::compiler::PAIR_ID)
+            || parts.len() != 2
+            || !parts.iter().all(|a| matches!(a.kind, PatKind::Wild | PatKind::Bind(_)))
+            || func.ident() != Some("pop")
+            || !builtin
+            || self.c.def("pop").is_some()
+            || args.len() != 1
+            || self.ty_name(&args[0]).as_deref() != Some("Heap")
+            || !args[0]
+                .ident()
+                .and_then(|n| self.lookup_local(n))
+                .is_some_and(|l| l.mutable && l.enum_of.is_none())
+        {
+            return false;
+        }
+        let h = self.local_reg(&args[0]).unwrap();
+        let regs: Vec<Reg> = parts
+            .iter()
+            .map(|a| match &a.kind {
+                PatKind::Bind(n) => self.declare(a.pos, n, false),
+                _ => self.alloc(),
+            })
+            .collect();
+        let at = self.emit(
+            x.pos,
+            Op::HeapPop {
+                p: regs[0],
+                v: regs[1],
+                h,
+            },
+        );
+        if let Some(t) = self.c.ty_at(x)
+            && !self.c.ty.is_var(t)
+            && self.c.ty.nargs(t) == 2
+        {
+            for (k, &r) in regs.iter().enumerate() {
+                let s = self.c.ty.scalar(self.c.ty.arg(t, k));
+                self.note_reg_kind(at, r, s);
+            }
+        }
+        true
     }
 
     /// Compiles e for its effects only.
@@ -1992,6 +2049,9 @@ impl<'a, 'm> Gen<'a, 'm> {
             }
             if name == "sum" && self.scalar(e) == Scalar::Float {
                 bi = builtins::lookup("__fsum").unwrap();
+            }
+            if (name == "length" || name == "is_empty") && self.ty_name(&args[0]).as_deref() == Some("Heap") {
+                bi = builtins::lookup(&format!("__heap_{name}")).unwrap();
             }
             if (name == "sum" || name == "product") && self.is_frac(e) {
                 bi = builtins::lookup(&format!("__q{name}")).unwrap();

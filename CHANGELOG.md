@@ -6,6 +6,25 @@
   Python's and Rust's parsers hold one. Rows must have one length (E-RT-ARG). A `List[Text]` is not a
   `List[List[T]]`, so the two overloads never both fit a known type; an empty or untyped `[]` makes an
   empty grid either way. `pass/grid_text_rows.loc`, `fail/rt_grid_text_rows_ragged.loc`.
+- Faster Heaps, in both implementations (PLAN.md day 12 finding 2; DESIGN.md "Heaps (AoC 2026 day
+  12)"). A Heap keeps its (priority, value) entries in one array; while every priority is an Int, push
+  and pop compare Ints directly and move entries over a hole instead of swapping. The comparisons are
+  the same, so the pop order did not change: `pass/heap_order.loc` now pins it, ties included, and
+  STDLIB.md says equal priorities leave in a fixed order that is not the push order. `let Pair(p, v) =
+  h.pop()` on a Heap var compiles to one instruction (Rust `Op::HeapPop`, Go `HEAP_POP`) that writes
+  both names without building the Pair. In the Rust native tier, push and that pop call helpers of
+  their own instead of the generic Mut-builtin call, and `length` and `is_empty` of a Heap (sent by
+  codegen to `__heap_length` and `__heap_is_empty`) read its length inline. Release, `--repeat 5`, 11
+  rounds interleaved with 3c45ead's binaries:
+  - Rust tier: day 12 part 1 85.1 to 53.2 ms (0.63), day 10 part 2 349 to 303 ms (0.87).
+  - Go: day 12 part 1 223 to 187 ms (0.84), day 10 part 2 672 to 616 ms (0.92).
+  - Every other Go day is within 2.5% (31 rounds for days 1 and 8).
+  - Rust days without a Heap compile to the same native code as before (checked with
+    `LOCUS_NATIVE_ASM` on days 4, 5, 9 and 11), but against the old incremental build, days 1 (0.05
+    ms), 5 part 2 and 9 part 2 read 1.13, 1.05 and 1.03. Built non-incrementally, the same two sources
+    put those days at 0.97, 0.99 and 0.98, and AoC 2025 day 2 part 2 (0.16 ms) at 1.06 instead.
+    Adding one unused builtin to the old source moves day 1 by 9%. These small days move with code
+    layout, not with this change.
 - Rust's moves at a local's last read now go only where they can help (DESIGN.md, "Moving a local at
   its last read"). 50eb55b made AoC 2026 day 9 part 2 4-5% slower on the native tier.
   - It now moves only collections (List, Map, Set, Heap, Grid) and type variables, not a `Pos`, record

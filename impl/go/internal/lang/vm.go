@@ -771,6 +771,14 @@ func (vm *VM) run(stopAt int) Value {
 			vm.stack[base+int(in.B)] = share(vm.stack[base+int(in.A)])
 		case OpConstS:
 			vm.stack[base+int(in.B)] = fr.proto.Consts[in.A]
+		case OpHeapPop:
+			slot := &vm.stack[base+int(in.A)]
+			if isFrozen(*slot) {
+				*slot = cloneShallow(*slot)
+			}
+			p, v := heapPop(slot.H())
+			vm.stack[base+int(in.B)] = share(p)
+			vm.stack[base+int(in.C)] = share(v)
 		case OpFieldStore2:
 			x := vm.stack[base+int(in.A)]
 			if f := x.inlineFields(2); f != nil {

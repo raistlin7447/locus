@@ -1069,55 +1069,160 @@ impl GridObj {
     }
 }
 
+/// A min-heap on priority: (priority, value) entries in one Vec, a binary heap. Every Locus Heap runs
+/// the same sift steps (Go's too), so entries with equal priorities leave in the same order everywhere.
+/// repr(C) puts the Vec first, whose length native code reads.
 #[derive(Clone, Default)]
+#[repr(C)]
 pub struct HeapObj {
-    pub prios: Vec<Value>,
-    pub vals: Vec<Value>,
+    items: Vec<(Value, Value)>,
+    /// How many priorities are not Ints. While none are, an Int priority's push and every pop compare
+    /// raw Ints, which cannot fail.
+    others: usize,
+}
+
+/// The Int of a priority that is one.
+#[inline(always)]
+fn prio(v: &Value) -> i64 {
+    match v {
+        Value::Int(n) => *n,
+        _ => unreachable!("a Heap of Int priorities holds another value"),
+    }
+}
+
+/// An entry of a Heap of Int priorities held out of its slot while sifting, as std's BinaryHeap does:
+/// the entries it passes move into the hole one at a time, and it goes into the hole's last place when
+/// dropped (on a panic too), so each step writes one entry where a swap writes two.
+struct Hole<'a> {
+    items: &'a mut [(Value, Value)],
+    held: std::mem::ManuallyDrop<(Value, Value)>,
+    pos: usize,
+}
+
+impl<'a> Hole<'a> {
+    fn new(items: &'a mut [(Value, Value)], pos: usize) -> Self {
+        // SAFETY: pos is inside items; the slot is a hole until drop writes it back.
+        let held = std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&items[pos]) });
+        Hole { items, held, pos }
+    }
+
+    /// The priority of the entry at i, which is not the hole.
+    fn key(&self, i: usize) -> i64 {
+        prio(&self.items[i].0)
+    }
+
+    /// Moves the entry at i, which is not the hole, into the hole; the hole goes to i.
+    fn fill_from(&mut self, i: usize) {
+        assert!(i < self.items.len() && i != self.pos);
+        let p = self.items.as_mut_ptr();
+        // SAFETY: both are inside items and distinct, and the hole's old value was moved out.
+        unsafe { std::ptr::copy_nonoverlapping(p.add(i), p.add(self.pos), 1) };
+        self.pos = i;
+    }
+}
+
+impl Drop for Hole<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the slot at pos was moved out (by new or fill_from) and is filled once, here.
+        unsafe { std::ptr::write(&mut self.items[self.pos], std::mem::ManuallyDrop::take(&mut self.held)) };
+    }
 }
 
 impl HeapObj {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     pub fn push(&mut self, p: Value, v: Value) -> Result<(), String> {
-        self.prios.push(p);
-        self.vals.push(v);
-        let mut i = self.prios.len() - 1;
+        let mut i = self.items.len();
+        if let Value::Int(k) = p
+            && self.others == 0
+        {
+            self.items.push((p, v));
+            let mut h = Hole::new(&mut self.items, i);
+            while h.pos > 0 {
+                let parent = (h.pos - 1) / 2;
+                if k >= h.key(parent) {
+                    break;
+                }
+                h.fill_from(parent);
+            }
+            return Ok(());
+        }
+        if !matches!(p, Value::Int(_)) {
+            self.others += 1;
+        }
+        self.items.push((p, v));
         while i > 0 {
             let parent = (i - 1) / 2;
-            if compare(&self.prios[i], &self.prios[parent])? != Ordering::Less {
+            if compare(&self.items[i].0, &self.items[parent].0)? != Ordering::Less {
                 break;
             }
-            self.swap(i, parent);
+            self.items.swap(i, parent);
             i = parent;
         }
         Ok(())
     }
 
-    fn swap(&mut self, i: usize, j: usize) {
-        self.prios.swap(i, j);
-        self.vals.swap(i, j);
-    }
-
+    /// The entry with the least priority, taken out; the caller checked the heap is not empty.
     pub fn pop(&mut self) -> Result<(Value, Value), String> {
-        let last = self.prios.len() - 1;
-        self.swap(0, last);
-        let p = self.prios.pop().unwrap();
-        let v = self.vals.pop().unwrap();
+        // The last entry takes the first's place, then sifts down.
+        let last = self.items.pop().unwrap();
+        if self.items.is_empty() {
+            if !matches!(last.0, Value::Int(_)) {
+                self.others -= 1;
+            }
+            return Ok(last);
+        }
+        let top = std::mem::replace(&mut self.items[0], last);
+        let n = self.items.len();
         let mut i = 0;
+        if self.others == 0 {
+            let x = prio(&self.items[0].0);
+            let mut h = Hole::new(&mut self.items, 0);
+            loop {
+                let l = 2 * h.pos + 1;
+                if l >= n {
+                    break;
+                }
+                let (mut m, mut least) = (h.pos, x);
+                let pl = h.key(l);
+                if pl < least {
+                    (m, least) = (l, pl);
+                }
+                if l + 1 < n && h.key(l + 1) < least {
+                    m = l + 1;
+                }
+                if m == h.pos {
+                    break;
+                }
+                h.fill_from(m);
+            }
+            return Ok(top);
+        }
+        if !matches!(top.0, Value::Int(_)) {
+            self.others -= 1;
+        }
         loop {
             let (l, r) = (2 * i + 1, 2 * i + 2);
             let mut m = i;
-            if l < last && compare(&self.prios[l], &self.prios[m])? == Ordering::Less {
+            if l < n && compare(&self.items[l].0, &self.items[m].0)? == Ordering::Less {
                 m = l;
             }
-            if r < last && compare(&self.prios[r], &self.prios[m])? == Ordering::Less {
+            if r < n && compare(&self.items[r].0, &self.items[m].0)? == Ordering::Less {
                 m = r;
             }
             if m == i {
                 break;
             }
-            self.swap(i, m);
+            self.items.swap(i, m);
             i = m;
         }
-        Ok((p, v))
+        Ok(top)
     }
 }
 
@@ -1410,7 +1515,7 @@ pub fn show_into(p: &Program, sb: &mut String, v: &Value) {
             sb.push_str("])");
         }
         Value::Heap(h) => {
-            let _ = write!(sb, "<heap of {}>", h.prios.len());
+            let _ = write!(sb, "<heap of {}>", h.len());
         }
         // A call that builds it: grid("#.\n.#"), or grid([[1, 2], [3, 4]]).
         Value::Grid(g) => {
