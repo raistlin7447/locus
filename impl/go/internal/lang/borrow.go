@@ -70,7 +70,7 @@ var borrowClasses = func() [len(opNames)]borrowClass {
 			t[op] = slotsSafe
 		}
 	}
-	set(slotsEscapeA, OpLoadMove, OpMut, OpSetIndex, OpSetIndexL, OpAppend)
+	set(slotsEscapeA, OpLoadMove, OpMut, OpSetIndex, OpSetIndexL, OpAppend, OpHeapPop)
 	return t
 }()
 
@@ -209,7 +209,12 @@ func reaches(x Value, p unsafe.Pointer, budget *int) bool {
 	case KSet:
 		return any(x.St().items)
 	case KHeap:
-		return any(x.H().vals)
+		for _, e := range x.H().items {
+			if reaches(e.p, p, budget) || reaches(e.v, p, budget) {
+				return true
+			}
+		}
+		return false
 	case KGrid:
 		return any(x.G().cells)
 	case KData:

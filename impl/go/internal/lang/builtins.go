@@ -197,6 +197,14 @@ func pair(a, b Value) Value {
 	return dataVal(&d.DataObj)
 }
 
+// heapPop is pop on a Heap: its least entry's priority and value.
+func heapPop(h *HeapObj) (Value, Value) {
+	if h.len() == 0 {
+		panic(rtErr("E-RT-EMPTY", "pop from an empty heap"))
+	}
+	return h.pop()
+}
+
 func truthy(fn string, v Value) bool {
 	if !v.IsBool() {
 		panic(rtErr("E-RT-TYPE", "the function passed to %s must return a Bool, got %s", fn, Show(v)))
@@ -543,7 +551,7 @@ func bLength(vm *VM, a []Value) Value {
 	case KSet:
 		return Int(int64(a[0].St().n()))
 	case KHeap:
-		return Int(int64(len(a[0].H().prios)))
+		return Int(int64(a[0].H().len()))
 	case KRange:
 		return Int(max(0, a[0].R().hi-a[0].R().lo))
 	}
@@ -1099,12 +1107,7 @@ func registerList() {
 			l.items = l.items[:len(l.items)-1]
 			return v
 		case KHeap:
-			h := a[0].H()
-			if len(h.prios) == 0 {
-				panic(rtErr("E-RT-EMPTY", "pop from an empty heap"))
-			}
-			p, v := h.pop()
-			return pair(p, v)
+			return pair(heapPop(a[0].H()))
 		}
 		panic(typeErr("pop", "a List or Heap", a[0]))
 	}).mut()
@@ -1382,7 +1385,8 @@ func registerCollections() {
 		case KSet:
 			*a[0].St() = *NewSet()
 		case KHeap:
-			a[0].H().prios, a[0].H().vals = nil, nil
+			h := a[0].H()
+			h.items, h.others = nil, 0
 		default:
 			panic(typeErr("clear", "a collection", a[0]))
 		}

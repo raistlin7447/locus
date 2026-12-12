@@ -799,6 +799,9 @@ func (fs *funcState) block(b *Block, wantValue bool) {
 func (fs *funcState) stmt(s Stmt, keep bool) {
 	switch s := s.(type) {
 	case *LetStmt:
+		if fs.heapPopLet(s) {
+			return
+		}
 		fs.expr(s.X)
 		if b, ok := s.Pat.(*PBind); ok {
 			slot := fs.declare(b.Pos, b.Name, s.Mutable)
@@ -2250,6 +2253,27 @@ func (fs *funcState) pairNames(p Pattern) (Pattern, Pattern, bool) {
 		return nil, nil, false
 	}
 	return pc.Args[0], pc.Args[1], true
+}
+
+// heapPopLet compiles `let Pair(p, v) = h.pop()`, with names or `_` for p and v and a var h holding a
+// Heap, as one HEAP_POP that writes both, so the Pair is never built.
+func (fs *funcState) heapPopLet(s *LetStmt) bool {
+	a, b, ok := fs.pairNames(s.Pat)
+	c, call := s.X.(*Call)
+	if !ok || !call || !fs.callsBuiltin(c, "pop", 1) {
+		return false
+	}
+	id, ok := c.Args[0].(*Ident)
+	if t := fs.tyAt(c.Args[0]); !ok || t == nil || t.name != "Heap" || t.rigid {
+		return false
+	}
+	l := fs.lookupLocal(id.Name)
+	if l == nil || !l.mutable || l.captured || l.enumOf >= 0 {
+		return false
+	}
+	p, v := fs.declareOrSlot(a), fs.declareOrSlot(b)
+	fs.emit(c.Pos, OpHeapPop, l.slot, p, v)
+	return true
 }
 
 // declareOrSlot declares a name pattern's local, or takes an unnamed slot for `_`.

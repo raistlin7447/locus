@@ -547,11 +547,17 @@ func (t *hashTable) clone() *hashTable {
 	return c
 }
 
+// HeapObj is a min-heap on priority: a binary heap of (priority, value) entries. Every Locus Heap runs
+// the same sift steps (Rust's too), so entries with equal priorities leave in the same order everywhere.
 type HeapObj struct {
 	hdr
-	prios []Value
-	vals  []Value
+	items []heapItem
+	// others counts the priorities that are not Ints; while it is 0, an Int priority's push and every
+	// pop compare the Ints directly.
+	others int
 }
+
+type heapItem struct{ p, v Value }
 
 // GridObj is a rectangle of cells kept row by row in one slice: the cell at row r, column c is
 // cells[r*cols+c].
@@ -971,9 +977,9 @@ func cloneShallow(v Value) Value {
 		return setVal(s)
 	case KHeap:
 		o := v.H()
-		h := &HeapObj{hdr: hdr{kind: KHeap}, prios: append([]Value(nil), o.prios...), vals: make([]Value, len(o.vals))}
-		for i, x := range o.vals {
-			h.vals[i] = share(x)
+		h := &HeapObj{hdr: hdr{kind: KHeap}, items: make([]heapItem, len(o.items)), others: o.others}
+		for i, x := range o.items {
+			h.items[i] = heapItem{x.p, share(x.v)}
 		}
 		return heapVal(h)
 	case KGrid:
@@ -1311,46 +1317,94 @@ func (s *SetObj) remove(v Value) bool {
 
 // ---- heap (min-heap on priority) ----
 
+func (h *HeapObj) len() int { return len(h.items) }
+
+// push adds v with priority p. With Int priorities only, the new entry is held aside while the
+// entries it passes move down into its place (the comparisons of the swapping loop below, one write
+// per step).
 func (h *HeapObj) push(p, v Value) {
-	h.prios = append(h.prios, p)
-	h.vals = append(h.vals, v)
-	i := len(h.prios) - 1
+	i := len(h.items)
+	h.items = append(h.items, heapItem{p, v})
+	if p.IsInt() && h.others == 0 {
+		it := h.items
+		for i > 0 {
+			parent := (i - 1) / 2
+			if p.N >= it[parent].p.N {
+				break
+			}
+			it[i] = it[parent]
+			i = parent
+		}
+		it[i] = heapItem{p, v}
+		return
+	}
+	if !p.IsInt() {
+		h.others++
+	}
 	for i > 0 {
 		parent := (i - 1) / 2
-		if compare(h.prios[i], h.prios[parent]) >= 0 {
+		if compare(h.items[i].p, h.items[parent].p) >= 0 {
 			break
 		}
-		h.swap(i, parent)
+		h.items[i], h.items[parent] = h.items[parent], h.items[i]
 		i = parent
 	}
 }
 
-func (h *HeapObj) swap(i, j int) {
-	h.prios[i], h.prios[j] = h.prios[j], h.prios[i]
-	h.vals[i], h.vals[j] = h.vals[j], h.vals[i]
-}
-
+// pop takes out the entry with the least priority; the heap is not empty. The last entry takes the
+// first's place, then sifts down.
 func (h *HeapObj) pop() (Value, Value) {
-	p, v := h.prios[0], h.vals[0]
-	last := len(h.prios) - 1
-	h.swap(0, last)
-	h.prios, h.vals = h.prios[:last], h.vals[:last]
+	top := h.items[0]
+	n := len(h.items) - 1
+	x := h.items[n]
+	h.items[n] = heapItem{}
+	h.items = h.items[:n]
+	if !top.p.IsInt() {
+		h.others--
+	}
+	if n == 0 {
+		return top.p, top.v
+	}
+	it := h.items
 	i := 0
+	if h.others == 0 {
+		for {
+			l := 2*i + 1
+			if l >= n {
+				break
+			}
+			m, least := i, x.p.N
+			if it[l].p.N < least {
+				m, least = l, it[l].p.N
+			}
+			if r := l + 1; r < n && it[r].p.N < least {
+				m = r
+			}
+			if m == i {
+				break
+			}
+			it[i] = it[m]
+			i = m
+		}
+		it[i] = x
+		return top.p, top.v
+	}
+	it[0] = x
 	for {
 		l, r, m := 2*i+1, 2*i+2, i
-		if l < last && compare(h.prios[l], h.prios[m]) < 0 {
+		if l < n && compare(it[l].p, it[m].p) < 0 {
 			m = l
 		}
-		if r < last && compare(h.prios[r], h.prios[m]) < 0 {
+		if r < n && compare(it[r].p, it[m].p) < 0 {
 			m = r
 		}
 		if m == i {
 			break
 		}
-		h.swap(i, m)
+		it[i], it[m] = it[m], it[i]
 		i = m
 	}
-	return p, v
+	return top.p, top.v
 }
 
 // ---- equality and ordering ----
@@ -1612,7 +1666,7 @@ func show(sb *strings.Builder, v Value, quote bool) {
 		}
 		sb.WriteString("])")
 	case KHeap:
-		fmt.Fprintf(sb, "<heap of %d>", len(v.H().prios))
+		fmt.Fprintf(sb, "<heap of %d>", v.H().len())
 	case KGrid: // a call that builds it: grid("#.\n.#"), or grid([[1, 2], [3, 4]])
 		g := v.G()
 		if charGrid(g) {
