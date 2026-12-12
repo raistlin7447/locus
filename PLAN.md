@@ -687,6 +687,40 @@
   8. Diagnostics: nothing. `filter(_.lo <= _.hi)`, tried only while measuring, gives E-PARSE-PLACEHOLDER
      with a fix that points the right way. Merging spans is new on day 11 (no earlier solution does it),
      so no stdlib builtin for it yet.
+- Day 12 (a room schematic expanded recursively 8 times, a 19^10-cell maze; fewest steps from the left
+  edge to the right edge; part 2 is the final-day star with no question): every room has one door in
+  the middle of each wall, so an expanded room acts as a room with four doors. Each room type and
+  level gets a 4x4 door-distance table, built by Dijkstra over its 19x19 grid of sub-rooms. All three
+  languages used the same method. 4 commands, 2 failed, answer at 3:10 (Python 2:27, Claude's Rust
+  3:16). Size: 2533 chars (Python 2764, Rust 4527). Release, part 1: Rust tier 86 ms, Go 232 ms,
+  Python 504 ms, Claude's Rust 36 ms. Claude's Rust runs 6 Dijkstras per room and level where Locus
+  runs 4, so on the same work Locus is about 3.5x behind.
+  Mistakes:
+  - `grid(ws.take(n))` on a `List[Text]` of rows gave E-TYPE-OPERAND twice (one mistake, two calls).
+    The fix line lists the overloads; `.join("\n")` was the fix.
+  - E-RT-ASSERT x2 was the solution's own check, written too strictly, that rim doors off the middle
+    are dead. Not a language issue.
+  Findings, ranked:
+  1. A weighted search builtin. All three wrote Dijkstra by hand: Locus spent 30 lines in `block`
+     (dist List, Heap, the stale-entry check). DESIGN.md says weighted steps get their own name when a
+     puzzle needs them, and this is that puzzle. Proposed:
+     - `dijkstra(start_or_starts, next)` → `Map[T, Int]`, where `next(state)` returns
+       `List[Pair[T, Int]]` (state, cost).
+     - An early-exit form mirroring `shortest`.
+     Rust-tier profile of the hand-written loop: Heap push/pop is 54% inclusive (`h_heap_at` → generic
+     Mut builtin → `HeapObj::pop`, `compare`, `swap`, `rec2_chars` building the popped Pair, drop).
+     A builtin keeps the queue in the host language, as `bfs` and `shortest` do.
+  2. Heap speed, for loops still written by hand. Two parts:
+     - An Int-priority fast path that compares raw Ints instead of the generic `compare`.
+     - `let Pair(p, v) = h.pop()` that skips building the Pair.
+     In the Rust tier, push and pop go through `h_heap_at`'s generic Mut-builtin call.
+  3. `grid(List[Text])` as rows, which is what Python's and Rust's parsers hold after splitting. It
+     cost the day's only compile error. If it is not accepted, the E-TYPE-OPERAND fix for that case
+     should say `grid(rows.join("\n"))`.
+  4. Not a candidate: in the Dijkstra loop, the per-pop closure `sub(i, j)` (a Text-keyed Map read and
+     a grid read) costs 12% (78 to 69 ms when hoisted into a List). That is the program's choice, not
+     the language's. Constant list literals indexed in the loop (`[-1, 0, 0, 1][d]`) cost about 1 ms:
+     already cheap.
 
 ## Open questions
 - Should integer overflow promote to big integers instead of failing? Not needed yet.
