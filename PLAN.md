@@ -701,7 +701,15 @@
   - E-RT-ASSERT x2 was the solution's own check, written too strictly, that rim doors off the middle
     are dead. Not a language issue.
   Findings, ranked:
-  1. A weighted search builtin. All three wrote Dijkstra by hand: Locus spent 30 lines in `block`
+  1. Done: `dijkstra(start, next[, done[, h]])` (DESIGN.md). With `block` rewritten as
+     `dijkstra(a, steps(n, sub, _))` per middle door and `links` as `steps(...).map(_.first)`, the
+     file goes from 210 to 184 lines (`block` 41 to 9, plus a 15-line `steps` that replaces `links`),
+     same answer. Release, part 1, min of 7 runs of `--repeat 3`, against the committed solution's
+     83 ms (Rust tier) and 222 ms (Go): Rust tier 88 ms with `steps` written with filter and map, 80 ms
+     with a loop; Go 300 ms and 275 ms. Rust got there by compiling `pair(a, b)` as the Pair
+     constructor (115 to 98 ms) and finding Int states through a table instead of a hash (98 to 80).
+     Go's gap is its interpreter calling `next` and building each state's step List.
+     Was: a weighted search builtin. All three wrote Dijkstra by hand: Locus spent 30 lines in `block`
      (dist List, Heap, the stale-entry check). DESIGN.md says weighted steps get their own name when a
      puzzle needs them, and this is that puzzle. Proposed:
      - `dijkstra(start_or_starts, next)` → `Map[T, Int]`, where `next(state)` returns

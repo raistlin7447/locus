@@ -190,6 +190,8 @@ pub static BUILTINS: &[Builtin] = &[
     p("__bfs_many", 2, 3, b_bfs_many),
     p("shortest", 3, 4, b_shortest),
     p("__shortest_many", 3, 4, b_shortest_many),
+    p("dijkstra", 2, 4, b_dijkstra),
+    p("__dijkstra_many", 2, 4, b_dijkstra_many),
     p("counts", 1, 1, b_counts),
     p("range", 2, 3, b_range),
     m("push", 2, 3, m_push),
@@ -1567,52 +1569,84 @@ fn b_shortest_many(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
 }
 
 /// The fewest steps from starts to a done state. Without a bound (a[3]) the search is breadth-first and
-/// tests each state as it is first reached. With one it is A* over unit steps: it tests a state when it
-/// leaves the queue, which orders by g + h, then the larger g, then the first pushed, and it pushes a
-/// state again when a shorter path reaches it.
+/// tests each state as it is first reached. With one it is A* over unit steps (see best_first).
 fn shortest_from(vm: &mut Vm, starts: &[Value], a: &[Value]) -> R<Value> {
+    if a.len() == 4 {
+        return best_first(vm, "shortest", starts, a, false);
+    }
     arg_fn(vm, "shortest", &a[1])?;
     let next = a[1].clone();
     let goal = &a[2];
-    let pred = matches!(goal, Value::Func(_) | Value::Builtin(_));
-    let done = |vm: &mut Vm, s: &Value| -> R<bool> {
-        if !pred {
-            return Ok(crate::value::equal(s, goal));
-        }
-        match vm.call1(goal, s.clone())? {
-            Value::Bool(b) => Ok(b),
-            v => Err(type_err(vm, "shortest", "a Bool", &v)),
-        }
-    };
     let mut m = MapObj::default();
-    if a.len() == 3 {
-        for s in starts {
-            let n = m.slots();
-            if m.entry(s, || Value::Unit) == n && done(vm, s)? {
-                return Ok(Value::some(Value::Int(0)));
-            }
+    for s in starts {
+        let n = m.slots();
+        if m.entry(s, || Value::Unit) == n && is_done(vm, "shortest", goal, s)? {
+            return Ok(Value::some(Value::Int(0)));
         }
-        let (mut d, mut lo) = (1, 0);
-        while lo < m.slots() {
-            let hi = m.slots();
-            for i in lo..hi {
-                let ys = vm.call1(&next, m.key_at(i).clone())?;
-                for y in seq(vm, "shortest", &ys)?.iter() {
-                    let n = m.slots();
-                    if m.entry(y, || Value::Unit) == n && done(vm, y)? {
-                        return Ok(Value::some(Value::Int(d)));
-                    }
+    }
+    let (mut d, mut lo) = (1, 0);
+    while lo < m.slots() {
+        let hi = m.slots();
+        for i in lo..hi {
+            let ys = vm.call1(&next, m.key_at(i).clone())?;
+            for y in seq(vm, "shortest", &ys)?.iter() {
+                let n = m.slots();
+                if m.entry(y, || Value::Unit) == n && is_done(vm, "shortest", goal, y)? {
+                    return Ok(Value::some(Value::Int(d)));
                 }
             }
-            lo = hi;
-            d += 1;
         }
-        return Ok(Value::none());
+        lo = hi;
+        d += 1;
     }
-    arg_fn(vm, "shortest", &a[3])?;
+    Ok(Value::none())
+}
+
+/// The third argument of `shortest` or `dijkstra` as a test of state s: the function itself, or equality
+/// with the goal state it is.
+fn is_done(vm: &mut Vm, name: &str, goal: &Value, s: &Value) -> R<bool> {
+    if !matches!(goal, Value::Func(_) | Value::Builtin(_)) {
+        return Ok(crate::value::equal(s, goal));
+    }
+    match vm.call1(goal, s.clone())? {
+        Value::Bool(b) => Ok(b),
+        v => Err(type_err(vm, name, "a Bool", &v)),
+    }
+}
+
+fn b_dijkstra(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let starts = [a[0].clone()];
+    best_first(vm, "dijkstra", &starts, a, true)
+}
+
+/// `dijkstra(starts, ...)`, when the first argument is a List or Set of states (as for bfs).
+fn b_dijkstra_many(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
+    let starts = seq(vm, "dijkstra", &a[0])?.into_owned();
+    best_first(vm, "dijkstra", &starts, a, true)
+}
+
+/// `dijkstra` (weighted: next gives (state, cost) Pairs) and the A* form of `shortest` (unit steps). It
+/// takes states from the queue by g + h, then the larger g, then the first pushed, and pushes a state
+/// again when a cheaper path reaches it. With a done test (a[2]) it returns the cost of the first done
+/// state taken, as an Option; without one, every reachable state's cost, in the order they are taken
+/// (each once: costs are never negative and there is no h).
+fn best_first(vm: &mut Vm, name: &'static str, starts: &[Value], a: &[Value], weighted: bool) -> R<Value> {
+    arg_fn(vm, name, &a[1])?;
+    let next = a[1].clone();
+    let goal = a.get(2);
+    let h = match a.get(3) {
+        Some(h) => {
+            arg_fn(vm, name, h)?;
+            Some(h.clone())
+        }
+        None => None,
+    };
     let mut s = Astar {
-        m,
-        h: a[3].clone(),
+        name,
+        keys: Vec::new(),
+        idx: KeyIndex::default(),
+        dense: Vec::new(),
+        h,
         g: Vec::new(),
         hv: Vec::new(),
         q: std::collections::BinaryHeap::new(),
@@ -1621,34 +1655,64 @@ fn shortest_from(vm: &mut Vm, starts: &[Value], a: &[Value]) -> R<Value> {
     for x in starts {
         s.add(vm, x, 0)?;
     }
+    let mut order = Vec::new();
     while let Some((_, g, _, i)) = s.q.pop() {
         if g > s.g[i] {
             continue;
         }
-        let x = s.m.key_at(i).clone();
-        if done(vm, &x)? {
-            if s.hv[i] != 0 {
-                return Err(rt(
-                    "E-RT-ARG",
-                    format!("shortest: h is {} at a done state, where 0 steps are left", s.hv[i]),
-                ));
+        let x = s.keys[i].clone();
+        match goal {
+            None => order.push(i),
+            Some(goal) => {
+                if is_done(vm, name, goal, &x)? {
+                    if s.hv[i] != 0 {
+                        return Err(rt(
+                            "E-RT-ARG",
+                            format!("{name}: h is {} at a done state, where 0 steps are left", s.hv[i]),
+                        ));
+                    }
+                    return Ok(Value::some(Value::Int(g)));
+                }
             }
-            return Ok(Value::some(Value::Int(g)));
         }
         let ys = vm.call1(&next, x)?;
-        for y in seq(vm, "shortest", &ys)?.iter() {
-            s.add(vm, y, g + 1)?;
+        for y in seq(vm, name, &ys)?.iter() {
+            if !weighted {
+                s.add(vm, y, g + 1)?;
+                continue;
+            }
+            if y.tag() != Some(PAIR_ID) {
+                return Err(type_err(vm, name, "a Pair", y));
+            }
+            let c = arg_int(vm, name, &y.field(1))?;
+            if c < 0 {
+                return Err(rt("E-RT-ARG", format!("{name}: a step cost is negative ({c})")));
+            }
+            let gc = g.checked_add(c).ok_or_else(|| crate::vm::overflow("+", g, c))?;
+            s.add(vm, &y.field(0), gc)?;
         }
     }
-    Ok(Value::none())
+    if goal.is_some() {
+        return Ok(Value::none());
+    }
+    let keys = order.iter().map(|&i| std::mem::take(&mut s.keys[i])).collect();
+    let vals = order.iter().map(|&i| Value::Int(s.g[i])).collect();
+    Ok(Value::Map(Rc::new(MapObj::from_distinct(keys, vals))))
 }
 
-/// The A* form of `shortest`: each state's position in m indexes its best distance g and its bound hv;
-/// the queue holds (f = g + h, g, push number, position), largest first, so the reversed fields order
-/// it by smallest f, then largest g, then first pushed.
+/// Int states below this are found by their value in a table rather than by hashing.
+const DENSE: i64 = 1 << 20;
+
+/// The queue of best_first: a state's position in keys indexes its best cost g and its bound hv (0
+/// without h); the queue holds (f = g + h, g, push number, position), largest first, so the reversed
+/// fields order it by smallest f, then largest g, then first pushed. An Int state n in 0..DENSE has
+/// its position + 1 at dense[n]; other states are in idx.
 struct Astar {
-    m: MapObj,
-    h: Value,
+    name: &'static str,
+    keys: Vec<Value>,
+    idx: KeyIndex,
+    dense: Vec<u32>,
+    h: Option<Value>,
     g: Vec<i64>,
     hv: Vec<i64>,
     q: std::collections::BinaryHeap<(std::cmp::Reverse<i64>, i64, std::cmp::Reverse<u64>, usize)>,
@@ -1656,14 +1720,41 @@ struct Astar {
 }
 
 impl Astar {
+    /// The position of x, and whether it is new (then appended to keys).
+    #[inline]
+    fn find_or_put(&mut self, x: &Value) -> (usize, bool) {
+        let at = self.keys.len();
+        match *x {
+            Value::Int(n) if (0..DENSE).contains(&n) => {
+                let n = n as usize;
+                if n >= self.dense.len() {
+                    self.dense.resize((n + 1).next_power_of_two().max(64), 0);
+                }
+                if self.dense[n] != 0 {
+                    return (self.dense[n] as usize - 1, false);
+                }
+                self.dense[n] = at as u32 + 1;
+            }
+            _ => {
+                if let Some(i) = self.idx.find_or_put(&self.keys, &[], x, at) {
+                    return (i, false);
+                }
+            }
+        }
+        self.keys.push(x.clone());
+        (at, true)
+    }
+
     fn add(&mut self, vm: &mut Vm, x: &Value, g: i64) -> R<()> {
-        let n = self.m.slots();
-        let i = self.m.entry(x, || Value::Unit);
-        if i == n {
-            let hx = vm.call1(&self.h, x.clone())?;
-            let hx = arg_int(vm, "shortest", &hx)?;
-            if hx < 0 {
-                return Err(rt("E-RT-ARG", format!("shortest: h is negative ({hx})")));
+        let (i, new) = self.find_or_put(x);
+        if new {
+            let mut hx = 0;
+            if let Some(h) = &self.h {
+                let v = vm.call1(h, x.clone())?;
+                hx = arg_int(vm, self.name, &v)?;
+                if hx < 0 {
+                    return Err(rt("E-RT-ARG", format!("{}: h is negative ({hx})", self.name)));
+                }
             }
             self.g.push(g);
             self.hv.push(hx);

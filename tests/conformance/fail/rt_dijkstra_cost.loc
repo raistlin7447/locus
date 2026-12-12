@@ -1,0 +1,6 @@
+// expect: E-RT-ARG
+// message: dijkstra: a step cost is negative (-1)
+// A step never costs less than 0.
+test negative
+  dijkstra(0, fn(n) => [pair(n + 1, 1 - n)], 3) == Some(3)
+end negative

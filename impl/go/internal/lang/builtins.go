@@ -1051,6 +1051,17 @@ func registerList() {
 	def("__shortest_many", 3, 4, func(vm *VM, a []Value) Value {
 		return shortestFrom(vm, seq("shortest", a[0]), a)
 	})
+	// dijkstra maps every state reachable from a[0] to its cheapest cost, where a[1](state) gives
+	// (state, cost) Pairs, in the order the search settles them; a third argument (a done test or goal
+	// state) returns the cheapest cost to a done state as an Option, and a fourth, a lower bound on
+	// the cost left, makes it A*.
+	def("dijkstra", 2, 4, func(vm *VM, a []Value) Value {
+		return bestFirst(vm, "dijkstra", []Value{a[0]}, a, true)
+	})
+	// The compiler calls __dijkstra_many when the first argument is a List or Set of states, as for bfs.
+	def("__dijkstra_many", 2, 4, func(vm *VM, a []Value) Value {
+		return bestFirst(vm, "dijkstra", seq("dijkstra", a[0]), a, true)
+	})
 	def("counts", 1, 1, func(vm *VM, a []Value) Value {
 		m := NewMap()
 		for _, x := range seq("counts", a[0]) {
@@ -1607,57 +1618,92 @@ func registerMath() {
 }
 
 // shortestFrom searches from starts for the fewest steps to a done state. Without a bound (a[3]) it is
-// breadth-first and tests each state as it is first reached. With one it is A* over unit steps: it
-// tests a state when it leaves the queue, which orders by g + h, then the larger g, then the first
-// pushed, and it pushes a state again when a shorter path reaches it.
+// breadth-first and tests each state as it is first reached. With one it is A* over unit steps (see
+// bestFirst).
 func shortestFrom(vm *VM, starts []Value, a []Value) Value {
-	next, goal := argFn("shortest", a[1]), a[2]
-	pred := goal.K() == KFunc
-	done := func(s Value) bool {
-		if pred {
-			return argBool("shortest", vm.call1(goal, share(s)))
-		}
-		return equal(s, goal)
+	if len(a) == 4 {
+		return bestFirst(vm, "shortest", starts, a, false)
 	}
+	next, done := argFn("shortest", a[1]), doneTest(vm, "shortest", a[2])
 	var idx keyIndex
 	var keys []Value
-	if len(a) == 3 {
-		for _, s := range starts {
-			if _, seen := idx.getOrPut(s, len(keys), keys); !seen {
-				keys = append(keys, share(s))
-				if done(s) {
-					return some(Int(0))
-				}
+	for _, s := range starts {
+		if _, seen := idx.getOrPut(s, len(keys), keys); !seen {
+			keys = append(keys, share(s))
+			if done(s) {
+				return some(Int(0))
 			}
 		}
-		for d, lo := int64(1), 0; lo < len(keys); d++ {
-			hi := len(keys)
-			for i := lo; i < hi; i++ {
-				for _, y := range seq("shortest", vm.call1(next, share(keys[i]))) {
-					if _, seen := idx.getOrPut(y, len(keys), keys); !seen {
-						keys = append(keys, share(y))
-						if done(y) {
-							return some(Int(d))
-						}
+	}
+	for d, lo := int64(1), 0; lo < len(keys); d++ {
+		hi := len(keys)
+		for i := lo; i < hi; i++ {
+			for _, y := range seq("shortest", vm.call1(next, share(keys[i]))) {
+				if _, seen := idx.getOrPut(y, len(keys), keys); !seen {
+					keys = append(keys, share(y))
+					if done(y) {
+						return some(Int(d))
 					}
 				}
 			}
-			lo = hi
 		}
-		return none()
+		lo = hi
 	}
-	h := argFn("shortest", a[3])
+	return none()
+}
+
+// doneTest is the third argument of `shortest` or `dijkstra` as a test of a state: the function
+// itself, or equality with the goal state it is.
+func doneTest(vm *VM, name string, goal Value) func(Value) bool {
+	if goal.K() == KFunc {
+		return func(s Value) bool { return argBool(name, vm.call1(goal, share(s))) }
+	}
+	return func(s Value) bool { return equal(s, goal) }
+}
+
+// bestFirst is `dijkstra` (weighted: next gives (state, cost) Pairs) and the A* form of `shortest`
+// (unit steps). It takes states from the queue by g + h, then the larger g, then the first pushed,
+// and pushes a state again when a cheaper path reaches it. With a done test (a[2]) it returns the
+// cost of the first done state taken, as an Option; without one, every reachable state's cost, in
+// the order they are taken (each once: costs are never negative and there is no h).
+func bestFirst(vm *VM, name string, starts []Value, a []Value, weighted bool) Value {
+	next := argFn(name, a[1])
+	var done func(Value) bool
+	if len(a) >= 3 {
+		done = doneTest(vm, name, a[2])
+	}
+	var h Value
+	if len(a) == 4 {
+		h = argFn(name, a[3])
+	}
+	var idx keyIndex
+	var dense []int32 // an Int state n in 0..denseStates has its position + 1 at dense[n]
+	var keys []Value
 	var g, hv []int64
 	var q astarQueue
 	add := func(s Value, gs int64) {
-		i, seen := idx.getOrPut(s, len(keys), keys)
+		var i int
+		var seen bool
+		if n := s.N; s.IsInt() && n >= 0 && n < denseStates {
+			if int(n) >= len(dense) {
+				dense = append(dense, make([]int32, max(64, 2*int(n)+2-len(dense)))...)
+			}
+			i, seen = int(dense[n])-1, dense[n] != 0
+			if !seen {
+				dense[n] = int32(len(keys) + 1)
+			}
+		} else {
+			i, seen = idx.getOrPut(s, len(keys), keys)
+		}
 		switch {
 		case !seen:
 			i = len(keys)
 			keys = append(keys, share(s))
-			hs := argInt("shortest", vm.call1(h, share(s)))
-			if hs < 0 {
-				panic(rtErr("E-RT-ARG", "shortest: h is negative (%d)", hs))
+			hs := int64(0)
+			if len(a) == 4 {
+				if hs = argInt(name, vm.call1(h, share(s))); hs < 0 {
+					panic(rtErr("E-RT-ARG", "%s: h is negative (%d)", name, hs))
+				}
 			}
 			g, hv = append(g, gs), append(hv, hs)
 		case gs < g[i]:
@@ -1670,24 +1716,49 @@ func shortestFrom(vm *VM, starts []Value, a []Value) Value {
 	for _, s := range starts {
 		add(s, 0)
 	}
+	var order []int
 	for len(q.items) > 0 {
 		it := q.pop()
 		if it.g > g[it.i] {
 			continue
 		}
 		s := keys[it.i]
-		if done(s) {
+		if done == nil {
+			order = append(order, it.i)
+		} else if done(s) {
 			if hv[it.i] != 0 {
-				panic(rtErr("E-RT-ARG", "shortest: h is %d at a done state, where 0 steps are left", hv[it.i]))
+				panic(rtErr("E-RT-ARG", "%s: h is %d at a done state, where 0 steps are left", name, hv[it.i]))
 			}
 			return some(Int(it.g))
 		}
-		for _, y := range seq("shortest", vm.call1(next, share(s))) {
-			add(y, it.g+1)
+		for _, y := range seq(name, vm.call1(next, share(s))) {
+			if !weighted {
+				add(y, it.g+1)
+				continue
+			}
+			if y.K() != KData || y.tag() != pairID {
+				panic(typeErr(name, "a Pair", y))
+			}
+			c := argInt(name, y.field(1))
+			if c < 0 {
+				panic(rtErr("E-RT-ARG", "%s: a step cost is negative (%d)", name, c))
+			}
+			add(y.field(0), addInt(it.g, c))
 		}
 	}
-	return none()
+	if done != nil {
+		return none()
+	}
+	m := NewMap()
+	m.keys, m.vals = make([]Value, 0, len(order)), make([]Value, 0, len(order))
+	for _, i := range order {
+		m.set(keys[i], Int(g[i]))
+	}
+	return mapVal(m)
 }
+
+// denseStates bounds the Int states that bestFirst finds by their value rather than by hashing.
+const denseStates = 1 << 20
 
 // astarItem is one entry of shortest's queue: state i, reached in g steps, with f = g + h.
 type astarItem struct {

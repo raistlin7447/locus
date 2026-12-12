@@ -13,10 +13,6 @@ const FOREIGN_NAMES: &[(&str, &str)] = &[
     ("astar", SHORTEST_HINT),
     ("a_star", SHORTEST_HINT),
     ("shortest_path", SHORTEST_HINT),
-    (
-        "dijkstra",
-        "use `shortest(start, next, done)` when every step costs 1, else a Heap (`empty_heap()`)",
-    ),
     ("size", "use `length(x)` or `x.length()`"),
     (
         "append",

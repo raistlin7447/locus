@@ -200,6 +200,11 @@ impl Types {
         self.nodes[self.prune(t) as usize].args.len()
     }
 
+    /// Whether t has no unknowns left.
+    pub fn ground(&self, t: Ty) -> bool {
+        !self.is_var(t) && self.args(t).iter().all(|&a| self.ground(a))
+    }
+
     /// Whether t (pruned) is the non-rigid constructor `name`.
     pub fn is(&self, t: Ty, name: &str) -> bool {
         let n = &self.nodes[self.prune(t) as usize];

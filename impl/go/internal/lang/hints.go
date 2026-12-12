@@ -18,7 +18,6 @@ var foreignNames = map[string]string{
 	"astar":           shortestHint,
 	"a_star":          shortestHint,
 	"shortest_path":   shortestHint,
-	"dijkstra":        "use `shortest(start, next, done)` when every step costs 1, else a Heap (`empty_heap()`)",
 	"size":            "use `length(x)` or `x.length()`",
 	"append":          "use `push(xs, x)` (on a var) to add one element, or `xs ++ ys` to join lists",
 	"push_back":       "use `push(xs, x)` (on a var)",

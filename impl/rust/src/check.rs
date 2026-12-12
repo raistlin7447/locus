@@ -94,17 +94,27 @@ enum Pending {
         r: Ty,
         alts: Rc<Vec<BSig>>,
     },
-    /// The first argument of `bfs` or `shortest`: one state of type s, or a List or Set of them.
+    /// The first argument of `bfs`, `shortest` or `dijkstra`: one state of type s, or a List or Set of
+    /// them.
     Starts {
         pos: Pos,
         name: &'static str,
         arg: Ty,
         s: Ty,
     },
-    /// The third argument of `shortest`: a test of a state when it is a function, else a goal state.
+    /// The third argument of `shortest` or `dijkstra`: a test of a state when it is a function, else a
+    /// goal state.
     Goal {
         pos: Pos,
+        name: &'static str,
         arg: Ty,
+        s: Ty,
+    },
+    /// What `dijkstra`'s next gives, a (state, cost) Pair once it is known, so that bare states are named
+    /// as such rather than reported inside next.
+    Step {
+        pos: Pos,
+        step: Ty,
         s: Ty,
     },
     /// `+ - * / %`, waiting for a side that could be a Pos, or an Int or Frac (see arithop).
@@ -155,6 +165,11 @@ pub fn num_bound(d: &Def, tp: &str) -> bool {
 }
 
 /// Constraints from other languages that mean `Num`.
+const DIJKSTRA_STEP_FIX: &str = concat!(
+    "next gives `pair(state, cost)` for each step; when every step costs 1, use `bfs` or ",
+    "`shortest`"
+);
+
 const NUMERIC_NAMES: &[&str] = &[
     "Numeric",
     "Number",
@@ -545,17 +560,26 @@ impl<'a, 'm> Checker<'a, 'm> {
                 }
                 true
             }
-            Pending::Goal { pos, arg, s } => {
+            Pending::Goal { pos, name, arg, s } => {
                 let d = self.c.ty.prune(arg);
                 if self.c.ty.is_var(d) && !fin {
                     return false;
                 }
+                let what = format!("argument 3 of `{name}`");
                 if !self.c.ty.is_var(d) && self.c.ty.name(d) == "Fn" {
                     let f = self.c.ty.func(&[s], BOOL);
-                    self.expect(pos, arg, f, "argument 3 of `shortest`");
+                    self.expect(pos, arg, f, &what);
                 } else {
-                    self.expect(pos, arg, s, "argument 3 of `shortest`");
+                    self.expect(pos, arg, s, &what);
                 }
+                true
+            }
+            Pending::Step { pos, step, s } => {
+                if !self.c.ty.ground(step) && !fin {
+                    return false;
+                }
+                let p = self.c.ty.con("Pair", &[s, INT]);
+                self.expect_fix(pos, step, p, "a step of `dijkstra`", DIJKSTRA_STEP_FIX);
                 true
             }
             Pending::ArithOp { pos, op, l, r, res } => self.try_arithop(pos, op, l, r, res, fin),
@@ -1534,24 +1558,42 @@ impl<'a, 'm> Checker<'a, 'm> {
                     s,
                 });
             }
-            "shortest" => {
+            // shortest: (T or List[T] or Set[T], Fn(T) -> List[T], Fn(T) -> Bool or T[, Fn(T) -> Int]) ->
+            // Option[Int]; dijkstra: the same with Fn(T) -> List[Pair[T, Int]], or only its first two ->
+            // Map[T, Int]
+            "shortest" | "dijkstra" => {
+                let name = if name == "shortest" { "shortest" } else { "dijkstra" };
                 let s = self.c.ty.var();
-                let ls = self.c.ty.con("List", &[s]);
+                let step = if name == "dijkstra" { self.c.ty.var() } else { s };
+                let ls = self.c.ty.con("List", &[step]);
                 let f = self.c.ty.func(&[s], ls);
-                self.expect(pos, args[1], f, "argument 2 of `shortest`");
+                self.expect(pos, args[1], f, &format!("argument 2 of `{name}`"));
+                if name == "dijkstra" {
+                    self.pending.push(Pending::Step { pos, step, s });
+                }
                 if args.len() == 4 {
                     let h = self.c.ty.func(&[s], INT);
-                    self.expect(pos, args[3], h, "argument 4 of `shortest`");
+                    self.expect(pos, args[3], h, &format!("argument 4 of `{name}`"));
                 }
-                let o = self.c.ty.con("Option", &[INT]);
-                self.c.ty.unify(r, o);
                 self.pending.push(Pending::Starts {
                     pos,
-                    name: "shortest",
+                    name,
                     arg: args[0],
                     s,
                 });
-                self.pending.push(Pending::Goal { pos, arg: args[2], s });
+                if args.len() == 2 {
+                    let m = self.c.ty.con("Map", &[s, INT]);
+                    self.c.ty.unify(r, m);
+                    return;
+                }
+                let o = self.c.ty.con("Option", &[INT]);
+                self.c.ty.unify(r, o);
+                self.pending.push(Pending::Goal {
+                    pos,
+                    name,
+                    arg: args[2],
+                    s,
+                });
             }
             _ => unreachable!(),
         }

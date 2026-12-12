@@ -1,0 +1,91 @@
+// dijkstra(start, next) maps every state reachable from start to its cheapest cost, where next(state)
+// gives (state, cost) Pairs, in the order the search settles them: cheapest first, ties in the order
+// they were first reached. dijkstra(start, next, done) is the cheapest cost to a done state (a test or
+// a goal state), and a fourth argument h, a lower bound on the cost left, makes it A*.
+
+const roads = """
+  S X 2
+  S Y 1
+  S Z 1
+  Y X 1
+  X G 5
+  Z G 3
+  Q S 1
+  """
+
+def edges(text: Text) -> Map[Text, List[Pair[Text, Int]]]
+body
+  var out = map_of([])
+  for line in lines(text) do
+    let ws = words(line)
+    out[ws[0]] = get_or(out, ws[0], []) ++ [pair(ws[1], to_int(ws[2]))]
+  end for
+  out
+end edges
+
+const maze = """
+  S.1#
+  .#9.
+  ..5E
+  """
+
+test settle_order
+  let e = edges(roads)
+  let d = dijkstra("S", fn(s) => get_or(e, s, []))
+  d.keys() == ["S", "Y", "Z", "X", "G"] and d["G"] == 4 and d["X"] == 2 and not d.contains("Q")
+end settle_order
+
+test goal_and_predicate
+  let e = edges(roads)
+  let next = fn(s) => get_or(e, s, [])
+  dijkstra("S", next, "G") == Some(4) and dijkstra("S", next, fn(s) => s == "X" or s == "Z") == Some(1)
+    and dijkstra("S", next, "S") == Some(0) and dijkstra("S", next, "Q") == None
+    and dijkstra("G", next, fn(s) => true) == Some(0)
+end goal_and_predicate
+
+// A step may cost 0; a cheaper path found later replaces a dearer one found first.
+test free_steps
+  let d = dijkstra(0, fn(n) => if n < 6 then [pair(n + 3, 10), pair(n + 1, 0)] else [] end if)
+  d.keys() == [0, 1, 2, 3, 4, 5, 6, 7, 8] and d[8] == 10 and d[6] == 0
+end free_steps
+
+// With every step costing 1 it is bfs, in the same order.
+test unit_steps
+  let next = fn(n) => [n + 1, n * 2].filter(_ <= 20)
+  dijkstra(1, fn(n) => next(n).map(pair(_, 1))).entries() == bfs(1, next).entries()
+end unit_steps
+
+// A List or Set of states starts from all of them, each at cost 0; a state that is a List is one start.
+test many_starts
+  let next = fn(n) => [pair(n - 1, 2), pair(n + 1, 3)].filter(fn(p) => p.first >= 0 and p.first <= 10)
+  let d = dijkstra([0, 10], next)
+  d[0] == 0 and d[10] == 0 and d[5] == 10 and d[9] == 2 and dijkstra(set_of([0, 10]), next, 5) == Some(10)
+    and dijkstra([0, 0], fn(p) => [pair([p[0] + 1, p[1]], 1), pair([p[0], p[1] + 1], 5)], [2, 1]) == Some(7)
+end many_starts
+
+// States that are Pairs themselves, such as (cell, direction): turning costs 1000, a step forward 1.
+test pair_states
+  let g = grid(maze)
+  let start = g.positions("S").first()
+  let dirs = [Pos(0, 1), Pos(1, 0), Pos(0, -1), Pos(-1, 0)]
+  let next = fn(s: Pair[Pos, Int]) => do
+    let ahead = s.first + dirs[s.second]
+    let turns = [pair(pair(s.first, (s.second + 1) % 4), 1000), pair(pair(s.first, (s.second + 3) % 4), 1000)]
+    if g.contains(ahead) and g[ahead] != "#" then turns ++ [pair(pair(ahead, s.second), 1)] else turns end if
+  end do
+  dijkstra(pair(start, 0), next, fn(s) => g[s.first] == "E") == Some(2005)
+end pair_states
+
+// A step costs the digit of the cell it enters, else 1; h, the cells left, is a lower bound.
+test grid_with_bound
+  let g = grid(maze)
+  let start = g.positions("S").first()
+  let goal = g.positions("E").first()
+  let cost = fn(p) => unwrap_or(parse_int(g[p]), 1)
+  let next = fn(p) => g.neighbors(p).filter(g[_] != "#").map(fn(q) => pair(q, cost(q)))
+  let h = fn(p: Pos) => abs(p.r - goal.r) + abs(p.c - goal.c)
+  let d = dijkstra(start, next)
+  d[goal] == 9 and dijkstra(start, next, goal) == Some(9) and dijkstra(start, next, goal, h) == Some(9)
+    and dijkstra(start, next, fn(p) => g[p] == "E", h) == Some(9)
+    and dijkstra(start, next, fn(p) => g[p] == "9") == Some(11)
+end grid_with_bound
