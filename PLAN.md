@@ -714,6 +714,16 @@
      - An Int-priority fast path that compares raw Ints instead of the generic `compare`.
      - `let Pair(p, v) = h.pop()` that skips building the Pair.
      In the Rust tier, push and pop go through `h_heap_at`'s generic Mut-builtin call.
+     Done (2026-12-11, branch claude/heap-speed-2ae3ab; DESIGN.md "Heaps (AoC 2026 day 12)"): one
+     array of entries, Int compares and hole moves while every priority is an Int, `let Pair(p, v) =
+     h.pop()` as one instruction that builds no Pair (both implementations), and in the Rust tier
+     direct push/pop helpers and an inline `length`/`is_empty` of a Heap. Pop order unchanged, ties
+     included (`pass/heap_order.loc`). Release, `--repeat 5`, 11 interleaved rounds against 3c45ead:
+     Rust tier day 12 part 1 85.1 to 53.2 ms (0.63; Claude's Rust baseline 36 ms with 1.5x the
+     work), day 10 part 2 349 to 303 ms; Go day 12 part 1 223 to 187 ms, day 10 part 2 672 to 616 ms.
+     No other day moved beyond code-layout noise (CHANGELOG.md has the details): in Rust, days
+     without a Heap compile to the same native code, and which small days read a few percent slower
+     changes between incremental and non-incremental builds of the same sources.
   3. `grid(List[Text])` as rows, which is what Python's and Rust's parsers hold after splitting. It
      cost the day's only compile error. If it is not accepted, the E-TYPE-OPERAND fix for that case
      should say `grid(rows.join("\n"))`.
