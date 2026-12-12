@@ -1073,14 +1073,35 @@ func (k *checker) customBuiltin(pos Pos, name string, args []*Ty, r *Ty) {
 		}
 		unify(r, con("Map", s, tyInt))
 		k.starts(pos, name, args[0], s)
-	case "shortest": // (T or List[T] or Set[T], Fn(T) -> List[T], Fn(T) -> Bool or T[, Fn(T) -> Int])
+	case "shortest", "dijkstra":
+		// shortest: (T or List[T] or Set[T], Fn(T) -> List[T], Fn(T) -> Bool or T[, Fn(T) -> Int]) -> Option[Int]
+		// dijkstra: the same with Fn(T) -> List[Pair[T, Int]], or only its first two -> Map[T, Int]
 		s := newVar()
-		k.expect(pos, args[1], fnTy([]*Ty{s}, con("List", s)), "argument 2 of `shortest`")
+		step := s
+		if name == "dijkstra" {
+			step = newVar()
+		}
+		k.expect(pos, args[1], fnTy([]*Ty{s}, con("List", step)), "argument 2 of `"+name+"`")
+		if name == "dijkstra" {
+			// A step is a (state, cost) Pair. Wait until what next gives is known, so that bare states
+			// are named as such rather than reported inside next.
+			k.pending = append(k.pending, func(final bool) bool {
+				if !ground(step) && !final {
+					return false
+				}
+				k.expectFix(pos, step, con("Pair", s, tyInt), "a step of `dijkstra`", dijkstraStepFix)
+				return true
+			})
+		}
 		if len(args) == 4 {
-			k.expect(pos, args[3], fnTy([]*Ty{s}, tyInt), "argument 4 of `shortest`")
+			k.expect(pos, args[3], fnTy([]*Ty{s}, tyInt), "argument 4 of `"+name+"`")
+		}
+		k.starts(pos, name, args[0], s)
+		if len(args) == 2 {
+			unify(r, con("Map", s, tyInt))
+			return
 		}
 		unify(r, con("Option", tyInt))
-		k.starts(pos, name, args[0], s)
 		// The third argument is a test of a state when it is a function (a state never is), else a goal.
 		k.pending = append(k.pending, func(final bool) bool {
 			d := args[2].prune()
@@ -1088,16 +1109,33 @@ func (k *checker) customBuiltin(pos Pos, name string, args []*Ty, r *Ty) {
 				return false
 			}
 			if !d.isVar() && d.name == "Fn" {
-				k.expect(pos, args[2], fnTy([]*Ty{s}, tyBool), "argument 3 of `shortest`")
+				k.expect(pos, args[2], fnTy([]*Ty{s}, tyBool), "argument 3 of `"+name+"`")
 			} else {
-				k.expect(pos, args[2], s, "argument 3 of `shortest`")
+				k.expect(pos, args[2], s, "argument 3 of `"+name+"`")
 			}
 			return true
 		})
 	}
 }
 
-// starts types the first argument of `bfs` or `shortest`: one state of type s, or a List or Set of
+const dijkstraStepFix = "next gives `pair(state, cost)` for each step; when every step costs 1, use `bfs` or " +
+	"`shortest`"
+
+// ground reports whether t has no unknowns left.
+func ground(t *Ty) bool {
+	t = t.prune()
+	if t.isVar() {
+		return false
+	}
+	for _, a := range t.args {
+		if !ground(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// starts types the first argument of `bfs`, `shortest` or `dijkstra`: one state of type s, or a List or Set of
 // them when it could not be one itself. While both readings fit, it waits; if they still do at the
 // end, it is one state.
 func (k *checker) starts(pos Pos, name string, arg, s *Ty) {

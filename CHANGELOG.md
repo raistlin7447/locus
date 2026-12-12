@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- `dijkstra(start, next)` -> `Map[T, Int]`, `dijkstra(start, next, done[, h])` -> `Option[Int]`: `bfs` and
+  `shortest` with weighted steps, where `next(state)` gives `pair(state, cost)` steps (PLAN.md day 12
+  finding 1). Starts as in `bfs`; the Map is in settled order, cheapest first, ties first reached; a
+  negative cost is E-RT-ARG. Next giving bare states is E-TYPE-MISMATCH "a step of `dijkstra`" with a fix
+  naming `pair(state, cost)` and `bfs` / `shortest`. `dijkstra` is no longer a foreign-name hint. Both
+  implementations share `shortest`'s A* queue and find Int states below 2^20 through a table. Rust
+  compiles `pair(a, b)` to the Pair constructor, which the native tier builds in place. `pass/dijkstra.loc`,
+  `fail/dijkstra_step_type.loc`, `fail/rt_dijkstra_cost.loc`; `fail/shortest_hint.loc` now uses `a_star`.
 - Rust's moves at a local's last read now go only where they can help (DESIGN.md, "Moving a local at
   its last read"). 50eb55b made AoC 2026 day 9 part 2 4-5% slower on the native tier.
   - It now moves only collections (List, Map, Set, Heap, Grid) and type variables, not a `Pos`, record

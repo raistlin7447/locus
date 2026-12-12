@@ -773,6 +773,18 @@ pub struct MapObj {
 }
 
 impl MapObj {
+    /// The map of keys, all different, to vals, in order: the index is built without comparing keys.
+    pub fn from_distinct(keys: Vec<Value>, vals: Vec<Value>) -> MapObj {
+        let mut idx = KeyIndex::default();
+        idx.grow(&keys, &[]);
+        MapObj {
+            keys,
+            vals,
+            idx,
+            ..MapObj::default()
+        }
+    }
+
     pub fn get(&self, k: &Value) -> Option<&Value> {
         self.idx.find(&self.keys, k).map(|i| &self.vals[i])
     }

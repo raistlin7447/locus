@@ -91,6 +91,12 @@ var builtinSigSrc = map[string][]string{
 		"(T, Fn(T) -> List[T], Fn(T) -> Bool, Fn(T) -> Int) -> Option[Int]",
 		"(Seq[T], Fn(T) -> List[T], Fn(T) -> Bool) -> Option[Int]",
 		"(Seq[T], Fn(T) -> List[T], Fn(T) -> Bool, Fn(T) -> Int) -> Option[Int]"},
+	"dijkstra": {"(T, Fn(T) -> List[Pair[T, Int]]) -> Map[T, Int]",
+		"(T, Fn(T) -> List[Pair[T, Int]], Fn(T) -> Bool) -> Option[Int]",
+		"(T, Fn(T) -> List[Pair[T, Int]], T) -> Option[Int]",
+		"(T, Fn(T) -> List[Pair[T, Int]], Fn(T) -> Bool, Fn(T) -> Int) -> Option[Int]",
+		"(Seq[T], Fn(T) -> List[Pair[T, Int]]) -> Map[T, Int]",
+		"(Seq[T], Fn(T) -> List[Pair[T, Int]], Fn(T) -> Bool) -> Option[Int]"},
 	"range": {"(Int, Int) -> List[Int]", "(Int, Int, Int) -> List[Int]"},
 
 	"grid":       {"(Text) -> Grid[Text]", "(List[List[T]]) -> Grid[T]", "(Int, Int, T) -> Grid[T]"},
@@ -160,7 +166,7 @@ var builtinSigSrc = map[string][]string{
 // argument is one state or a List or Set of them, told apart by the states `next` takes (its
 // signatures above are for messages and `view`).
 var customBuiltins = map[string]bool{"flat_map": true, "flatten": true, "transpose": true, "bfs": true,
-	"shortest": true}
+	"shortest": true, "dijkstra": true}
 
 type bsig struct {
 	params []*TypeExpr

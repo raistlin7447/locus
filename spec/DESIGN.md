@@ -179,8 +179,8 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
   are dequeued rather than enqueued, forgetting the start, or counting levels off by one. The builtin
   returns the distance map, which answers "what is reachable", "how far is X" and "what is within n
   steps" (the optional limit). It keeps states in a map whose tail is the frontier, so it needs no
-  queue, and calls `next` once per state. A weighted search (Dijkstra) is left to `Heap` until a
-  puzzle needs it; the goal-directed early exit is `shortest`, below.
+  queue, and calls `next` once per state. The goal-directed early exit is `shortest`, and the
+  weighted search `dijkstra`, both below.
 - **`shortest(start, next, done[, h])` → `Option[Int]`** (AoC day 10). Part 2 moved up to 12 robots at
   once, each in its own maze; the state (every robot's cell) is far too large for `bfs`. Claude's Rust
   ran a layer-by-layer BFS to the first goal (53 s), Python an A* with a lower bound (1.06 s), and the
@@ -196,10 +196,36 @@ File names are from the Go implementation in `impl/go/internal/lang/`.
     negative `h`, or `h > 0` at a done state, is a runtime error (a bound that is wrong where it can be
     seen). Ties in `g + h` go to the larger `g`, then to the first pushed, so the order is fixed.
   - It returns the length, as the puzzles ask; a path form waits for a puzzle that asks for the path.
-  - Weighted steps get their own name when a puzzle needs them: `next` returning (state, cost) Pairs
-    cannot be told apart by type from Pair states such as (position, direction), common in AoC.
+  - Weighted steps get their own name (`dijkstra`, below): `next` returning (state, cost) Pairs cannot
+    be told apart by type from Pair states such as (position, direction), common in AoC.
   - Rust's `CallB` holds three operands; a builtin call with more goes through `Op::Call` on the
     builtin as a value, so the hot instruction keeps its size.
+- **`dijkstra(start, next[, done[, h]])`: `bfs` and `shortest` with weighted steps** (AoC day 12).
+  Day 12 built door-to-door distance tables with Dijkstra over a grid of sub-rooms; all three languages
+  wrote it by hand, Locus in 30 lines (a dist List, a Heap, the stale-entry check). Decisions:
+  - The name is the one an LLM types first: it was already in the table of foreign names, pointing
+    at `shortest` and a Heap. `next(state)` gives `pair(state, cost)` steps, so Pair states such as
+    (cell, direction) stay unambiguous. Costs are Ints of 0 or more; a negative one is a runtime
+    error, since the answer would silently be wrong.
+  - Two arguments give `bfs`'s `Map[T, Int]`, in the order states are settled: cheapest first, ties
+    in the order first reached. As with `bfs`, `keys().last()` is the farthest state, and with every
+    step costing 1 the map equals `bfs`'s, order included. A third argument is `shortest`'s done test
+    or goal state (giving `Option[Int]`) and a fourth its lower bound `h`, A*. One name with
+    `shortest`'s arguments beats a second pair of names to remember; the result type follows the
+    arity, as `bfs`'s limit does. There is no step limit: a third Int argument would read as a goal
+    when states are Ints.
+  - The checker waits until it knows what `next` gives before requiring a (state, cost) Pair, so bare
+    states are reported as "a step of `dijkstra`" with a fix naming `pair(state, cost)` and `bfs` /
+    `shortest`, not as a mismatch somewhere inside `next`.
+  - Both implementations run it on `shortest`'s A* queue (smallest g + h, then larger g, then first
+    pushed). Int states below 2^20, the usual encoded node ids, are found through a table indexed by
+    value instead of a hash; the result Map is built once at the end, in settled order. Rust compiles
+    `pair(a, b)` to the Pair constructor, which its native tier builds in place, as it does `Pair(a,
+    b)`: a `next` that builds steps with `pair` was 15% slower than with `Pair` before.
+  - Day 12 with `block` rewritten (part 1, release, min of 7 runs of `--repeat 3`): Rust tier 80 ms
+    with a loop building the steps (88 ms with filter and map) against 83 ms hand-written; Go 275 ms
+    (300 ms) against 222 ms. Go's gap is its interpreter running `next` and allocating each state's
+    step List, which the hand-written loop inlines; the search itself is about a fifth of the time.
 - **Floored `/` and `%`** (Python semantics). They suit modular arithmetic in AoC.
 - **Capabilities (LANG-16) deferred.** Effects are checked statically, but no capability values are
   passed. AoC entry points `part1(input: Text)` and `part2(input: Text)` are pure; the runner reads

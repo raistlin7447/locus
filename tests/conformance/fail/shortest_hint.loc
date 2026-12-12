@@ -1,7 +1,6 @@
 // expect: E-NAME-UNDEFINED
 // fix: use `shortest(start, next, done)`, or `shortest(start, next, done, h)`
-// fix: when every step costs 1, else a Heap
-// A* and Dijkstra by another language's name.
+// A* by another language's name.
 test a
-  astar(0, fn(n) => [n + 1], 3) == Some(3) and dijkstra(0, fn(n) => [n + 1], 3) == Some(3)
+  astar(0, fn(n) => [n + 1], 3) == Some(3) and a_star(0, fn(n) => [n + 1], 3) == Some(3)
 end a

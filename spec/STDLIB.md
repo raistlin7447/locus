@@ -108,11 +108,18 @@ three steps reach.
 starts) to a state where `done(state)`, breadth-first, stopping at the first; `None` if none is reachable.
 `done` may be a goal state instead: `shortest(start, next, goal)`. For a space too large to explore whole,
 `shortest(start, next, done, h)` searches A*-style: `h(state)` is a lower bound on the steps left (never
-more, 0 when done), and the answer is the same, reached sooner. Every step costs 1 (weighted: use a Heap).
+more, 0 when done), and the answer is the same, reached sooner. Every step costs 1.
 ```
 // a state is every robot's cell; each robot needs at least its own distance to a shelter
 let h = fn(cells) => cells.map(dist_left).max()
 shortest(start_cells, fn(cells) => dirs.map(move_all(cells, _)), fn(cells) => h(cells) == 0, h)
+```
+`dijkstra(start, next)` → `Map[T, Int]` is `bfs` with weighted steps: `next(state)` gives
+`List[Pair[T, Int]]`, a `pair(state, cost)` per step, costs 0 or more. Each reachable state maps to its
+cheapest cost, cheapest first (ties: first reached). `dijkstra(start, next, done[, h])` → `Option[Int]`
+is `shortest` with such steps; `h` bounds the cost left.
+```
+dijkstra(start, fn(p) => g.neighbors(p).map(fn(q) => pair(q, to_int(g[q]))), goal)  // Some(cost) or None
 ```
 
 ## Heap (min-priority queue)

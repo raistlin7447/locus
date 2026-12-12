@@ -1990,6 +1990,20 @@ impl<'a, 'm> Gen<'a, 'm> {
             if self.inline_ho(e, name, args, dst) || self.grid_call(e.pos, name, args, dst) {
                 return;
             }
+            if name == "pair" {
+                // The Pair constructor, which the native tier builds in place (dijkstra's steps are Pairs).
+                let start = self.args_consecutive(args);
+                self.emit(
+                    e.pos,
+                    Op::Data {
+                        dst,
+                        ctor: PAIR_ID,
+                        start,
+                        n: 2,
+                    },
+                );
+                return;
+            }
             if name == "sum" && self.scalar(e) == Scalar::Float {
                 bi = builtins::lookup("__fsum").unwrap();
             }
@@ -1999,8 +2013,8 @@ impl<'a, 'm> Gen<'a, 'm> {
             if name == "bfs" && self.bfs_many(e, &args[0]) {
                 bi = builtins::lookup("__bfs_many").unwrap();
             }
-            if name == "shortest" && self.shortest_many(&args[0], &args[1]) {
-                bi = builtins::lookup("__shortest_many").unwrap();
+            if (name == "shortest" || name == "dijkstra") && self.shortest_many(&args[0], &args[1]) {
+                bi = builtins::lookup(&format!("__{name}_many")).unwrap();
             }
             if args.len() > 3 {
                 // CallB holds three operands; more go through a call of the builtin as a value.
@@ -2063,8 +2077,8 @@ impl<'a, 'm> Gen<'a, 'm> {
         !self.c.ty.same(a, self.c.ty.arg(r, 0))
     }
 
-    /// Whether a `shortest` call starts from a List or Set of states: the checker gave its first argument
-    /// a type other than the one `next` takes.
+    /// Whether a `shortest` or `dijkstra` call starts from a List or Set of states: the checker gave its
+    /// first argument a type other than the one `next` takes.
     fn shortest_many(&self, a0: &Expr, a1: &Expr) -> bool {
         let (Some(a), Some(f)) = (self.c.ty_at(a0), self.c.ty_at(a1)) else {
             return false;
