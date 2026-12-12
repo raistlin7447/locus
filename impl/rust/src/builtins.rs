@@ -925,7 +925,7 @@ fn b_length(vm: &mut Vm, a: &mut [Value]) -> R<Value> {
         Value::List(l) => l.len() as i64,
         Value::Map(m) => m.len() as i64,
         Value::Set(s) => s.len() as i64,
-        Value::Heap(h) => h.prios.len() as i64,
+        Value::Heap(h) => h.len() as i64,
         Value::Range(r) => (r.1 - r.0).max(0),
         v => return Err(type_err(vm, "length", "a Text or collection", v)),
     }))
@@ -1725,7 +1725,7 @@ fn m_pop(p: &Program, t: &mut Value, _: &mut [Value]) -> R<Value> {
             .pop()
             .ok_or_else(|| rt("E-RT-EMPTY", "pop from an empty list".into())),
         Value::Heap(h) => {
-            if h.prios.is_empty() {
+            if h.is_empty() {
                 return Err(rt("E-RT-EMPTY", "pop from an empty heap".into()));
             }
             let (pr, v) = Rc::make_mut(h).pop().map_err(cmp_err)?;
@@ -1736,6 +1736,26 @@ fn m_pop(p: &Program, t: &mut Value, _: &mut [Value]) -> R<Value> {
             format!("pop expects a List or Heap, got {}", show(p, v)),
         )),
     }
+}
+
+/// `h.push(pr, v)` with its two values (native code's call): push's errors.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub fn heap_push(p: &Program, t: &mut Value, pr: Value, v: Value) -> R<()> {
+    if let Value::Heap(h) = t {
+        return Rc::make_mut(h).push(pr, v).map_err(cmp_err);
+    }
+    m_push(p, t, &mut [pr, v]).map(|_| ())
+}
+
+/// `let Pair(p, v) = h.pop()` (`Op::HeapPop`): the parts of pop's Pair, with pop's errors.
+pub fn heap_pop(p: &Program, t: &mut Value) -> R<(Value, Value)> {
+    if let Value::Heap(h) = t
+        && !h.is_empty()
+    {
+        return Rc::make_mut(h).pop().map_err(cmp_err);
+    }
+    // The checker lets only a Heap here, so this is the empty heap's error.
+    Err(m_pop(p, t, &mut []).err().expect("pop of an empty Heap fails"))
 }
 
 fn m_extend(p: &Program, t: &mut Value, a: &mut [Value]) -> R<Value> {

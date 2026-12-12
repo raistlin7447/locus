@@ -365,6 +365,13 @@ pub enum Op {
         dst: Reg,
         spec: u32,
     },
+    /// `let Pair(p, v) = h.pop()` on a Heap in var h: the least entry's priority goes in p and its value
+    /// in v, without building the Pair.
+    HeapPop {
+        p: Reg,
+        v: Reg,
+        h: Reg,
+    },
     /// `x[i] = v` on a var.
     SetIndex {
         root: Reg,

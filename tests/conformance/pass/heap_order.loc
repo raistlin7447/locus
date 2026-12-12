@@ -1,0 +1,144 @@
+// flags: --release
+// The order a Heap pops entries in, ties included, which every implementation shares (the same
+// binary-heap sift steps): Int priorities, Ints past 32 bits, Text, Float and Pair priorities,
+// pushes interleaved with pops, `let Pair(p, v) = h.pop()` with names and `_`, and a copy of a Heap
+// that keeps its entries when the original is popped.
+// Pushes (priority, index) for each priority, then pops everything: the indexes in pop order.
+def drain_ints(ps: List[Int]) -> List[Int]
+body
+  var h = empty_heap()
+  for i, p in ps do
+    h.push(p, i)
+  end for
+  var out = []
+  while length(h) > 0 do
+    let Pair(_, v) = h.pop()
+    out.push(v)
+  end while
+  out
+end drain_ints
+
+def drain_texts(ps: List[Text]) -> List[Int]
+body
+  var h = empty_heap()
+  for i, p in ps do
+    h.push(p, i)
+  end for
+  var out = []
+  while not is_empty(h) do
+    let Pair(p, v) = h.pop()
+    out.push(v)
+  end while
+  out
+end drain_texts
+
+def drain_floats(ps: List[Float]) -> List[Int]
+body
+  var h = empty_heap()
+  for i, p in ps do
+    h.push(p, i)
+  end for
+  var out = []
+  while length(h) > 0 do
+    out.push(h.pop().second)
+  end while
+  out
+end drain_floats
+
+def drain_pairs(ps: List[Int]) -> List[Int]
+body
+  var h = empty_heap()
+  for i, p in ps do
+    h.push(pair(p % 3, p / 3), i)
+  end for
+  var out = []
+  while length(h) > 0 do
+    let Pair(Pair(a, b), v) = h.pop()
+    out.push(v)
+  end while
+  out
+end drain_pairs
+
+// Dijkstra's shape: pushes with ties, a pop after every third push, then the rest.
+def interleave(n: Int) -> List[Int]
+body
+  var h = empty_heap()
+  var out = []
+  for i in 0..n do
+    h.push((i * 5) % 7, i)
+    if i % 3 == 2 then
+      let Pair(p, v) = h.pop()
+      out.push(p * 100 + v)
+    end if
+  end for
+  while length(h) > 0 do
+    let Pair(p, v) = h.pop()
+    out.push(p * 100 + v)
+  end while
+  out
+end interleave
+
+// A copy of a Heap keeps its entries when the original is popped.
+def copied() -> List[Int]
+body
+  var h = empty_heap()
+  for i in 0..6 do
+    h.push(i % 2, i)
+  end for
+  var keep = h
+  let Pair(_, a) = h.pop()
+  let Pair(_, b) = h.pop()
+  let Pair(_, c) = keep.pop()
+  [a, b, c, length(h), length(keep)]
+end copied
+
+def pattern(n: Int) -> List[Int]
+body
+  (0..n).map(fn(i) => (i * 7 + 3) % 5)
+end pattern
+
+test heap_ints
+  drain_ints(pattern(40)) == [
+    1, 16, 31, 36, 21, 6, 11, 26, 4, 34, 19, 39, 9, 24, 14, 29, 7, 32, 17, 37, 2, 22, 12, 27, 30, 35, 15, 0,
+    20, 10, 5, 25, 28, 18, 38, 8, 23, 13, 3, 33
+  ]
+end heap_ints
+
+test heap_big_ints
+  drain_ints(pattern(40).map(_ * 3000000000)) == [
+    1, 16, 31, 36, 21, 6, 11, 26, 4, 34, 19, 39, 9, 24, 14, 29, 7, 32, 17, 37, 2, 22, 12, 27, 30, 35, 15, 0,
+    20, 10, 5, 25, 28, 18, 38, 8, 23, 13, 3, 33
+  ]
+end heap_big_ints
+
+test heap_texts
+  drain_texts(pattern(40).map(fn(x) => ["b", "a", "c", "a", "b"][x])) == [
+    0, 4, 15, 34, 35, 9, 19, 39, 20, 10, 30, 5, 24, 25, 14, 29, 1, 31, 3, 21, 38, 8, 18, 16, 36, 33, 28, 13,
+    6, 11, 23, 26, 17, 12, 2, 27, 7, 32, 22, 37
+  ]
+end heap_texts
+
+test heap_floats
+  drain_floats(pattern(40).map(fn(x) => to_float(x) / 2.0)) == [
+    1, 16, 31, 36, 21, 6, 11, 26, 4, 34, 19, 39, 9, 24, 14, 29, 7, 32, 17, 37, 2, 22, 12, 27, 30, 35, 15, 0,
+    20, 10, 5, 25, 28, 18, 38, 8, 23, 13, 3, 33
+  ]
+end heap_floats
+
+test heap_pairs
+  drain_pairs(pattern(40)) == [
+    1, 16, 31, 36, 21, 6, 11, 26, 0, 15, 35, 20, 10, 25, 5, 30, 34, 39, 29, 4, 19, 9, 14, 24, 18, 38, 8, 28,
+    3, 33, 23, 13, 7, 12, 2, 32, 37, 27, 22, 17
+  ]
+end heap_pairs
+
+test heap_interleaved
+  interleave(40) == [
+    0, 103, 7, 110, 14, 117, 213, 21, 124, 28, 131, 35, 138, 227, 206, 234, 220, 309, 316, 323, 330, 302, 337,
+    433, 412, 426, 405, 419, 522, 529, 515, 536, 501, 508, 625, 604, 618, 611, 632, 639
+  ]
+end heap_interleaved
+
+test heap_copied
+  copied() == [0, 4, 0, 4, 5]
+end heap_copied

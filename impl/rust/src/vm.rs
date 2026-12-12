@@ -1322,6 +1322,11 @@ impl<'p> Vm<'p> {
                     let v = tri!(res);
                     r!(dst).set(v);
                 }
+                Op::HeapPop { p, v, h } => {
+                    let (pv, vv) = tri!(builtins::heap_pop(prog, r!(h)));
+                    r!(p).set(pv);
+                    r!(v).set(vv);
+                }
                 Op::SetIndex { root, i, v } => {
                     let val = get!(v);
                     let res = match (r!(root), &*r!(i)) {
@@ -1947,6 +1952,11 @@ impl<'p> Vm<'p> {
                     BFn::Pure(_) => unreachable!(),
                 };
                 r!(dst).set(v);
+            }
+            Op::HeapPop { p, v, h } => {
+                let (pv, vv) = builtins::heap_pop(prog, r!(h))?;
+                r!(p).set(pv);
+                r!(v).set(vv);
             }
             Op::SetIndex { root, i, v } => {
                 let val = get!(v);

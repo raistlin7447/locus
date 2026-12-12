@@ -65,6 +65,7 @@ const T_REC1: i64 = 10;
 /// The first tag whose value holds an `Rc`.
 const T_RC: i64 = 11;
 const T_LIST: i64 = 12;
+const T_HEAP: i64 = 15;
 const T_GRID: i64 = 16;
 const T_RANGE: i64 = 17;
 const T_DATA: i64 = 18;
@@ -156,6 +157,8 @@ struct Layout {
     /// A Range's Rc: offsets of its two bounds.
     range_lo: i32,
     range_hi: i32,
+    /// A Heap's Rc: the offset of its length.
+    heap_len: i32,
 }
 
 fn probe() -> Option<Layout> {
@@ -171,6 +174,7 @@ fn probe() -> Option<Layout> {
         (Value::Rec1(3, 1), T_REC1),
         (Value::text("a text longer than fourteen bytes"), T_RC),
         (Value::list(vec![]), T_LIST),
+        (Value::Heap(Rc::new(HeapObj::default())), T_HEAP),
         (Value::Grid(Rc::new(GridObj::default())), T_GRID),
         (Value::range(1, 2), T_RANGE),
         (Value::data(77, vec![Value::list(vec![]); 3]), T_DATA),
@@ -267,7 +271,20 @@ fn probe() -> Option<Layout> {
         [9, -7] => (24, 16),
         _ => return None,
     };
+    let mut h = HeapObj::default();
+    for k in [5, 1, 3] {
+        h.push(Value::Int(k), Value::Unit).ok()?;
+    }
+    let hv = Value::Heap(Rc::new(h));
+    let hraw = bits_ref(&hv).hi as usize;
+    // SAFETY: a Heap's Rc holds the counts and then HeapObj, which is repr(C) with its Vec first.
+    let hw = unsafe { std::slice::from_raw_parts((hraw + 16) as *const usize, 3) };
+    let heap_len = 16 + hw.iter().position(|&w| w == 3)? as i32 * 8;
+    if hw.iter().filter(|&&w| w == 3).count() != 1 {
+        return None;
+    }
     Some(Layout {
+        heap_len,
         list_val,
         grid_val,
         data_val,
@@ -581,6 +598,38 @@ extern "sysv64" fn h_heap_at(vm: *mut Vm<'static>, pid: u64, ip: u64, regs: *mut
         }
     }
     h_step(vm, pid, ip, regs, caps)
+}
+
+/// `h.push(p, x)` (mut_on's MutOn::HeapPush) on register h, with the words of p and x, which it takes:
+/// `push` itself, so its errors are the VM's; an error goes to vm.nerr with ERR.
+extern "sysv64" fn h_heap_push(vm: *mut Vm<'static>, h: *mut Value, plo: u64, phi: u64, xlo: u64, xhi: u64) -> W {
+    // SAFETY: native code passes the running Vm, a register of its spill area and words it gave up.
+    let (vm, h) = unsafe { (&mut *vm, &mut *h) };
+    let (p, x) = unsafe { (val(W { lo: plo, hi: phi }), val(W { lo: xlo, hi: xhi })) };
+    match crate::builtins::heap_push(vm.prog, h, p, x) {
+        Ok(_) => W { lo: 0, hi: 0 },
+        Err(e) => {
+            vm.nerr = Some(e);
+            W { lo: ERR, hi: 0 }
+        }
+    }
+}
+
+/// `Op::HeapPop` on register h, writing registers p and v; an error goes to vm.nerr with ERR.
+extern "sysv64" fn h_heap_pop(vm: *mut Vm<'static>, h: *mut Value, p: *mut Value, v: *mut Value) -> W {
+    // SAFETY: native code passes the running Vm and three registers of its spill area.
+    let vm = unsafe { &mut *vm };
+    match crate::builtins::heap_pop(vm.prog, unsafe { &mut *h }) {
+        Ok((pv, vv)) => {
+            unsafe { (*p).set(pv) };
+            unsafe { (*v).set(vv) };
+            W { lo: 0, hi: 0 }
+        }
+        Err(e) => {
+            vm.nerr = Some(e);
+            W { lo: ERR, hi: 0 }
+        }
+    }
 }
 
 /// The slow path of `Op::SetIndex`, `Op::IterStep` and `Op::ListPairStep`, whose inline code reads
@@ -1130,6 +1179,10 @@ fn rw(op: &Op, p: &Proto, prog: &Program) -> Rw {
             r(&mut w, &s.path);
             o(&mut w, &[s.root, dst]);
         }
+        Op::HeapPop { p: a, v, h } => {
+            r(&mut w, &[h]);
+            o(&mut w, &[h, a, v]);
+        }
         Op::SetIndex { root, i, v } => {
             get(&mut w, v);
             r(&mut w, &[root, i]);
@@ -1353,6 +1406,11 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
             }
             set(k, s.root, Any);
             set(k, dst, Any);
+        }
+        Op::HeapPop { p: a, v, h } => {
+            set(k, h, Any);
+            set(k, a, Any);
+            set(k, v, Any);
         }
         Op::SetIndex { root, v, .. } => {
             took(k, v);
@@ -2031,6 +2089,8 @@ impl Compiler {
                 w1: b.import_signature(sig(&[I64; 1], &[I64, I64])),
                 w2: b.import_signature(sig(&[I64; 2], &[I64, I64])),
                 w3: b.import_signature(sig(&[I64; 3], &[I64, I64])),
+                w4: b.import_signature(sig(&[I64; 4], &[I64, I64])),
+                w6: b.import_signature(sig(&[I64; 6], &[I64, I64])),
                 quick: b.import_signature(sig(&[I64; 5], &[I64, I64])),
             };
             let nregs = p.nregs as usize;
@@ -2352,10 +2412,13 @@ struct Sigs {
     unwind: SigRef,
     drop: SigRef,
     callb: SigRef,
-    /// Helpers: one argument and a value (h_list_new), two (h_list), three (h_data).
+    /// Helpers: one argument and a value (h_list_new), two (h_list), three (h_data), four (h_heap_pop),
+    /// six (h_heap_push).
     w1: SigRef,
     w2: SigRef,
     w3: SigRef,
+    w4: SigRef,
+    w6: SigRef,
     /// h_step's arguments, and a value or MISS (h_field_at, h_index_at, h_map_set_at).
     quick: SigRef,
 }
@@ -3388,9 +3451,26 @@ impl Lower<'_> {
                         self.goto(done);
                     }
                     MutOn::HeapPush => {
-                        self.step_via(i, h_heap_at as *const ());
+                        let (plo, phi) = self.get(args[0]);
+                        let (xlo, xhi) = self.get(args[1]);
+                        let h = self.slot_addr(root);
+                        let r = self.helper(
+                            h_heap_push as *const (),
+                            self.sigs.w6,
+                            &[self.vm, h, plo, phi, xlo, xhi],
+                        );
+                        self.check_err(i, r[0]);
+                        let z = self.ic(0);
+                        self.set(dst, z, z);
                     }
                 }
+            }
+            Op::HeapPop { p: a, v, h } => {
+                let (ha, pa, va) = (self.slot_addr(h), self.slot_addr(a), self.slot_addr(v));
+                let r = self.helper(h_heap_pop as *const (), self.sigs.w4, &[self.vm, ha, pa, va]);
+                self.check_err(i, r[0]);
+                self.recache(a);
+                self.recache(v);
             }
             Op::ConcatT { dst, a, b } => self.concat_t(dst, a, b),
             Op::ListNew { dst, like } => {
@@ -3504,13 +3584,22 @@ impl Lower<'_> {
                 self.goto(done);
             }
             Op::CallB { dst, b, n: 1, a } if b as usize == *IS_EMPTY || b as usize == *LENGTH => {
-                // A List's length from its Vec; anything else is the call below.
+                // A List's or Heap's length from its Vec; anything else is the call below.
                 let (slow, done) = (self.b.create_block(), self.b.create_block());
                 let (lo, hi) = self.rd(a[0]);
-                let c = self.is_tag(lo, T_LIST);
+                let list = self.is_tag(lo, T_LIST);
+                let heap = self.is_tag(lo, T_HEAP);
+                let c = self.b.ins().bor(list, heap);
                 self.guard(c, slow);
-                let vec = self.b.ins().iadd_imm_s(hi, self.lay.list_val as i64);
-                let len = self.load(vec, self.lay.vec_len);
+                let (lof, hof) = (self.lay.list_val + self.lay.vec_len, self.lay.heap_len);
+                let len = if lof == hof {
+                    self.load(hi, lof)
+                } else {
+                    let (l, h) = (self.ic(lof as i64), self.ic(hof as i64));
+                    let off = self.b.ins().select(list, l, h);
+                    let at = self.b.ins().iadd(hi, off);
+                    self.load(at, 0)
+                };
                 if a[0] & TAKE != 0 {
                     self.def_unit(a[0]);
                     self.release_bits(lo, hi);

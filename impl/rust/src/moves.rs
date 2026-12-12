@@ -162,6 +162,10 @@ fn clear(bits: &mut [u64], r: Reg) {
 fn kill_defs(p: &Proto, i: usize, bits: &mut [u64]) {
     let r = match p.code[i] {
         Op::Clear { r } => Some(r),
+        Op::HeapPop { p: a, v, .. } => {
+            clear(bits, v);
+            Some(a)
+        }
         ref op => dst_of(op),
     };
     if let Some(r) = r {
@@ -241,6 +245,7 @@ fn uses(p: &Proto, i: usize, mut f: impl FnMut(Reg)) {
         | Op::FieldAt { x: a, .. }
         | Op::IndexK { i: a, .. }
         | Op::Try { x: a, .. }
+        | Op::HeapPop { h: a, .. }
         | Op::Ret { r: a, .. } => f(a),
         Op::Append { list: a, x: b }
         | Op::Bin { a, b, .. }
