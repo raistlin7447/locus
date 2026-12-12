@@ -972,6 +972,39 @@ like, about a million times, and checks a cell's neighbours with `dirs.all(fn(d)
 | With the native tier's `contains` and inlined defs (DESIGN.md "Native tier") | 193 | 82 | 41 | 20 |
 | With the Text jump in Go | 170 | 79 | 41 | 20 |
 
+### Heaps (AoC 2026 day 12, both implementations)
+
+Day 12 runs a hand-written Dijkstra (`let Pair(du, u) = heap.pop()`, Int priorities and Int values).
+In the Rust tier, push and pop were 54% of the run: a generic call into the Mut builtin, a generic
+`compare` per sift step, swaps in two parallel Vecs, and a Pair built per pop that, with priorities
+past 32 bits, was a boxed record. Day 12 needs a `dijkstra` builtin too, but hand-written searches
+stay common, so the Heap is fast on its own.
+
+- **Pop order is pinned.** Both implementations run the same binary-heap steps: push appends and sifts
+  up while the new priority is strictly less than its parent's; pop moves the last entry to the root
+  and swaps it with its least child while that child is strictly less, the left one when the two
+  children tie. Entries with equal priorities therefore leave in one fixed order (not
+  first-in-first-out), the same in every run and both implementations; `pass/heap_order.loc` pins it
+  for Int, Text, Float and Pair priorities and for pushes between pops. The changes below keep every comparison, so the order did not move.
+- **Entries in one array, Int priorities compared as Ints.** A Heap holds `(priority, value)` pairs in
+  one Vec (Go: slice) and counts its priorities that are not Ints. While that count is 0, push and pop
+  compare raw Ints, and the moving entry is held aside while the entries it passes move into its place
+  (one write a step, as std's `BinaryHeap` does with its `Hole`; Go writes the slice the same way).
+  Other priorities take the generic `compare`, which reports a mismatch as before.
+- **`let Pair(p, v) = h.pop()` builds no Pair.** When h is a var holding a Heap, pop is the builtin and
+  p and v are names or `_`, codegen emits one instruction (Rust `Op::HeapPop`, Go `HEAP_POP`) that
+  writes both names. Go shares both, as the field reads it replaces did. `h.pop()` anywhere else still
+  returns a Pair.
+- **Rust native tier: no frame decoding.** `h.push(p, x)` passes the root register's address and the
+  words of p and x to `h_heap_push`, and `HeapPop` passes three register addresses to `h_heap_pop`;
+  each calls the Heap code directly and reports an error as `h_callb` does. `length` and `is_empty` of
+  what the checker proved a Heap compile to the internal builtins `__heap_length` and
+  `__heap_is_empty`, which native code answers by reading the Vec's length (`HeapObj` is `repr(C)`
+  with the Vec first; the layout probe finds the offset): 4.5 ms of day 12's 58. Testing for a Heap
+  inside a List's `length` instead, even only on its slow path, changed Cranelift's register
+  allocation in day 9's two largest functions, which call `length` on Lists, and made that day 2-3%
+  slower; with the separate builtins, every day without a Heap compiles to the same machine code.
+
 ## Rust implementation
 
 `impl/rust/` is a second implementation of the whole language: front end, checker, bytecode VM,
@@ -1254,7 +1287,8 @@ either binary does another. Its only dependencies are the Cranelift crates of th
   object, unequal for different lengths, and otherwise compare elements in an inline loop while both
   are Ints; any other element sends the whole comparison to the VM, which is safe since comparing has
   no effects. `push` on a Heap (two arguments, which only a Heap takes) and the slow path of `pop` run
-  the builtin through `h_heap_at`, which keeps `Vm::step`'s protocol and skips its dispatch. Day 10
+  the builtin through `h_heap_at`, which keeps `Vm::step`'s protocol and skips its dispatch (push and
+  `let Pair(p, v) = h.pop()` now have helpers of their own: "Heaps (AoC 2026 day 12)"). Day 10
   part 2: 1.0M list comparisons, 0.9M closure calls and 0.6M Heap operations had gone through the VM;
   392 to 345 ms. What is left there is the runtime's work: hashing a List key three times per new
   state (`get_or`, `best[next] =`, `best[s]`), Heap sifts, and a Range and a List made per `h` call

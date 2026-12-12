@@ -278,6 +278,12 @@ pub static BUILTINS: &[Builtin] = &[
     p("trunc", 1, 1, |vm, a| {
         to_int_f(vm, "trunc", &a[0], f64::trunc, crate::frac::trunc)
     }),
+    // `length` and `is_empty` of what the checker proved a Heap: codegen calls these instead, so native
+    // code reads a Heap's length inline without testing for one in a List's length.
+    p("__heap_length", 1, 1, b_length),
+    p("__heap_is_empty", 1, 1, |vm, a| {
+        Ok(Value::Bool(matches!(b_length(vm, a)?, Value::Int(0))))
+    }),
 ];
 
 pub fn lookup(name: &str) -> Option<usize> {

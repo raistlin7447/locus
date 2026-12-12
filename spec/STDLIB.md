@@ -117,7 +117,8 @@ shortest(start_cells, fn(cells) => dirs.map(move_all(cells, _)), fn(cells) => h(
 
 ## Heap (min-priority queue)
 `empty_heap()`; `push(h, priority, value)` **mut**; `pop(h)` **mut** returns
-`Pair { first: priority, second: value }` with the smallest priority; `length(h)`.
+`Pair { first: priority, second: value }` with the smallest priority; `length(h)`. Equal priorities
+leave in a fixed order, but not the order pushed. `let Pair(p, x) = h.pop()` builds no Pair.
 
 ## Option, Result, Pair
 `Some(x)`, `None`, `Ok(x)`, `Err(e)`, `unwrap(o)`, `unwrap_or(o, d)`, `is_some`, `is_none`,

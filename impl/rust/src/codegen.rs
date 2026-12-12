@@ -2050,6 +2050,9 @@ impl<'a, 'm> Gen<'a, 'm> {
             if name == "sum" && self.scalar(e) == Scalar::Float {
                 bi = builtins::lookup("__fsum").unwrap();
             }
+            if (name == "length" || name == "is_empty") && self.ty_name(&args[0]).as_deref() == Some("Heap") {
+                bi = builtins::lookup(&format!("__heap_{name}")).unwrap();
+            }
             if (name == "sum" || name == "product") && self.is_frac(e) {
                 bi = builtins::lookup(&format!("__q{name}")).unwrap();
             }

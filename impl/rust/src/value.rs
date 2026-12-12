@@ -1071,7 +1071,7 @@ impl GridObj {
 
 /// A min-heap on priority: (priority, value) entries in one Vec, a binary heap. Every Locus Heap runs
 /// the same sift steps (Go's too), so entries with equal priorities leave in the same order everywhere.
-/// repr(C) puts the Vec first, where native code reads its length (as a List's).
+/// repr(C) puts the Vec first, whose length native code reads.
 #[derive(Clone, Default)]
 #[repr(C)]
 pub struct HeapObj {

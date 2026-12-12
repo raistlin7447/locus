@@ -279,10 +279,10 @@ fn probe() -> Option<Layout> {
     let hraw = bits_ref(&hv).hi as usize;
     // SAFETY: a Heap's Rc holds the counts and then HeapObj, which is repr(C) with its Vec first.
     let hw = unsafe { std::slice::from_raw_parts((hraw + 16) as *const usize, 3) };
-    let heap_len = 16 + hw.iter().position(|&w| w == 3)? as i32 * 8;
     if hw.iter().filter(|&&w| w == 3).count() != 1 {
         return None;
     }
+    let heap_len = 16 + hw.iter().position(|&w| w == 3)? as i32 * 8;
     Some(Layout {
         heap_len,
         list_val,
@@ -731,6 +731,13 @@ static IS_EMPTY: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("is_empty").expect("is_empty is a builtin"));
 static LENGTH: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(|| crate::builtins::lookup("length").expect("length is a builtin"));
+
+/// The indexes of `length` and `is_empty` of what the checker proved a Heap (codegen calls these
+/// instead), which native code answers inline.
+static HEAP_LENGTH: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("__heap_length").expect("a builtin"));
+static HEAP_IS_EMPTY: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::builtins::lookup("__heap_is_empty").expect("a builtin"));
 
 /// The indexes of `first` and `last` in BUILTINS, which native code answers inline for a non-empty List.
 static FIRST: std::sync::LazyLock<usize> =
@@ -1378,11 +1385,11 @@ fn effect(op: &Op, p: &Proto, prog: &Program, k: &mut [K]) {
             range(k, start, prog.protos[proto as usize].nparams);
             set(k, dst, Any);
         }
-        Op::CallB { dst, b, n: 1, a } if bit_builtin(b) || b as usize == *LENGTH => {
+        Op::CallB { dst, b, n: 1, a } if bit_builtin(b) || b as usize == *LENGTH || b as usize == *HEAP_LENGTH => {
             took(k, a[0]);
             set(k, dst, Int);
         }
-        Op::CallB { dst, b, n: 1, a } if b as usize == *IS_EMPTY => {
+        Op::CallB { dst, b, n: 1, a } if b as usize == *IS_EMPTY || b as usize == *HEAP_IS_EMPTY => {
             took(k, a[0]);
             set(k, dst, Bool);
         }
@@ -3584,27 +3591,41 @@ impl Lower<'_> {
                 self.goto(done);
             }
             Op::CallB { dst, b, n: 1, a } if b as usize == *IS_EMPTY || b as usize == *LENGTH => {
-                // A List's or Heap's length from its Vec; anything else is the call below.
+                // A List's length from its Vec; anything else is the call below.
                 let (slow, done) = (self.b.create_block(), self.b.create_block());
                 let (lo, hi) = self.rd(a[0]);
-                let list = self.is_tag(lo, T_LIST);
-                let heap = self.is_tag(lo, T_HEAP);
-                let c = self.b.ins().bor(list, heap);
+                let c = self.is_tag(lo, T_LIST);
                 self.guard(c, slow);
-                let (lof, hof) = (self.lay.list_val + self.lay.vec_len, self.lay.heap_len);
-                let len = if lof == hof {
-                    self.load(hi, lof)
-                } else {
-                    let (l, h) = (self.ic(lof as i64), self.ic(hof as i64));
-                    let off = self.b.ins().select(list, l, h);
-                    let at = self.b.ins().iadd(hi, off);
-                    self.load(at, 0)
-                };
+                let vec = self.b.ins().iadd_imm_s(hi, self.lay.list_val as i64);
+                let len = self.load(vec, self.lay.vec_len);
                 if a[0] & TAKE != 0 {
                     self.def_unit(a[0]);
                     self.release_bits(lo, hi);
                 }
                 if b as usize == *IS_EMPTY {
+                    let e = self.b.ins().icmp_imm_s(IntCC::Equal, len, 0);
+                    self.set_bool(dst, e);
+                } else {
+                    self.set_int(dst, len);
+                }
+                self.jump(done);
+                self.goto(slow);
+                self.call_b(i, dst, b, 1, a);
+                self.jump(done);
+                self.goto(done);
+            }
+            Op::CallB { dst, b, n: 1, a } if b as usize == *HEAP_IS_EMPTY || b as usize == *HEAP_LENGTH => {
+                // A Heap's length from its Vec; anything else is the call below.
+                let (slow, done) = (self.b.create_block(), self.b.create_block());
+                let (lo, hi) = self.rd(a[0]);
+                let c = self.is_tag(lo, T_HEAP);
+                self.guard(c, slow);
+                let len = self.load(hi, self.lay.heap_len);
+                if a[0] & TAKE != 0 {
+                    self.def_unit(a[0]);
+                    self.release_bits(lo, hi);
+                }
+                if b as usize == *HEAP_IS_EMPTY {
                     let e = self.b.ins().icmp_imm_s(IntCC::Equal, len, 0);
                     self.set_bool(dst, e);
                 } else {
